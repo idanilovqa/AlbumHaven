@@ -699,7 +699,7 @@ test('another copy of an album shows what the album shows for the same song: a c
     song('Two', 'Other Song', 1, 2), song('Two', 'Hidden Song', 4)];
   const shown = (tracks) => {
     context.buildTrackListHtml(tracks, album);
-    return tableConfig.groups.flatMap((group) => [...group.tracks])
+    return Array.from(tableConfig.groups).flatMap((group) => [...group.tracks])
       .map((item) => [item.title, item.coverOfArtist, item.secondaryArtist, item.secondaryCredit?.[0]?.name || ''].join('|')).sort();
   };
 

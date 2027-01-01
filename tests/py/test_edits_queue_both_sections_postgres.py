@@ -93,7 +93,8 @@ def test_a_heading_counts_an_album_once_and_follows_a_decision_at_once(monkeypat
                for row in repository.album_rows(album_key=album) if row["kind"] == kind and row["state"] == "pending"]
     assert waiting and service.decide_rows(action="undo", section="review", rows=waiting, actor_account_id=None) == len(waiting)
 
-    assert not _groups(setup_url, f"section = 'both' and album_key = '{album}' and grouping = '{kind}'")
+    # Undone while they waited, its changes stay under the waiting ones: the album still stands in both sections.
+    assert _groups(setup_url, f"section = 'both' and album_key = '{album}' and grouping = '{kind}'")
     assert _headings(service) == _standing(setup_url)
     # One section alone counts its own albums, whatever stands in the other.
     assert all("in_both" not in group for section in ("review", "applied")

@@ -115,6 +115,7 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
     await expect(linked).toHaveCSS('text-decoration-line', 'none');
     await picture(`guest-at-rest-${size}.png`);
+    const atRest = { top: await shown.drawnEdge(linked, 'top'), bottom: await shown.drawnEdge(linked, 'bottom') };
     // Under the pointer the guest in the library is underlined; the guest outside it never is.
     await linked.hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
@@ -137,6 +138,9 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await page.keyboard.press('Tab');
     await expect(linked).toBeFocused();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
+    // The whole focus ring is drawn: its top and bottom edges too, which the one-line credit would clip outside it.
+    expect(atRest.top.equals(await shown.drawnEdge(linked, 'top')), 'the ring\'s top edge is drawn').toBe(false);
+    expect(atRest.bottom.equals(await shown.drawnEdge(linked, 'bottom')), 'the ring\'s bottom edge is drawn').toBe(false);
     await picture(`guest-with-keyboard-focus-${size}.png`);
     // The guest's name opens that artist's gallery in place of Album Details.
     await linked.click();

@@ -93,6 +93,13 @@ export class ShownAlbums {
     return this.page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height + 4 } });
   }
 
+  /** What is drawn on a credited name's top or bottom edge: the two pixel rows of its box there, as a picture. */
+  async drawnEdge(name, edge) {
+    const box = await name.boundingBox();
+    const y = edge === 'top' ? Math.floor(box.y) : Math.ceil(box.y + box.height) - 2;
+    return this.page.screenshot({ clip: { x: box.x, y, width: box.width, height: 2 } });
+  }
+
   /** A credited name that opens its gallery. */
   creditLink(row, name) {
     return this.credit(row).getByRole('button', { name, exact: true });

@@ -1018,12 +1018,13 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin' }] }]), '');
   assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin', display_artist: 'Orrin Vale' }] }]), '');
   assert.equal(headerName([]), '');
-  // Several names of one MusicBrainz artist are a heading's "A / B", never a header's one name.
-  assert.equal(headerName([{ artist: 'Nick Cave', artist_musicbrainz: own, albums: [
-    { album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co', album_artist_mbid: own.artist_mbid },
-    { album_artist: 'Nick Cave', album_artist_mbid: own.artist_mbid }] }]), '');
-  assert.equal(headerName([{ artist: 'A&Z', artist_musicbrainz: own, albums: [
-    { album_artist: 'A&Z', display_artist: 'A-Z', album_artist_mbid: own.artist_mbid }] }]), 'A-Z');
+  // An artist with a MusicBrainz id keeps its main name in the header, whatever its cards show, and so does a
+  // family that holds one.
+  const identified = { artist: 'A&Z', artist_musicbrainz: own, albums: [
+    { album_artist: 'A&Z', display_artist: 'Lanternfall', album_artist_mbid: own.artist_mbid }] };
+  assert.equal(groupNames(identified), 'Lanternfall');
+  assert.equal(headerName([identified]), '');
+  assert.equal(headerName([renamed, identified]), '');
   assert.equal(groupNames({ artist: 'Solo', artist_musicbrainz: own, albums: [] }), '');
   assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, artist_musicbrainz: own,
     albums: [{ album_artist: 'One', album_artist_mbid: own.artist_mbid }] }), '');

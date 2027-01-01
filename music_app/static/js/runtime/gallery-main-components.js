@@ -774,10 +774,13 @@ function galleryGroupCardArtistNames(group = {}) {
   return galleryGroupCardArtistNameList(group).join(' / ');
 }
 
-// The gallery header over several groups (a family) or one: the one name every album under it shows, else none.
+// The gallery header over several groups (a family) or one, none of them a MusicBrainz artist: the one name every
+// album under it shows, else none.
 function galleryGroupsCardArtistName(groups = []) {
   let name = '';
   for (const group of groups) {
+    // An artist with a MusicBrainz id keeps its main name in the header.
+    if (String(group?.artist_musicbrainz?.artist_mbid || '').trim()) return '';
     const names = galleryGroupCardArtistNameList(group);
     if (names.length !== 1 || (name && names[0] !== name)) return '';
     [name] = names;

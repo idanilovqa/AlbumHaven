@@ -11,17 +11,19 @@ function discogsOtherEditionHtml(edition) {
   return `<p class="musicbrainz-info__line">${discogsLinkHtml('release', edition.id, edition.year ? `${edition.title} (${edition.year})` : edition.title)}<span>${escapeHtml(facts)}</span></p>`;
 }
 
-// MusicBrainz Info's Discogs section, one sheet of facts whichever job found the release. `edition`: what the edition
+// What MusicBrainz Info's Discogs section tells, one sheet of facts whichever job found the release. `edition`: what the edition
 // check stored ({ state, release, matches_on, differs, notes, others, bonus }); `used`: the certain release the tags are
 // compared with, which stands alone while no edition is stored and has a row of its own where it is another one.
-// "Matches on" names only what of the files was compared and agrees.
-function buildDiscogsInfoHtml(edition, used = null) {
+// "Matches on" names only what of the files was compared and agrees. `given`: the release the user connected, which is the
+// one shown whatever a job found; what was found about another one is then not told.
+function buildDiscogsInfoHtml(edition, used = null, given = null) {
+  if (given && given.id !== edition?.release?.id) return buildDiscogsInfoHtml(null, given.id === used?.id ? used : given);
   const release = edition?.release || used;
   const line = (message) => (message ? `<p class="musicbrainz-info__line"><span>${escapeHtml(message)}</span></p>` : '');
   const waiting = edition?.state === 'waiting' ? 'This album still waits to be compared with Discogs editions.' : '';
   if (!release) {
     const message = waiting || (edition?.state === 'not_found' ? edition.reasons?.[0]?.text || 'Discogs has no release that matches this album.' : '');
-    return message ? buildUtilitySectionFold('Discogs', line(message)) : '';
+    return line(message);
   }
   const own = used?.id === release.id ? used : {};
   const known = (name) => (release[name]?.length ? release[name] : own[name] || []);
@@ -30,7 +32,7 @@ function buildDiscogsInfoHtml(edition, used = null) {
   const differing = (texts) => (texts || []).map((message) => buildAlertLabelHtml({ severity: 'warning', message, wrap: true })).join('');
   const linked = (item) => `${discogsLinkHtml('release', item.id, item.title)}${item.year ? `<small>${escapeHtml(item.year)}</small>` : ''}`;
   const others = edition?.others || [];
-  return buildUtilitySectionFold('Discogs', [
+  return [
     buildFactSheetHtml({ id: 'musicbrainz-info-discogs', label: 'Discogs release', facts: [
       // The mark: only where the app has chosen no one MusicBrainz release in the album's group ("names_edition").
       [edition?.state === 'partial' ? 'Closest release' : 'Release',
@@ -49,7 +51,7 @@ function buildDiscogsInfoHtml(edition, used = null) {
     line(waiting),
     others.length ? buildCompactDataTableDisclosure({ variant: 'inline', summaryHtml: `Other editions that fit (${others.length})`,
       contentHtml: others.map(discogsOtherEditionHtml).join('') }) : '',
-  ].join(''));
+  ].join('');
 }
 
 // The releases a "Discogs: Missing" detail suggests: for the edition the closest one, for the album those seen. The

@@ -60,11 +60,11 @@ def page_supports(fit: Mapping[str, object]) -> bool:
 def supported_replacements(replacements: Iterable[Mapping[str, object]], pages: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
     """Of the releases an answer says could stand in for an album those whose page has its songs: ``pages``, each with its
     ``url`` and, where it was compared, its ``fit``."""
-    supported = {_address(page["url"]) for page in pages if page.get("fit") and page_supports(page["fit"])}
-    return [item for item in replacements if _address(item["url"]) in supported]
+    supported = {page_address(page["url"]) for page in pages if page.get("fit") and page_supports(page["fit"])}
+    return [item for item in replacements if page_address(item["url"]) in supported]
 
 
-def _address(url: object) -> str:
+def page_address(url: object) -> str:
     return str(url).split("://", 1)[-1].removeprefix("www.").rstrip("/")
 
 

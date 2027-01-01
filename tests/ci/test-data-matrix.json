@@ -79109,6 +79109,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 375 px: each service has its own field, and its button goes under it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-one-field-per-service"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/enhancementTab.spec.js",
     "case": "a section folds by its heading, with the chevron left of its name",
     "profile": null,
@@ -79163,6 +79178,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "enhancement-tab-providers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a PC in the dark theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a PC inside the library",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a phone in the light theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "the list is used from the keyboard, and a name that is not there offers nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "choices-from-the-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "languages that could not be saved go back to what the server has, and the page says so",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unsaved-languages-go-back"
     ],
     "ownerApproval": "approved"
   },
@@ -131757,6 +131847,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "unmatched-album-buttons-end-with-apply"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a phone show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-phone-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a PC show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-pc-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "suggested web pages and every page looked at are opened by their site's badge at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "web-pages-of-a-research-note-are-linked-by-badge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "suggested web pages and every page looked at are opened by their site's badge at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "web-pages-of-a-research-note-are-linked-by-badge"
     ],
     "ownerApproval": "approved"
   }

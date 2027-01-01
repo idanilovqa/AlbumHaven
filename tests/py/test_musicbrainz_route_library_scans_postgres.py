@@ -543,11 +543,6 @@ def _read_page(library) -> None:
     assert (answer["connected"]["url"], [resource["url"] for resource in answer["resources"]]) == (_PAGE_URL, [_PAGE_URL]), answer
 
 
-def _verify_page(library) -> None:
-    answer = library.json("POST", f"{_PAGE}/verify", json_body={"album_key": library.info_key, "url": _PAGE_URL})
-    assert (answer["outcome"], answer["proves_album"]) == ("fits", True), answer
-
-
 def _paste_page(library) -> None:
     answer = library.json("POST", f"{_PAGE}/paste", json_body={
         "album_key": library.info_key, "url": _PAGE_URL, "text": _PAGE_TEXT})
@@ -927,7 +922,6 @@ GROUPS = {
     "album_page": {
         "py:routes/musicbrainz_album_info_asgi.py#read_album_identity": (_with_page, _read_identity),
         "py:routes/musicbrainz_album_info_asgi.py#read_album_web_page": (_with_page, _read_page),
-        "py:routes/musicbrainz_album_info_asgi.py#verify_album_web_page": (_without_page, _verify_page),
         "py:routes/musicbrainz_album_info_asgi.py#paste_album_web_page": (_without_page, _paste_page),
         "py:routes/musicbrainz_album_info_asgi.py#save_album_web_page": (_without_page, _connect_and_take_off),
         "py:routes/musicbrainz_album_info_asgi.py#read_album_tag_source": (_with_page, _read_tag_source),

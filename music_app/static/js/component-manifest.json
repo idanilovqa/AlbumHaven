@@ -275,7 +275,8 @@
       "selectors": [
         "search-input-wrap",
         "search-field-control",
-        "search-field-button"
+        "search-field-button",
+        "search-field-list"
       ],
       "css": [
         "css/app-chrome.css",
@@ -965,7 +966,8 @@
     },
     "js/runtime/search-input.js": {
       "requires": [
-        "js/runtime/mobile-navigation.js"
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/trigger-anchor.js"
       ],
       "hostReads": []
     },
@@ -1466,6 +1468,8 @@
     "js/runtime/problematic-detail-builders.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/compact-data-table.js",
         "js/runtime/markup-format-helpers.js",
@@ -1750,8 +1754,8 @@
     },
     "js/runtime/album-research.js": {
       "requires": [
-        "js/runtime/album-details-components.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []

@@ -46,7 +46,7 @@ const sheet = (html) => [...html.matchAll(/<span class="fact-sheet__name">(.*?)<
 test('the Discogs section is one sheet of facts with the other editions folded under it; no score and no credits', () => {
   const { context } = loadContext();
   const html = context.buildDiscogsInfoHtml(EDITION);
-  assert.match(html, /^<details class="utility-section-fold" open>/);
+  assert.match(html, /^<div class="fact-sheet">/, 'the window gives it its heading');
   assert.match(html, /href="https:\/\/www\.discogs\.com\/release\/600"/);
   assert.match(html, /href="https:\/\/www\.discogs\.com\/release\/601"/);
   assert.doesNotMatch(html, /<Label>/, 'names are escaped');
@@ -105,6 +105,17 @@ test('the release the tags are compared with has a row of its own only when it i
     { ...USED, id: 700, year: '1999' });
   assert.deepEqual(sheet(other), [['Release', 'Tidewater 1998'], ['Used for tags', 'Tidewater 1999']], 'its facts are not the shown release\u2019s');
   assert.doesNotMatch(context.buildDiscogsInfoHtml(EDITION, USED), /Used for tags/);
+});
+
+test('the release the user connected is the one shown, whatever a job found', () => {
+  const { context } = loadContext();
+  const given = { ...USED, id: 800, title: 'Tidewater Reissue', matches_on: [] };
+  assert.equal(context.buildDiscogsInfoHtml(EDITION, USED, given), context.buildDiscogsInfoHtml(null, given));
+  assert.doesNotMatch(context.buildDiscogsInfoHtml(EDITION, USED, given), /Used for tags|Other editions/);
+  assert.equal(context.buildDiscogsInfoHtml({ state: 'waiting' }, null, given), context.buildDiscogsInfoHtml(null, given), 'nothing is awaited');
+  // The release a job found too keeps what was compared.
+  assert.equal(context.buildDiscogsInfoHtml(EDITION, null, { ...given, id: 600 }), context.buildDiscogsInfoHtml(EDITION));
+  assert.equal(context.buildDiscogsInfoHtml(null, USED, { ...given, id: 600 }), context.buildDiscogsInfoHtml(null, USED));
 });
 
 test('an album not compared yet, without a release or never queued says just that', () => {
@@ -245,7 +256,7 @@ test('once a Discogs release is connected the list is read again, and not for a 
     const context = allowing(...OWNER);
     const album = albumOf(NOT_FOUND, { musicbrainz_link_ui: { value: url } });
     let loaded = 0;
-    Object.assign(context, { showAlbumLink() {}, showToast() {}, musicBrainzInfoWebUrl: (value) => value, musicBrainzInfoReferenceUrl: () => '',
+    Object.assign(context, { showAlbumLink() {}, showToast() {}, musicBrainzInfoWebUrl: (value) => value,
       saveMusicBrainzAlbumWebPage: async () => ({ status: 'saved' }),
       readAlbumPage: async () => ({ state: null, resources: [{ url: stored, site: 'a site', removable: true }] }),
       loadProblematicFiles: async (force) => { assert.equal(force, true); loaded += 1; } });

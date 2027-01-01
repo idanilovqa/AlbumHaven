@@ -508,6 +508,8 @@ outline: none;
 .ui-external-link--icon-only:focus-visible { background-size: 100% 2px; }
 /* Each service's own full-colour favicon, as MusicBrainz shows them (see images/icons/SERVICE-FAVICONS-NOTICE.txt). */
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
+/* A page of no such service shows the app's own globe, drawn in lines. */
+.ui-external-link__icon.ui-icon { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* Large: a detail's line of searches, bigger to read and to hit. */
 .ui-external-link--large { gap: 8px; min-height: 32px; font-size: 1rem; }
 .ui-external-link--large .ui-external-link__icon { width: 20px; height: 20px; background-size: 20px 20px; }

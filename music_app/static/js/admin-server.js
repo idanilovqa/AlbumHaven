@@ -73,6 +73,87 @@
     } };
   }
 
+  // The languages whose titles are not translated, for the whole installation: each is added from the search field's list
+  // and taken off by its pill. ``onSaved`` gets the server's answer, whose counts leave their titles out.
+  function mountTitleLanguages(root, form, request, onSaved) {
+    const section = root.querySelector('[data-title-languages]');
+    const input = section?.querySelector('input[type="search"]');
+    if (!input) return () => {};
+    const chosen = section.querySelector('[data-title-languages-chosen]');
+    const error = section.querySelector('[data-title-languages-error]');
+    let disposed = false;
+    let languages = [];
+    let saved = [];
+    let wanted = [];
+    let saving = false;
+    const show = () => {
+      chosen.innerHTML = languages.filter(({ code }) => wanted.includes(code)).map(({ code, name }) => window.ButtonComponent
+        .renderRemovablePill({ label: name, attributes: { 'data-title-language-remove': code } })).join('')
+        || '<p>None: titles in every language are translated.</p>';
+    };
+    const save = async () => {
+      if (saving) return;
+      saving = true;
+      showAlert(error);
+      try {
+        // What is changed while one list is being saved goes out together with the next.
+        while (!disposed && wanted.join() !== saved.join()) {
+          const sent = wanted;
+          const answer = await readJson(await request('/admin/server/title-translations/languages', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', 'X-Album-Haven-CSRF': String(form.dataset.csrfToken || '') },
+            body: JSON.stringify({ excluded: sent }),
+          }));
+          saved = answer.excluded;
+          if (wanted === sent) wanted = saved;
+          if (!disposed) onSaved?.(answer);
+        }
+      } catch (failure) {
+        if (disposed) return;
+        wanted = saved;
+        showAlert(error, failure.message);
+        show();
+      } finally {
+        saving = false;
+      }
+    };
+    // In the order of the list, as the server answers them.
+    const change = code => {
+      wanted = languages.map(language => language.code)
+        .filter(item => (item === code ? !wanted.includes(code) : wanted.includes(item)));
+      show();
+      void save();
+    };
+    const detach = attachSearchChoices(input.closest('.search-field'), {
+      choices: () => languages.filter(({ code }) => !wanted.includes(code)).map(({ code, name }) => ({ value: code, label: name })),
+      onChoose: change,
+    });
+    const onRemove = event => {
+      const code = event.target.closest('[data-title-language-remove]')?.getAttribute('data-title-language-remove');
+      if (!code) return;
+      change(code);
+      // The pill that had the focus is gone. The field would open a phone's keyboard, so its button takes it.
+      (chosen.querySelector('button') || section.querySelector('[data-search-submit]')).focus({ preventScroll: true });
+    };
+    chosen.addEventListener('click', onRemove);
+    request('/admin/server/title-translations', { headers: { Accept: 'application/json' } })
+      .then(readJson)
+      .then(data => {
+        if (disposed) return;
+        ({ languages, excluded: saved } = data);
+        wanted = saved;
+        input.disabled = false;
+        window.ButtonComponent.setDisabled(section.querySelector('[data-search-submit]'), false);
+        show();
+      })
+      .catch(failure => { if (!disposed) showAlert(error, failure.message); });
+    return () => {
+      disposed = true;
+      detach();
+      chosen.removeEventListener('click', onRemove);
+    };
+  }
+
   // Owner decision 2026-12-04: one switch for restarting the watcher, and the server when needed.
   function mountWatchRecovery(root, form, request) {
     const section = root.querySelector('[data-watch-recovery]');
@@ -670,6 +751,7 @@
       }
     });
 
+    const stopTitleLanguages = mountTitleLanguages(root, form, request);
     const stopWatchRecovery = mountWatchRecovery(root, form, request);
     const stopAlbumResearch = mountAlbumResearch(root, form, request, options.openDialog || (settings => showAppFormDialog(settings)));
     const tabs = root.querySelector('#server-settings-tabs');
@@ -677,6 +759,7 @@
     setButtonDisabled(save, true);
     void load();
     return () => {
+      stopTitleLanguages();
       stopWatchRecovery();
       stopAlbumResearch();
       disposed = true;

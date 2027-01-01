@@ -16,8 +16,10 @@ from music_app.services.album_given_page import BY_CHOICE, BY_PASTE, FACTS_ONLY
 from music_app.services.album_research_links import artists_own
 from music_app.services.album_research_postgres import keep_pasted_facts
 from music_app.services.musicbrainz_corrections_postgres import schedule_correction_refresh
+from music_app.services.musicbrainz_discogs_fallback_postgres import upsert_discogs_release
 from music_app.services.postgres_connections import pooled_connection
 
+DISCOGS_SITE = "discogs.com"
 # A page that is a link alone gives way to one the files are paired with.
 _YIELD_SQL = """
     update library.web_release_pages set chosen_at = null, chosen_by_account_id = null
@@ -152,11 +154,13 @@ class AlbumWebPageRepository:
                 "file_count": sum(len(album[part]) for part in ("tracks", "copies", "unpaired"))}
 
     def choose(self, *, library_id: int, album_key: str, page: Mapping[str, object], account_id: int, now: datetime,
-               request_ref: str, refused: bool = False, asked_at: datetime | None = None) -> None:
+               request_ref: str, refused: bool = False, asked_at: datetime | None = None,
+               discogs_release: Mapping[str, object] | None = None) -> None:
         """``page`` (from ``check_web_page`` or ``check_pasted_text``) becomes one of the album's own pages, and the one that
         speaks first where none with a track list does. ``refused``: it (its ``url`` is enough), added or found, is taken off
         and never proposed for this album again, unless its address is given here once more.
-        ``asked_at``: when it was given, for a page Claude read; nothing happens when another was given since."""
+        ``asked_at``: when it was given, for a page Claude read; nothing happens when another was given since.
+        ``discogs_release``: the release a Discogs page is of, stored whole for the surfaces that tell its facts."""
         with self._connect(self._database_url) as connection, connection.transaction():
             params = {"library_id": library_id, "album_key": album_key, "account_id": account_id, "now": now,
                       "request_ref": request_ref, "reason_code": "album_web_page_cleared" if refused else "album_web_page_chosen",
@@ -164,6 +168,10 @@ class AlbumWebPageRepository:
             connection.execute(_LOCK_SQL, params)
             if asked_at and connection.execute(STILL_ASKED_SQL, {**params, "requested_at": asked_at}).fetchone() is None:
                 return
+            if discogs_release:
+                upsert_discogs_release(connection, {
+                    **discogs_release, "discogs_release_id": discogs_release["release_id"], "discogs_master_id": discogs_release.get("master_id"),
+                    "discogs_title": discogs_release["title"], "discogs_year": discogs_release.get("year")}, now)
             if refused:
                 taken_off = connection.execute(_REFUSE_SQL, params).fetchone()
                 if taken_off is None:

@@ -79,7 +79,7 @@ def check_web_page(value: object, album: Album, *, read_page: ReadPage,
                    read_discogs: ReadDiscogs = lambda _number: (None, UNREADABLE)) -> dict[str, object]:
     """``{status: 'invalid'}``, or ``{status: 'ok', url, site, outcome}`` with how the page fits ``album`` (artist, title,
     tracks, copies), ``fit`` as ``page_fit`` has it, and the pairs of the files it has. ``problem`` says what keeps it from
-    proving the album, else None; ``match_note`` what differs."""
+    proving the album, else None; ``match_note`` what differs. ``discogs_release``: the release a Discogs page is of."""
     url = web_address(value)
     if url is None or not _public_name(urlsplit(url).hostname or "") or is_of(site_of(url) or "", ("musicbrainz.org",)):
         return {"status": "invalid"}
@@ -87,7 +87,8 @@ def check_web_page(value: object, album: Album, *, read_page: ReadPage,
         reference = read_discogs_reference(url)
         release, problem = read_discogs(int(reference["release_id"])) if reference["status"] == "ok" else (None, _ONE_RELEASE)
         # Its pages open for no program, so there is nothing for Claude to read either.
-        return _connected(check_discogs_release(album, release), album) if release else _nothing(url, album, GONE, problem)
+        return {**_connected(check_discogs_release(album, release), album), "discogs_release": release} if release \
+            else _nothing(url, album, GONE, problem)
     text, why = read_page(url)
     if not text:
         return _nothing(url, album, GONE if why == NO_PAGE else UNREAD, _WHY.get(why, NO_LIST))

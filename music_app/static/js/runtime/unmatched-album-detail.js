@@ -40,9 +40,6 @@ function buildAlbumMatchesHtml(matches, picked) {
 // Discogs' own page is linked by its badge in the detail's header.
 function unmatchedAlbumLookedAt(album, matches) {
   const missing = album.musicbrainz_edition_missing;
-  const note = album.musicbrainz_research;
-  const searches = Number(note?.searches) || 0;
-  const provider = ALBUM_RESEARCH_PROVIDERS[note?.provider];
   const proof = pickedAlbumMatch(album)?.titles_proven_by;
   const notFound = album.problem_reasons?.includes(MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL);
   const known = album.musicbrainz_matches || matches.length || notFound;
@@ -50,11 +47,8 @@ function unmatchedAlbumLookedAt(album, matches) {
   return [
     known && { label: 'MusicBrainz', detail: matches.length ? `${matches.length} release${matches.length === 1 ? '' : 's'} suggested` : none },
     missing?.source === 'discogs_edition' && { label: 'Discogs', detail: 'It has this album' },
-    proof && { label: proof.site, detail: 'It lists this album with your titles',
-      ...(/^https:\/\/www\.discogs\.com\//.test(proof.url) ? { service: 'discogs', url: proof.url } : {}) },
-    note && { label: `${searches ? `${searches} web search${searches === 1 ? '' : 'es'}` : 'The web'}${provider ? ` by ${provider}` : ''}`,
-      detail: [note.reason, note.check_note].filter(Boolean).join(' ') || 'No certain match' },
-    ...(note?.related || []).map((page) => ({ label: page.site, detail: 'Looked at, not proven to be this album' })),
+    proof && { label: proof.site, url: proof.url, icon: proof.icon, detail: 'It lists this album with your titles' },
+    ...albumResearchLookedAt(album.musicbrainz_research),
   ].filter(Boolean);
 }
 
@@ -79,7 +73,7 @@ function buildUnmatchedAlbumHtml(album) {
     ${picked?.comparison ? buildAlbumMatchComparisonHtml(picked) : ''}
     ${buildAlbumMatchesHtml(matches, picked)}
     ${album.musicbrainz_matches && !matches.length ? '<p class="utility-detail-meta">No matching album or edition was found on MusicBrainz.</p>' : ''}
-    ${buildAlbumResearchNoteHtml(album.musicbrainz_research, { pagesOnly: true })}
+    ${buildAlbumResearchNoteHtml(album.musicbrainz_research, { lookedAt: false })}
     ${buildAlbumLinkHtml(album, { unmatched: true })}
     ${buildDetailSearchLinksHtml({ artist: album.album_artist, title: album.name })}
     ${buildDetailLookedAtHtml(unmatchedAlbumLookedAt(album, matches), { open: true })}

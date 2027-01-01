@@ -22,6 +22,10 @@ const CONTRIBUTION_KINDS = Object.freeze({
   discogs_missing: ['Discogs: missing', 'Discogs has no release that matches this album.', 'Open Discogs'],
   discogs_facts: ['Discogs: facts', 'Discogs lacks facts about this release.', 'Open Discogs'],
 });
+// A membership MusicBrainz lacks is opened from its entry in Problematic Files, by "<band>:<member>" (their Discogs
+// ids). It is no row of the list, so it has no kind to pick there and nothing is stored of what was done with it.
+const CONTRIBUTION_RELATIONSHIP = 'artist_relationship';
+const CONTRIBUTION_RELATIONSHIP_WORDS = Object.freeze(['MBID: Missing relationship', 'MusicBrainz does not relate this member to the band.', 'Add to MusicBrainz']);
 const CONTRIBUTION_VIEWS = Object.freeze([['open', 'To do'], ['submitted', 'Submitted'], ['applied', 'Applied']]);
 const CONTRIBUTION_EMPTY = { open: 'Nothing to add or fix.', submitted: 'Nothing waits for MusicBrainz.',
   applied: 'Nothing you submitted has reached MusicBrainz yet.' };
@@ -34,9 +38,11 @@ const contributions = { view: 'open', kinds: [], items: [], next: null, counts: 
 const CONTRIBUTION_SEARCH_FROM = 2;
 const CONTRIBUTION_SEARCH_EMPTY = 'Nothing here matches the search.';
 
-const contributionKind = (item) => CONTRIBUTION_KINDS[item.kind] || [item.kind, '', 'Open'];
+const contributionKind = (item) => (item.kind === CONTRIBUTION_RELATIONSHIP ? CONTRIBUTION_RELATIONSHIP_WORDS
+  : CONTRIBUTION_KINDS[item.kind] || [item.kind, '', 'Open']);
 
-// Problematic Files opens one album's or artist's own contributions; nothing else does. `by` is the route's name for it.
+// Problematic Files opens one album's or artist's own contributions, or one missing relationship; nothing else does.
+// `by` is the route's name for it.
 function contributionButton(by, value, label = 'Add to or fix in MusicBrainz') {
   if (!value || !window.AlbumHavenCapabilities?.allows?.(CONTRIBUTION_ACTION)) return null;
   return { label, attributes: { 'data-contribute': by, 'data-contribute-value': value } };
@@ -536,7 +542,8 @@ function buildContributionReviewViewHtml() {
   const heading = !copies ? action : copies.length ? 'Copy these into MusicBrainz' : 'MusicBrainz is open in a new tab';
   const body = failed ? buildOnPageAlertHtml({ severity: 'error', message: failed })
     : !item ? '<div class="utility-empty-state">Loading…</div>'
-      : copies ? buildContributionCopiesHtml(copies)
+      : copies ? `${buildContributionCopiesHtml(copies)}${shown.kind === CONTRIBUTION_RELATIONSHIP
+        ? '<p class="utility-detail-meta">Its entry in Problematic Files goes once MusicBrainz has the relationship and this library has read it.</p>' : ''}`
         : !item.draft.fields.length && item.draft.mode !== 'link' ? `<div class="utility-empty-state">${escapeHtml(item.draft.notes.at(-1) || '')}</div>`
           : `${buildContributionReviewHtml(item.draft, chosen)}${
           item.draft.mode === 'link' ? '' : buildContributionNoteHtml(review)}${buildContributionProofHtml(item.draft)}`;
@@ -564,7 +571,9 @@ function syncContributionFooter() {
     return;
   }
   const { item, chosen, copies } = review;
-  contributions.footer = Boolean(mountUtilityPageFooter('contributions', copies ? {
+  contributions.footer = Boolean(mountUtilityPageFooter('contributions', copies && item.kind === CONTRIBUTION_RELATIONSHIP ? {
+    showReset: false, canSave: true, secondary: false, primary: { label: 'Done', action: leaveContributionReview },
+  } : copies ? {
     showReset: false, canSave: true, secondary: { label: 'Not yet', action: leaveContributionReview },
     primary: { label: 'I submitted it', action: () => { void changeContributionState(item.id, 'submitted').then(leaveContributionReview); } },
   } : {
@@ -584,7 +593,7 @@ function openContributionFromReview() {
   if (item.draft.mode === 'link') { leaveContributionReview(); return; }
   review.copies = contributionCopies(item.draft, chosen, review.note);
   renderOpenContributions();
-  void changeContributionState(item.id, 'opened', [...chosen], back?.key);
+  if (item.kind !== CONTRIBUTION_RELATIONSHIP) void changeContributionState(item.id, 'opened', [...chosen], back?.key);
 }
 
 // What the tab scrolls in: its own pane, or on a phone the page around Settings.
@@ -601,7 +610,7 @@ function leaveContributionReview() {
 // The review a phone's history step names, by its row's id; '' is the list.
 function showContributionReview(id) {
   if (!id) closeContributionReview();
-  else if (String(contributions.review?.id) !== id) void openContributionReview(Number(id));
+  else if (String(contributions.review?.id) !== id) void openContributionReview(id.includes(':') ? id : Number(id));
 }
 
 // Back to the list as it was left: its rows, its filter and its place.
@@ -618,14 +627,16 @@ function closeContributionReview() {
 // The review is on screen at once with what its row says; its values are read by key and take their place after.
 async function openContributionReview(id, row = (contributions.about || contributions.items).find((shown) => shown.id === id)) {
   const inTab = state.utility.activeTab === 'contributions';
-  const review = { id, row: row || { id, kind: '', title: '', artist: '' }, item: null, chosen: new Set(), back: null, copies: null, failed: '',
+  const relationship = String(id).includes(':');
+  const review = { id, row: row || { id, kind: relationship ? CONTRIBUTION_RELATIONSHIP : '', title: '', artist: '' }, item: null, chosen: new Set(), back: null, copies: null, failed: '',
     note: null, scroll: inTab ? contributionScroller()?.scrollTop || 0 : 0 };
   contributions.review = review;
   activeAppFormDialog?.close?.();
   if (!showContributionsTab()) { contributions.review = null; return; }
   if (typeof openMobileUtilityDetail === 'function') openMobileUtilityDetail(String(id));
   try {
-    review.item = await readContributions(`/api/contributions/${encodeURIComponent(id)}`);
+    review.item = relationship ? await readContributions(`/api/contributions/relationships/${encodeURIComponent(id)}`)
+      : await readContributions(`/api/contributions/${encodeURIComponent(id)}`);
     review.chosen = contributionChoice(review.item);
     review.back = contributionReturn(review.item);
   } catch (error) {
@@ -646,6 +657,11 @@ function showContributionsTab() {
 
 // The tab is on screen at the click; what the album or artist has is read by key and takes its place after.
 async function openContributionsAbout(by, value) {
+  if (by === 'relationship') {
+    contributions.about = null;
+    await openContributionReview(value);
+    return;
+  }
   const waiting = [];
   const asked = { by, value, loading: true, failed: '' };
   Object.assign(contributions, { about: waiting, asked, review: null });

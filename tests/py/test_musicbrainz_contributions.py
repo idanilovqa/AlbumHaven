@@ -12,7 +12,7 @@ import pytest
 from music_app.services import musicbrainz_seeding as seeding
 from music_app.services.musicbrainz_contributions import build_draft, one_copy
 from music_app.services.musicbrainz_contributions_postgres import KINDS
-from scripts import check_musicbrainz_series_form as series_check
+from scripts import check_musicbrainz_forms as source_check
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/musicbrainz_contributions/release_draft.json"
 GROUP, RELEASE, ARTIST = (f"{digit * 8}-1111-4111-8111-111111111111" for digit in "abc")
@@ -328,7 +328,6 @@ def _known(**changes):
 @pytest.mark.parametrize("kind, page, shown", [
     ("tracklist", f"release/{RELEASE}/edit", {"track-1-2-title": ("Neep", "Neap")}),
     ("track_lengths", f"release/{RELEASE}/edit", {"track-1-2-length": ("", "3:20"), "track-1-3-length": ("4:00", "3:20")}),
-    ("release_type", f"release-group/{GROUP}/edit", {"type": ("", "Album")}),
     ("release_details", f"release/{RELEASE}/edit", {
         "barcode": ("", "5012345678900"), "date": ("", "1994-03"), "country": ("", "United Kingdom")}),
 ])
@@ -348,6 +347,29 @@ def test_a_release_that_lacks_nothing_discogs_states_has_nothing_to_copy_and_say
 def test_a_type_discogs_gave_is_not_offered_once_its_discogs_release_is_gone():
     draft = build_draft("release_type", {**_known(), "discogs": None})
     assert draft["fields"] == [] and draft["notes"][-1] == "Nothing here says what type it is."
+
+
+def _type_sent(chosen, source, primary, *secondary):
+    """What the type's own page on MusicBrainz is given, by the last part of each name."""
+    known = _known()
+    known["album"].update(type=chosen, type_source=source)
+    known["group"].update(primary_type=primary, secondary_types=list(secondary))
+    draft = build_draft("release_type", known)
+    assert draft["form"] == {"method": "get", "url": f"https://musicbrainz.org/release-group/{GROUP}/edit",
+                             "note": "edit-release-group.edit_note"}
+    return [(name.removeprefix("edit-release-group."), value) for field in draft["fields"] for name, value in field["inputs"]]
+
+
+def test_the_page_of_an_album_is_opened_with_the_chosen_type_and_without_the_secondary_types_it_replaces():
+    assert _type_sent("single", "user", "Album") == [("primary_type_id", "2"), ("secondary_type_ids", "")]
+    assert _type_sent("live", "user", "EP") == [("primary_type_id", "1"), ("secondary_type_ids", "6")]
+    assert _type_sent("studio", "user", "Album", "Live") == [("primary_type_id", "1"), ("secondary_type_ids", "")]
+    # MusicBrainz has none: Discogs's word is sent as Discogs's. One the app derived is never sent against MusicBrainz's.
+    assert _type_sent("studio", "discogs", None) == [("primary_type_id", "1"), ("secondary_type_ids", "")]
+    assert [source["kind"] for source in _typed("studio", "discogs", None)["type"]["sources"]] == ["discogs"]
+    assert _type_sent("single", "discogs", "Album") == [] and _type_sent("boxset", "user", "Album") == []
+    for types in seeding.RELEASE_TYPES.values():
+        assert all(value or name.endswith("secondary_type_ids") for name, value in seeding.type_inputs(types)), types
 
 
 def _typed(chosen, source, primary, *secondary):
@@ -582,30 +604,55 @@ def test_a_series_page_is_given_no_more_albums_than_it_takes():
     assert "20 albums at a time" in draft["notes"][-1]
 
 
-def test_every_name_sent_to_the_series_page_is_one_musicbrainz_s_own_parser_takes():
+# A row of library.missing_artist_relationships (0635): Discogs lists the member, MusicBrainz relates the two in no way.
+BAND, MEMBER = (f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}" for digit in "89")
+PAIR = {"library_id": 1, "band_discogs_id": 90, "member_discogs_id": 82, "band_mbid": BAND, "member_mbid": MEMBER,
+        "band_name": "Tidewater", "member_name": "Ada Birk", "band_kind": "Group", "active": False}
+
+
+def test_a_member_a_band_lacks_is_added_on_the_band_s_own_page_with_discogs_as_its_source():
+    draft = build_draft("artist_relationship", PAIR)
+    assert draft["form"] == {"method": "get", "url": f"https://musicbrainz.org/artist/{BAND}/edit", "note": "edit-artist.edit_note"}
+    [field] = draft["fields"]
+    assert (field["label"], field["value"], field["on"], field["required"]) == ("Former member", "Ada Birk", True, True)
+    assert [source["url"] for source in field["sources"]] == ["https://www.discogs.com/artist/90", "https://www.discogs.com/artist/82"]
+    # From the member to the band, so backward on the band's page.
+    member = [["rels.0.type", "5be4c609-9afa-4ea0-910b-12ffb71e3821"], ["rels.0.target", MEMBER], ["rels.0.backward", "1"]]
+    assert field["inputs"] == [*member, ["rels.0.ended", "1"]]
+    # Discogs says active, or says nothing: no end is claimed.
+    for active in (True, None):
+        [still] = build_draft("artist_relationship", {**PAIR, "active": active})["fields"]
+        assert (still["label"], still["inputs"]) == ("Member", member)
+    fixture = Path(__file__).parents[1] / "fixtures/musicbrainz_contributions/relationship_draft.json"
+    assert json.loads(fixture.read_text(encoding="utf-8")) == draft
+
+
+def test_every_name_sent_to_a_page_with_relationships_is_one_musicbrainz_s_own_parser_takes():
     """Held against the very patterns of MusicBrainz's source, which the check script looks for in its present one."""
-    parser = seeding.SERIES_SOURCE["files"]["lib/MusicBrainz/Server/Controller/Role/EditRelationships.pm"]["has"]
+    parser = seeding.FORM_SOURCE["files"]["lib/MusicBrainz/Server/Controller/Role/EditRelationships.pm"]["has"]
     relationship, attribute = (re.compile(next(text for text in parser if text.startswith(start)).strip("/"))
                                for start in ("/^rels", "/^attributes"))
-    for name, _value in seeding.series_inputs(NUMBERED, "18"):
+    for name, _value in [*seeding.series_inputs(NUMBERED, "18"), *seeding.membership_inputs(MEMBER, former=True)]:
         _place, field = relationship.fullmatch(name.replace(seeding.PLACE, "0")).groups()
         if found := attribute.fullmatch(field):
             assert found[2] == "text_value" or f"$attr_field_name eq '{found[2]}'" in parser, name
         else:
-            assert f"$field_name eq '{field}'" in parser, name
-    with pytest.raises(ValueError):
-        seeding.checked_inputs(seeding.series_form(SERIES), [("edit-series.name", "x")])
+            assert f"$field_name eq '{field}'" in parser or field in ("ended", "backward") and "/^(ended|backward)$/" in parser, name
+    for form, name in ((seeding.series_form(SERIES), "edit-series.name"), (seeding.membership_form(BAND), "edit-artist.name"),
+                       (seeding.release_group_form(GROUP), "edit-release-group.name")):
+        with pytest.raises(ValueError):
+            seeding.checked_inputs(form, [(name, "x")])
 
 
 def test_the_source_check_names_what_musicbrainz_changed_and_asks_nothing_of_musicbrainz_org():
-    files = seeding.SERIES_SOURCE["files"]
+    files = seeding.FORM_SOURCE["files"]
     whole = {path: "\n".join(file["has"]).encode() for path, file in files.items()}
-    assert series_check.check(whole.get) == ([], list(files)), "changed since, with every name still there"
+    assert source_check.check(whole.get) == ([], list(files)), "changed since, with every name still there"
     constants = "root/static/scripts/common/constants.js"
     renamed = {**whole, constants: whole[constants].replace(seeding.SERIES_LINK_TYPE.encode(), b"another")}
-    broken, changed = series_check.check(renamed.get)
+    broken, changed = source_check.check(renamed.get)
     assert len(broken) == 1 and constants in broken[0] and seeding.SERIES_LINK_TYPE in broken[0] and constants not in changed
-    assert series_check.check({**whole, constants: None}.get)[0] == [f"{constants} is gone."]
+    assert source_check.check({**whole, constants: None}.get)[0] == [f"{constants} is gone."]
     asked = []
 
     def read(url, timeout):
@@ -613,6 +660,6 @@ def test_the_source_check_names_what_musicbrainz_changed_and_asks_nothing_of_mus
         raise urllib.error.URLError("offline")
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(series_check.urllib.request, "urlopen", read)
-        assert series_check.main() == 2, "no answer is no finding"
+        patch.setattr(source_check.urllib.request, "urlopen", read)
+        assert source_check.main() == 2, "no answer is no finding"
     assert asked and all(url.startswith("https://raw.githubusercontent.com/metabrainz/musicbrainz-server/") for url in asked)

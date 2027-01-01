@@ -4383,7 +4383,7 @@ function buildCueSheetProblemDetail(item) {
 }
 
 // "MBID: Missing relationship": Discogs lists an artist as a member of a band and MusicBrainz relates the two in no
-// way. The entry is the pair: both artists with their pages on either side, and where the link can be added.
+// way. The entry is the pair: both artists with their pages on either side, and the button that prepares the edit.
 function isMissingRelationshipProblem(item) {
   return item?.entity_kind === 'musicbrainz_relationship';
 }
@@ -4406,8 +4406,7 @@ function buildMissingRelationshipProblemDetail(item) {
       discogs: link('discogs', name, artist.discogs_url),
     } })),
   });
-  const edit = band.musicbrainz_url
-    ? ButtonComponent.renderTextLink({ href: `${band.musicbrainz_url}/edit`, label: `Edit ${bandName} on MusicBrainz` }) : '';
+  const add = contributionButton('relationship', String(item.key || '').replace(/^missing-relationship::/, ''), 'Add to MusicBrainz');
   return `<div class="utility-detail-header" data-missing-relationship-problem="${escapeHtml(item.key)}">
       <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${bandName}` })}</div>
       <div class="utility-detail-summary">
@@ -4418,7 +4417,7 @@ function buildMissingRelationshipProblemDetail(item) {
     <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: String(item.problem_reasons?.[0] || '') })}</div>
     <p class="utility-detail-meta">${escapeHtml(`Discogs lists ${memberName} as a ${former ? 'former member' : 'member'} of ${bandName}. MusicBrainz has no relationship between the two.`)}</p>
     <div class="utility-detected-table">${table}</div>
-    ${edit ? `<p class="utility-detail-meta">To add it: ${edit}, then add ${escapeHtml(memberName)} under Relationships as a member, with the Discogs page as the source.</p>` : ''}`;
+    ${buildDetailFooterHtml({ apply: add })}`;
 }
 
 function readMusicBrainzArtistMbid(value) {

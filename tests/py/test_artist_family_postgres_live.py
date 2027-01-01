@@ -413,6 +413,8 @@ def test_the_bands_on_a_members_discogs_page_are_family_once_the_worker_has_read
 def test_a_membership_musicbrainz_lacks_is_a_problematic_files_entry_until_musicbrainz_has_it(matched, monkeypatch):
     """Discogs lists Ada Birk as a former member of Velnar, which MusicBrainz knows, and of Tidewater, which it does not."""
     from music_app.services import library_browse_postgres as browse, missing_relationships, problematic_index
+    from music_app.services.musicbrainz_contributions import build_draft
+    from music_app.services.musicbrainz_contributions_postgres import MusicBrainzContributionsPostgresRepository
     from tests.py.test_problematic_albums import _ready_problematic_index
 
     def links_discogs(artist, discogs_id, *more):
@@ -446,6 +448,7 @@ def test_a_membership_musicbrainz_lacks_is_a_problematic_files_entry_until_music
         "ALBUM_HAVEN_APP_DATABASE_URL": matched.url, problematic_index.ENABLED_KEY: "1"})
     matched.sql("insert into integration.discogs_artists (id, name, refreshed_at) values (82, 'Ada Birk', now())",
                 url=matched.setup_url)
+    edits = MusicBrainzContributionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": matched.url})
     bands = ((77, "Velnar"), (90, "Tidewater"))
     discogs_says(*bands)
     assert marked() == set(), "no MusicBrainz page is read yet"
@@ -453,6 +456,7 @@ def test_a_membership_musicbrainz_lacks_is_a_problematic_files_entry_until_music
     assert marked() == {"90:82"}, "the pages mark the pair they leave open, and no other"
 
     assert lists() == ([], False) and marked() == set(), "held back: the mark goes and nothing is listed"
+    assert edits.relationship(90, 82) is None, "nor is its edit prepared"
     monkeypatch.setattr(missing_relationships, "LISTED", True)
     discogs_says(*bands)
     assert marked() == {"90:82"}
@@ -469,6 +473,11 @@ def test_a_membership_musicbrainz_lacks_is_a_problematic_files_entry_until_music
     with matched.connect(matched.url) as connection:
         [filled] = missing_relationships.relationship_items(connection, matched.library_id)
     assert filled["key"] == item["key"], "the backfill finds it too"
+    # Its edit adds the member on the band's own page; the pair MusicBrainz knows has none.
+    draft = build_draft("artist_relationship", edits.relationship(90, 82))
+    assert draft["form"]["url"] == f"https://musicbrainz.org/artist/{TIDE}/edit"
+    assert ["rels.0.target", ADA] in draft["fields"][0]["inputs"] and ["rels.0.ended", "1"] in draft["fields"][0]["inputs"]
+    assert edits.relationship(77, 82) is None
 
     def read_again(artist):
         matched.sql("update integration.musicbrainz_family_artists set due_at = %s where mbid = %s", (matched.now, artist))
@@ -486,6 +495,7 @@ def test_a_membership_musicbrainz_lacks_is_a_problematic_files_entry_until_music
     links_discogs(ADA, 82, wire(4, "member of band", "forward", "Tidewater"))
     read_again(ADA)
     assert marked() == {"90:82"} and lists() == ([], False)
+    assert edits.relationship(90, 82) is None
 
 
 def test_a_band_musicbrainz_comes_to_call_an_orchestra_is_no_card_and_no_link_any_more(matched, monkeypatch):

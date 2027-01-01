@@ -10,12 +10,13 @@ const GROUP = '22222222-2222-4222-8222-222222222222';
 
 function loadContext() {
   const context = vm.createContext({
-    console, module: { exports: {} },
+    console, URL, module: { exports: {} },
     musicBrainzEditionLength: (seconds) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`,
     escapeHtml: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
   });
   context.window = context;
-  for (const file of ['button-component.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js', 'runtime/problematic-detail-builders.js']) {
+  for (const file of ['button-component.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js',
+    'runtime/album-details-components.js', 'runtime/album-research.js', 'runtime/problematic-detail-builders.js']) {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
     if (file === 'button-component.js') context.ButtonComponent ||= context.module.exports;
   }
@@ -109,6 +110,19 @@ test('what was looked at is folded until asked for, and can be drawn open', () =
   assert.equal(context.buildDetailLookedAtHtml([]), '');
 });
 
+test('a page of any other site is opened by its own badge, in a list of suggestions as its icon alone', () => {
+  const context = loadContext();
+  const looked = context.buildDetailLookedAtHtml([{ label: 'Harbour <pages>', url: 'https://pages.example/a' }, { label: 'Odd', url: 'http://pages.example/b' },
+    { label: 'Bad', url: 'javascript:alert(1)' }]);
+  assert.match(looked, /<li><a class="album-details-service-link[^>]*href="https:\/\/pages\.example\/a"[^>]*><svg[\s\S]*?Harbour &lt;pages&gt;<\/span><\/a><\/li><li><a class="ui-text-link[^>]*href="http:\/\/pages\.example\/b"[^>]*>Odd<\/a><\/li><li>Bad<\/li>/);
+  const shown = context.buildDetailSuggestedLinksHtml({ id: 'pages', ariaLabel: 'Suggested web pages', rows: [
+    { value: 'a', name: 'On <Stage>', service: 'web', url: 'https://pages.example/a', site: 'pages.example', evidence: ['3 of 7 lengths'] },
+    { value: 'b', name: 'Odd', service: 'web', url: 'javascript:alert(1)', site: 'pages.example' }] });
+  assert.match(shown, /<a class="ui-external-link ui-external-link--icon-only[^>]*href="https:\/\/pages\.example\/a"[^>]*aria-label="Open On &lt;Stage&gt; on pages\.example" title="pages\.example"><svg/);
+  assert.match(shown, /data-cdt-selection="none"/);
+  assert.doesNotMatch(shown, /<input|aria-selected|javascript:/, 'shown to look at: nothing to pick');
+});
+
 const rowTexts = (html) => html.match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g).map(text);
 const marks = (html) => (html.match(/alert-label--warning/g) || []).length;
 
@@ -176,11 +190,6 @@ test('a suggestion with a picture shows it before its name, and a list that is o
   assert.doesNotMatch(shown, /<input|aria-selected/);
   const picked = context.buildDetailSuggestedLinksHtml({ id: 'covers', ariaLabel: 'Suggested covers', inputName: 'cover', selected: 'a', rows: [row] });
   assert.match(picked, /type="radio" name="cover" value="a" checked[\s\S]*utility-detail-suggestion__art/);
-});
-
-test('what was looked at links a page that is no service\u2019s by its name', () => {
-  const html = loadContext().buildDetailLookedAtHtml([{ label: 'Harbour <pages>', url: 'https://pages.example/a' }, { label: 'Odd', url: 'http://pages.example/b' }]);
-  assert.match(html, /<li><span><a class="ui-text-link[^>]*href="https:\/\/pages\.example\/a"[^>]*>Harbour &lt;pages&gt;<\/a><\/span><\/li><li><span>Odd<\/span><\/li>/);
 });
 
 test('a decision is a title and at most two whole sentences of its reason', () => {

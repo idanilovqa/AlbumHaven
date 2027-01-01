@@ -11,7 +11,7 @@ const ADD = 'Add MusicBrainz Release Group ID';
 const EDIT = 'Edit MusicBrainz ID';
 const NO_RELEASE = 'No release group matched this album';
 const HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
-const OTHER_SITE = 'Only a MusicBrainz release group or release goes here. Connect any other page under Remote resources.';
+const OTHER_SITE = 'This is a Discogs link. Paste it in the Discogs field.';
 const REFUSED = 'Enter a MusicBrainz release group or release URL or MBID.';
 const NO_RESOURCES = 'No connected resources yet.';
 const released = ({ title, year }) => `Release: ${title} ${year}`;
@@ -55,7 +55,7 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
   await stepLogger.step('An album with no release says so and asks for one', async () => {
     await musicBrainzInfoActions.open(scenes.bare, ADD);
     expect(await musicBrainzInfoActions.read()).toEqual({
-      headings: ['Add MusicBrainz release', 'Remote resources'], facts: [BAND], lines: [NO_RESOURCES], alerts: [NO_RELEASE],
+      headings: ['Add MusicBrainz release', 'Discogs', 'Remote resources'], facts: [BAND], lines: [NO_RESOURCES], alerts: [NO_RELEASE],
       candidates: [], reference: '', helper: HINT, saveEnabled: false,
     });
     expect(await musicBrainzInfoActions.openedPage()).toBe('');
@@ -68,7 +68,7 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
   await stepLogger.step('An album with suggestions lists the release groups that have its songs, best first', async () => {
     await musicBrainzInfoActions.open(scenes.suggested, ADD);
     const shown = await musicBrainzInfoActions.read();
-    expect(shown).toEqual(expect.objectContaining({ headings: ['Add MusicBrainz release', 'Remote resources'], alerts: [NO_RELEASE],
+    expect(shown).toEqual(expect.objectContaining({ headings: ['Add MusicBrainz release', 'Discogs', 'Remote resources'], alerts: [NO_RELEASE],
       reference: '', saveEnabled: false }));
     expect(shown.candidates).toEqual(suggestions.filter((item) => !item.hidden).map((item) => expect.stringMatching(new RegExp(
       `${item.title.replace(/[()]/g, '\\$&')}.*${item.year}.*${item.mbid}.*${item.titleAgrees
@@ -112,7 +112,7 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
     await openArtist({ galleryActions, searchToolbarActions }, pasted.artist.name);
     await musicBrainzInfoActions.open(scenes.pasted, EDIT);
     expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
-      headings: ['MusicBrainz', 'Remote resources'],
+      headings: ['MusicBrainz', 'Discogs', 'Remote resources'],
       facts: [released(pasted), `Artist: ${pasted.artist.name}`], lines: [pasted.title],
       alerts: [], reference: pasted.release, saveEnabled: false,
     }));

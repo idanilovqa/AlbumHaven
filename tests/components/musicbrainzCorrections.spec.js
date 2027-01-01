@@ -2736,6 +2736,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     const moves = row.locator('.edits-queue-order__moves').filter({ visible: true });
     const turned = () => summary.locator('.utility-section-chevron').evaluate((node) => getComputedStyle(node).transform);
     await expect(moves).toHaveCount(0);
+    await expect(row.locator('.edits-queue-order li'), 'closed, its moves are not drawn').toHaveCount(0);
     const closed = await turned();
 
     await summary.click();

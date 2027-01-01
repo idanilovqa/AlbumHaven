@@ -7,7 +7,7 @@ one web page give is off and says so. A tag's correction, also one still waiting
 A page's own words (notes, reviews) are never a value.
 
 A draft: ``{"mode", "form" or "page", "fields", "notes"}``. ``mode`` is "form" (the page is opened filled in) or "copy"
-(it has no documented way in: it is opened as it is and the values are copied by hand). A field: ``{"key", "label",
+(it has no known way in: it is opened as it is and the values are copied by hand). A field: ``{"key", "label",
 "value", "current", "sources", "on", "weak", "others", "problem", "required", "needs", "item", "inputs"}``; ``inputs``
 are form fields, ``item`` the list entry a ``{}`` in their names stands for, ``needs`` the key of a field this one
 cannot go without, ``problem`` why the value cannot be sent at all.
@@ -27,6 +27,8 @@ from music_app.services.discogs_metadata import artist_name
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
 from music_app.services.musicbrainz_evidence import fold
 
+# A membership Discogs states and MusicBrainz lacks: an entry of Problematic Files, no row of the editor's list.
+RELATIONSHIP_KIND = "artist_relationship"
 DISCOGS_KINDS = frozenset({"discogs_missing", "discogs_facts"})
 _SAME_LENGTH_MS = 2000
 # A single file this long is taken for a whole album, not a song.
@@ -581,14 +583,17 @@ def _unnamed_release_page(context: Mapping[str, object]) -> Json:
 def _album_page(context: Mapping[str, object], kind: str) -> Json:
     group, release = context["group"], context["release"]
     if kind == "release_type":
-        draft = _page("release-group", group["mbid"], "edit")
+        form = seeding.release_group_form(group["mbid"])
+        draft = {"mode": "form", "form": form, "fields": [], "notes": [
+            "MusicBrainz opens the album with this type chosen. Check it there; nothing else of the album changes."]}
         album, types = context["album"], seeding.RELEASE_TYPES.get(str(context["album"]["type"]))
         now = [group["primary_type"], *(group.get("secondary_types") or [])] if group.get("primary_type") else []
         # A type MusicBrainz already has gives way only to one chosen here, never to one the app derived.
         source = _chosen(album) if album["type_source"] == "user" else None if now else _discogs_release(context)
         known = types and source and album["type_source"] in {"user", "discogs"}
         if known and not seeding.has_release_types(now, types):
-            draft["fields"] = [_field("type", "Album type", " + ".join(types), [source], current=" + ".join(now))]
+            draft["fields"] = [_field("type", "Album type", " + ".join(types), [source], current=" + ".join(now),
+                                      form=form, inputs=seeding.type_inputs(types))]
         else:
             draft["notes"].append("Nothing here says what type it is.")
         return draft
@@ -736,6 +741,18 @@ def _series_draft(context: Mapping[str, object]) -> Json:
           if len(fields) > form["most"] else [])]}
 
 
+def _relationship_draft(pair: Mapping[str, object]) -> Json:
+    """The member a band lacks on MusicBrainz, on the band's own page. ``pair`` is a row of
+    ``library.missing_artist_relationships``: Discogs states the membership on one page or on both."""
+    form, former = seeding.membership_form(pair["band_mbid"]), pair["active"] is False
+    sources = [{**_discogs("artist", pair[f"{side}_discogs_id"]), "name": f"{pair[f'{side}_name']} on Discogs"}
+               for side in ("band", "member")]
+    return {"mode": "form", "form": form, "fields": [
+        _field("member", "Former member" if former else "Member", pair["member_name"], sources, required=True, form=form,
+               inputs=seeding.membership_inputs(pair["member_mbid"], former=former))], "notes": [
+        "MusicBrainz opens the band with this member added. Check it there; nothing else of the band changes."]}
+
+
 def build_draft(kind: str, context: Mapping[str, object]) -> Json:
     """The draft of one contribution (this module's docstring). ``context`` is
     ``musicbrainz_contributions_postgres.load_context``'s."""
@@ -743,6 +760,8 @@ def build_draft(kind: str, context: Mapping[str, object]) -> Json:
         return _discogs_draft(context)
     if kind == "series_albums":
         return _series_draft(context)
+    if kind == RELATIONSHIP_KIND:
+        return _relationship_draft(context)
     # A page that copies Discogs names no label either.
     context = {**context, "facts": [fact for fact in context.get("facts") or []
                                     if fact["field"] != "label" or not names_no_label(fact["value"])]}

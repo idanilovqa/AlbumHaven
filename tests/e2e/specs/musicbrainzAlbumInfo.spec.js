@@ -137,8 +137,7 @@ test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown 
   const { scenes, shortCount, unknown } = MUSICBRAINZ_INFO_EDITS;
   const unlinked = { headings: ['Add MusicBrainz release'], alerts: [NO_RELEASE], reference: '', saveEnabled: false };
   await openArtist({ galleryActions, searchToolbarActions }, band.name);
-  // The chosen album goes first: the unlink below starts a look-up, and a look-up that touches an album while its
-  // window is open refuses that window's save. The steps after it expect exactly that refusal.
+  // The chosen album goes first, before any unlink starts a look-up of the band's albums.
   await stepLogger.step('A saved release is taken away by saving an empty field, and the album asks for one again', async () => {
     await musicBrainzInfoActions.open(scenes.chosen, ADD);
     await musicBrainzInfoActions.paste(pasted.release, title(pasted));

@@ -200,6 +200,29 @@ def test_confirming_the_matchers_own_release_keeps_what_was_said_of_that_release
     assert _flags(album) == {("automatic", reason) for reason in RELEASE_REASONS}
 
 
+def test_a_look_up_that_decided_the_same_again_refuses_no_save_and_one_that_changed_the_decision_does(album):
+    _left_undecided(album)
+    read = lambda: album["repository"].read(album_key="info-album", actor_account_id=album["account"])["revision"]
+    opened = read()
+
+    # The matcher looked again and stored what it had: only the row's times moved.
+    album["rows"]("update library.local_album_musicbrainz_releases set updated_at = now() + interval '1 hour',"
+                  " observed_at = now() + interval '1 hour' where album_key = 'info-album' returning album_key")
+    assert read() == opened
+
+    # Unlinked by someone meanwhile is a change the window would show.
+    album["rows"](f"""insert into library.local_album_release_unlinks (library_id, album_key, unlinked_by_account_id,
+        unlinked_at) values ({album['library_id']}, 'info-album', {album['account']}, now()) returning album_key""")
+    assert read() != opened
+    assert album["save"](_verified(), revision=opened) == "changed"
+    (kept,) = album["rows"]("select state, decision_source from library.local_album_musicbrainz_releases")
+    assert (kept["state"], kept["decision_source"]) == ("unresolved", "automatic"), "nothing written"
+
+    album["rows"]("delete from library.local_album_release_unlinks where album_key = 'info-album' returning album_key")
+    assert read() == opened
+    assert album["save"](_verified(), revision=opened) == "saved"
+
+
 def test_a_repeat_writes_nothing_and_a_stale_revision_is_refused(album):
     stale = album["repository"].read(album_key="info-album", actor_account_id=album["account"])["revision"]
     assert album["save"](_verified()) == "saved"

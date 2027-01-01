@@ -45,19 +45,27 @@ def _covers(number, entry):
 CHANGES = {"titles": _titles, "guests": _guests, "years": _years, "covers": _covers}
 
 
-def _said(rows_of):
-    """What one building says of each album: its row, its credits and how many songs it holds."""
+def _plain(value):
+    return json.dumps(persistence._jsonb_compatible(value), sort_keys=True, default=str)
+
+
+def _used(rows_of, songs):
+    """What a publication takes from a building for the album that holds `songs`: its year, cover, artists and credits.
+    An album is found by its songs: the first building's keys have been renamed to the stored ones, the second's not."""
     _artists, albums, featured, tracks, _files = rows_of
-    said = defaultdict(dict)
-    for row in albums:
-        said[row["album_key"]]["album"] = {key: json.dumps(persistence._jsonb_compatible(value), sort_keys=True, default=str)
-                                           for key, value in row.items()}
-    for row in featured:
-        said[row["album_key"]].setdefault("credits", []).append(
-            json.dumps(persistence._jsonb_compatible(row), sort_keys=True, default=str))
-    for row in tracks:
-        said[row["album_key"]]["songs"] = said[row["album_key"]].get("songs", 0) + 1
-    return said
+    places = {row["track_key"]: row["album_key"] for row in tracks}
+    keys = {places[song] for song in songs if song in places}
+    rows = [row for row in albums if row["album_key"] in keys]
+    said = [persistence._jsonb_compatible(row["metadata"]) for row in rows]
+    return {
+        "albums": len(rows),
+        "year": next((row["release_year"] for row in rows if row["release_year"] is not None), None),
+        "cover": next((row["cover_path"] for row in rows if row["cover_path"]), None),
+        "cover details": [{field: one.get(field) for field in persistence._ALBUM_COVER_METADATA_FIELDS} for one in said],
+        "artists": [one["artists"] for one in said],
+        "compilation": [one["is_compilation"] for one in said],
+        "credits": sorted({(row["artist_key"], row["featured_kind"]) for row in featured if row["album_key"] in keys}),
+    }
 
 
 @pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") != "true", reason="a measurement for GitHub runners")
@@ -65,7 +73,7 @@ def test_second_build(watcher_repair_inventory, monkeypatch, capsys):  # noqa: F
     fixture = watcher_repair_inventory
     entries = _entries(fixture, ALBUMS)
     fixture.seed(*entries.values())
-    spent, seen, lean = defaultdict(lambda: [0, 0.0]), [], []
+    spent, seen, given, lean = defaultdict(lambda: [0, 0.0]), [], [], []
 
     def say(text):
         with capsys.disabled():
@@ -94,6 +102,7 @@ def test_second_build(watcher_repair_inventory, monkeypatch, capsys):  # noqa: F
     build = fixture.adapter._build_albums
 
     def built(*arguments, **options):
+        given.append({path: dict(entry) for path, entry in arguments[0].items()})
         begun = perf_counter()
         result = build(*arguments, **options)
         entry = spent["build_albums, first" if len(arguments[0]) > 100 else "build_albums, album by album"]
@@ -111,6 +120,7 @@ def test_second_build(watcher_repair_inventory, monkeypatch, capsys):  # noqa: F
         entries.update(brought)
         spent.clear()
         seen.clear()
+        given.clear()
         begun = perf_counter()
         if profile is not None:
             profile.enable()
@@ -133,22 +143,29 @@ def test_second_build(watcher_repair_inventory, monkeypatch, capsys):  # noqa: F
 
     for number, (name, change) in enumerate(CHANGES.items(), 12):
         batch(number, change)
-        first, later = _said(seen[0]), {}
-        for one in seen[1:]:
-            later.update(_said(one))
-        differ = Counter()
-        for key in first.keys() | later.keys():
-            one, other = first.get(key, {}), later.get(key, {})
-            differ[f"credits {'same' if sorted(one.get('credits', [])) == sorted(other.get('credits', [])) else 'DIFFER'}"] += 1
-            differ[f"songs {'same' if one.get('songs') == other.get('songs') else 'DIFFER'}"] += 1
-            for column in one.get("album", {}).keys() | other.get("album", {}).keys():
-                if one.get("album", {}).get(column) != other.get("album", {}).get(column):
-                    differ[f"album column {column} DIFFERS"] += 1
-        say(f"{name}: {len(first)} albums first, {len(later)} later: {dict(differ)}")
-        example = next((key for key in first if first[key].get("album") != later.get(key, {}).get("album")), None)
-        if example:
-            one, other = (json.loads(said[example]["album"]["metadata"]) for said in (first, later))
-            say(f"  metadata fields that differ: {sorted(key for key in one.keys() | other.keys() if one.get(key) != other.get(key))}")
+        fields, results, examples = Counter(), Counter(), {}
+        main = max(at for at, one in enumerate(given) if len(one) > 100)  # the publication's own building of the whole batch
+        for entries_given, rows_of in zip(given[main + 1:], seen[main + 1:], strict=True):
+            for path in entries_given.keys() - given[main].keys():
+                fields["a song the first building did not have"] += 1
+            for path in entries_given.keys() & given[main].keys():
+                one, other = given[main][path], entries_given[path]
+                for field in one.keys() | other.keys():
+                    if _plain(one.get(field)) != _plain(other.get(field)):
+                        fields[field] += 1
+                        examples.setdefault(field, (_plain(one.get(field))[:60], _plain(other.get(field))[:60]))
+            songs = [row["track_key"] for row in rows_of[3]]
+            # The second building's credits all belong to the one stored album, whatever key its rows carry.
+            first, later = _used(seen[main], songs), _used(rows_of, songs)
+            later["credits"] = sorted({(row["artist_key"], row["featured_kind"]) for row in rows_of[2]})
+            for field in first:
+                if _plain(first[field]) != _plain(later[field]):
+                    results[field] += 1
+                    examples.setdefault(f"result {field}", (_plain(first[field])[:120], _plain(later[field])[:120]))
+        say(f"{name}: {len(seen) - main - 1} albums built again; input fields that differ, in songs: {dict(fields)}")
+        say(f"{name}: results used that differ, in albums: {dict(results)}")
+        for field, (one, other) in sorted(examples.items()):
+            say(f"  {name}, {field}: first {one}, second {other}")
 
     profile = cProfile.Profile()
     ms = batch(30, _titles, profile)

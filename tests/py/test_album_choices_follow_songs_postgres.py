@@ -687,6 +687,50 @@ def test_live_of_two_albums_that_join_one_the_choice_left_over_is_named(watcher_
         ["Cover dropped: the album its files joined has its own."], [])
 
 
+# The record a hand-picked release keeps for its Undo (musicbrainz_release_choice), as the save stores it.
+_UNDO_RECORD = f"""insert into library.musicbrainz_release_choices (library_id, album_key, release_group_mbid,
+      release_mbid, chosen_by_account_id, chosen_at, before)
+    select library_id, album_key, release_group_mbid, release_mbid, decided_by_account_id, decided_at, '{{}}'::jsonb
+    from library.local_album_musicbrainz_releases where {_BY_KEY} returning id"""
+
+
+@pytest.mark.parametrize("by", ["another program", "Edit Tags"])
+def test_live_a_release_picked_by_hand_can_still_be_undone_after_the_album_is_renamed(
+        watcher_repair_inventory, by):  # noqa: F811
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_release_choice import undo_choice
+
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    assert _store(fixture, album, ["release picked by hand"]) == ["release picked by hand"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        choice_id = connection.execute(_UNDO_RECORD, album).fetchone()["id"]
+
+    if by == "another program":
+        _watch(fixture, _retagged(songs, TITLES["title"]))
+    else:
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths={song["path"] for song in songs},
+            previous_file_entries={song["path"]: dict(song) for song in songs},
+            updated_file_entries={song["path"]: {**song, **TITLES["title"]} for song in songs},
+            changed_field_names={"album"}, rebuild_relation_projection=True)
+
+    renamed = _album_of(fixture, songs[0]["path"])
+    assert renamed["album_key"] != album["album_key"], "the songs are on another album"
+    assert _lost(fixture, renamed, ["release picked by hand"]) == []
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert [row["album_key"] for row in connection.execute(
+            "select album_key from library.musicbrainz_release_choices where id = %s", (choice_id,)).fetchall()] == [
+                renamed["album_key"]], "the entry in Log History names this record by its id"
+        refused = undo_choice(connection, choice_id, actor_account_id=album["account_id"],
+                              now=datetime.now(timezone.utc))
+        assert refused is None, "Undo is refused after the rename"
+    assert _lost(fixture, renamed, ["release picked by hand"]) == ["release picked by hand"], "the choice is undone"
+
+
 @pytest.mark.parametrize("by", ["another program", "Edit Tags"])
 def test_live_a_separate_release_mark_left_with_the_old_name_is_named(watcher_repair_inventory, by):  # noqa: F811
     fixture = watcher_repair_inventory

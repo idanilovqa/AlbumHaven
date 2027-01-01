@@ -6,6 +6,7 @@ import re
 import psycopg
 import pytest
 
+from music_app.services import scan_cache_persistence as persistence
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
@@ -193,3 +194,36 @@ def test_live_a_few_songs_are_sent_without_a_comparison(watcher_repair_inventory
 
     assert len(session.sent("local_track_files")) == SONGS
     assert not any("local_track_file_root_resolution" in query for query, _params in session.statements)
+
+
+def test_the_comparison_looks_at_every_column_the_write_sets():
+    """A column written but not compared would lose a change without a word. Read from the two statements themselves, so
+    a column added to the write later fails here until the comparison knows it."""
+    write = persistence._upsert_local_track_file_sql()
+    written = set(re.findall(r"^\s+(?:set )?(\w+) = ", write.split("on conflict", 1)[1].split("where (", 1)[0], re.M))
+    assert {"track_id", "metadata", "modified_at", "file_object_id"} <= written, "the columns must be found at all"
+    compared = set(re.findall(
+        r"library\.local_track_files\.(\w+)", persistence._unchanged_local_track_file_rows_sql().split("where root_resolution", 1)[1]))
+
+    # When the file was last seen or looked at: the write's own guard doesn't count these as a difference either.
+    assert written - compared == {"last_seen_at", "file_identity_checked_at"}
+    assert not re.search(r"local_track_files\.(last_seen_at|file_identity_checked_at)", write.split("where (", 1)[1])
+
+
+@pytest.mark.parametrize("column, value", [
+    ("relative_path", "another/place.flac"), ("file_size_bytes", 7), ("file_object_id", 7),
+])
+def test_live_a_song_is_sent_when_a_plain_column_differs(watcher_repair_inventory, column, value):  # noqa: F811
+    fixture = watcher_repair_inventory
+    entries = _entries(fixture, 8)
+    for number, entry in enumerate(entries.values(), 1):
+        entry.update(file_volume_id=1, file_object_id=1000 + number)
+    fixture.seed(*entries.values())
+    song = next(path for path, entry in entries.items() if entry["track_number"] == 2)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(f"update library.local_track_files set {column} = %s where private_path = %s", (value, song))
+        connection.commit()
+
+    changed, session = _batch(fixture, entries, 8)
+
+    assert sorted(row["private_path"] for row in session.sent("local_track_files")) == sorted([*changed, song])

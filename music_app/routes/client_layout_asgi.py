@@ -79,24 +79,25 @@ async def recent_albums(request: Request) -> JSONResponse:
     actor = request.state.current_actor
     library_id = _library_scope(actor, "library.browse.read", None)
     if library_id is None:
-        return JSONResponse({"albums": []}, headers=_NO_STORE)
+        return JSONResponse({"albums": [], "album_count": 0, "artist_count": 0}, headers=_NO_STORE)
     repository = getattr(request.app.state, "recent_albums_repository", None) or PostgresRecentAlbums(_policy_config(request))
     try:
-        albums = await run_in_threadpool(
+        recent = await run_in_threadpool(
             repository.load, account_id=actor.account_id, library_id=library_id,
             period=request.query_params.get("period") or "week", limit=RECENT_ALBUM_LIMIT,
+            order=request.query_params.get("order") or "plays", query=(request.query_params.get("q") or "")[:200],
         )
     except ValueError:
-        return JSONResponse({"error": "invalid_recent_albums_period"}, status_code=400, headers=_NO_STORE)
+        return JSONResponse({"error": "invalid_recent_albums_choice"}, status_code=400, headers=_NO_STORE)
     except Exception:
         return JSONResponse({"error": "recent_albums_unavailable"}, status_code=503, headers=_NO_STORE)
     actions = allowed_actions_for_request(request, (
         "library.inventory.manage", "library.files.edit_tags", "library.rules.manage",
         "library.files.open_location", "library.covers.fetch",
     )).as_payload()
-    for album in albums:
+    for album in recent["albums"]:
         album["allowed_actions"] = actions
-    return JSONResponse({"albums": albums}, headers=_NO_STORE)
+    return JSONResponse(recent, headers=_NO_STORE)
 
 
 @router.post("/home/recent-albums/lastfm")

@@ -14,6 +14,12 @@ const RUNTIME = ['alert-components.js', 'album-artbox.js', 'in-page-tabs.js', 'g
 const album = (number, seconds) => ({ key: `local::${number}`, name: `Album ${number}`, album_artist: 'Gypsum Quay', year: 1993,
   preview_only: true, track_count_preview: 35, total_duration_seconds: seconds, play_count: 20, rating: number % 2 ? 10 : null });
 
+const RECENT = [album(1, 7565), album(2, 2714), album(3, 4259)].map((item, index) => ({ ...item, play_seconds: 3900 - index * 600, last_played_at: '2026-12-3' + index + 'T10:00:00+00:00' }));
+function recentAlbums(asked) {
+  const albums = RECENT.filter(item => item.name.toLowerCase().includes((asked.get('q') || '').toLowerCase()));
+  return { ok: true, albums: asked.get('order') === 'last' ? [...albums].reverse() : albums, album_count: albums.length, artist_count: albums.length && 1 };
+}
+
 async function openHome(page, { width, name = 'Listener' }) {
   await page.setViewportSize({ width, height: 844 });
   await page.route('http://home.test/home/shop-editions', route => route.fulfill({ json: { ok: true, albums: [
@@ -28,13 +34,14 @@ async function openHome(page, { width, name = 'Listener' }) {
       reviews: asked.get('year') === '2025' ? [review(3)] : [review(1, { verdict: 'Strongly recommended', score: 95 }), review(2, { verdict: '4 / 5', score: 80, release_date: '2126-01-02' })] } });
   });
   await page.route(/home\.test\/(?!gone|home\/shop|home\/reviews)/, route => (route.request().url().includes('/home/recent-albums')
-    ? route.fulfill({ json: { ok: true, albums: [album(1, 7565), album(2, 2714), album(3, 4259)] } })
+    ? route.fulfill({ json: recentAlbums(new URL(route.request().url()).searchParams) })
     : route.fulfill({ contentType: 'text/html', body: `<!doctype html><html data-appearance-mode="dark"><body>
       <main id="shell-main-surface" class="shell-main-surface"><header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary">
         <button type="button" class="action-button action-button--bare mobile-bar-action" id="mobile-library-button" aria-label="Open library navigation"></button>
         <div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name></span><span data-gallery-context-metadata hidden></span></div><span class="gallery-bar__summary" data-gallery-context-summary></span></div>
         <div class="gallery-bar__actions"></div></header>
         <section id="mobile-home" class="mobile-home" data-account-name="${name}" hidden></section></main>
+      <div class="gallery-anchored-menu" id="home-recent-order-menu" data-trigger-anchor-context="content" role="menu" aria-label="Sort albums" hidden></div>
       <div class="gallery-anchored-menu" id="home-recent-period-menu" data-trigger-anchor-context="content" role="group" aria-label="Recent period" hidden></div>
       <div class="gallery-anchored-menu" id="home-shop-sort-menu" data-trigger-anchor-context="content" role="group" aria-label="Sort shop editions" hidden></div>
       ${['site', 'year', 'sort'].map(kind => `<div class="gallery-anchored-menu" id="home-review-${kind}-menu" data-trigger-anchor-context="content" role="group" aria-label="Review ${kind}" hidden></div>`).join('')}
@@ -64,7 +71,10 @@ for (const width of [1660, 390, 320]) {
     await expect(field).toHaveValue('Last 7 days');
     const box = await control.boundingBox();
     const bar = await page.locator('[data-gallery-bar]').boundingBox();
-    const title = await page.locator('[data-gallery-context-name]').boundingBox();
+    // On web the name stands with its counts under it, and both together beside the tabs (owner, 2027-01-01).
+    const name = await page.locator('[data-gallery-context-name]').boundingBox();
+    const counts = await page.locator('.gallery-bar__summary-count').boundingBox();
+    const title = width > 900 ? { ...name, height: counts.y + counts.height - name.y } : name;
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
     expect(box.width).toBeCloseTo(142, 0);
     expect(box.x + box.width).toBeCloseTo(bar.x + bar.width, 0);
@@ -159,7 +169,12 @@ for (const width of [1660, 1100, 390]) {
     const searchBox = await controls.locator('.home-section-search').boundingBox();
     const yearBox = await controls.locator('.home-section-dropdown').nth(1).boundingBox();
     expect(searchBox.width, 'a small search field').toBeCloseTo(210, 0);
-    expect(yearBox.width).toBeCloseTo(132, 0);
+    // A site's whole name fits beside the arrow; a year needs less; the order is one small button (owner, 2027-01-01).
+    const site = controls.locator('.home-section-dropdown').first();
+    expect((await site.boundingBox()).width).toBeCloseTo(216, 0);
+    expect(yearBox.width).toBeCloseTo(118, 0);
+    const sort = page.getByRole('button', { name: 'Sort reviews: Newest first' });
+    expect((await sort.boundingBox()).width).toBeLessThanOrEqual(56);
     expect(Math.abs((searchBox.y + searchBox.height / 2) - (yearBox.y + yearBox.height / 2)), 'one line').toBeLessThanOrEqual(2);
     expect(yearBox.y + yearBox.height, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
     if (width === 1660) expect(searchBox.x, 'to the right of the tabs').toBeGreaterThanOrEqual(tabs.x + tabs.width);
@@ -178,6 +193,9 @@ for (const width of [1660, 1100, 390]) {
     await expect(year).toHaveValue('2025');
     await expect(page.locator('.home-review-card h3')).toHaveText(['Review 3']);
     await expect(search).toBeVisible();
+    await sort.click();
+    await page.locator('#home-review-sort-menu').getByRole('menuitemradio', { name: 'Highest rated' }).click();
+    await expect(page.getByRole('button', { name: 'Sort reviews: Highest rated' })).toBeVisible();
   });
 }
 
@@ -185,7 +203,7 @@ for (const width of [1660, 1100, 390]) {
 for (const width of [1660, 390]) {
   test(`every dropdown opens under its own field at ${width} px, and closes with its tab`, async ({ page }) => {
     await openHome(page, { width });
-    for (const [tab, labels] of [['Recent', ['Recent period']], ['Shop editions', ['Sort shop editions']], ['Reviews', ['Review site', 'Review year', 'Sort reviews']]]) {
+    for (const [tab, labels] of [['Recent', ['Recent period']], ['Shop editions', ['Sort shop editions']], ['Reviews', ['Review site', 'Review year']]]) {
       await page.getByRole('tab', { name: tab }).click();
       for (const label of labels) {
         const field = page.getByRole('combobox', { name: label });
@@ -199,7 +217,8 @@ for (const width of [1660, 390]) {
         await page.evaluate(() => closeGalleryMainSurface(false, { immediate: true }));
       }
     }
-    await page.getByRole('combobox', { name: 'Sort reviews' }).click();
+    await page.getByRole('button', { name: 'Sort reviews' }).click();
+    await expect(page.locator('#home-review-sort-menu')).toBeVisible();
     await page.evaluate(() => showHomeSection('new'));
     await expect(page.locator('.gallery-anchored-menu:not([hidden])')).toHaveCount(0);
   });
@@ -221,6 +240,50 @@ for (const width of [1660, 390]) {
     const [host, field] = [await page.locator('#mobile-home').boundingBox(), await search.boundingBox()];
     expect(field.y).toBeGreaterThanOrEqual(host.y - 1);
     expect(field.y - host.y, 'at the top, whatever is scrolled').toBeLessThanOrEqual(20);
+  });
+}
+
+// Recent's order, search and counts (owner, 2027-01-01).
+for (const width of [1660, 390]) {
+  test(`Recent is sorted by a button beside its period, searched in the header and counted under the name at ${width} px`, async ({ page }) => {
+    await openHome(page, { width });
+    const sort = page.getByRole('button', { name: 'Sort albums' });
+    const names = page.locator('#mobile-home .album-card h3');
+    const summary = page.locator('[data-gallery-context-summary]');
+    await expect(names).toHaveText(['Album 1', 'Album 2', 'Album 3']);
+    await expect(summary).toHaveText('1 artist • 3 albums');
+    const [button, period, title, counted, tabs, search] = await Promise.all([sort, page.locator('.gallery-bar__home-period .home-section-dropdown'), page.locator('[data-gallery-context-name]'), summary,
+      page.getByRole('tablist', { name: 'Home sections' }), page.getByRole('searchbox', { name: 'Search recent albums' })].map(part => part.boundingBox()));
+    expect(button.x + button.width, 'left of the period').toBeLessThanOrEqual(period.x);
+    expect(Math.abs(button.y + button.height / 2 - period.y - period.height / 2), 'on one line').toBeLessThanOrEqual(3);
+    expect(counted.y, 'under the name').toBeGreaterThanOrEqual(title.y + title.height - 4);
+    expect(search.x + search.width).toBeLessThanOrEqual(width);
+    if (width > 900) {
+      const line = await page.locator('.gallery-bar__home-tabs').evaluate((node) => { const style = getComputedStyle(node, '::before'); return { width: style.width, x: node.getBoundingClientRect().x + parseFloat(style.left) }; });
+      expect(line.width, 'a line between the name and the tabs').toBe('1px');
+      expect(line.x).toBeGreaterThan(title.x + title.width);
+      expect(line.x).toBeLessThan(tabs.x);
+    }
+    // A header button has no outline until the pointer is on it.
+    const outline = () => sort.evaluate(node => getComputedStyle(node).borderTopColor);
+    await expect.poll(outline).toBe('rgba(0, 0, 0, 0)');
+    await sort.hover();
+    if (width > 900) await expect.poll(outline).not.toBe('rgba(0, 0, 0, 0)');
+
+    await sort.click();
+    const menu = page.locator('#home-recent-order-menu');
+    await expect(menu.getByRole('menuitemradio')).toHaveText(['Most played', 'Last played', 'Time spent', 'Artist', 'Album year']);
+    await expect(menu.getByRole('menuitemradio', { name: 'Most played' })).toHaveAttribute('aria-checked', 'true');
+    await menu.getByRole('menuitemradio', { name: 'Last played' }).click();
+    await expect(menu).toBeHidden();
+    await expect(names).toHaveText(['Album 3', 'Album 2', 'Album 1']);
+    await sort.click();
+    await menu.getByRole('menuitemradio', { name: 'Time spent' }).click();
+    await expect(page.locator('.home-recent-plays').first()).toHaveText('20 plays1h 5m');
+
+    await page.getByRole('searchbox', { name: 'Search recent albums' }).fill('album 2');
+    await expect(names).toHaveText(['Album 2']);
+    await expect(summary).toHaveText('1 artist • 1 album');
   });
 }
 

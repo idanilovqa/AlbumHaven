@@ -16,7 +16,8 @@ from music_app.services.release_identity import artist_identity
 
 _DUE_SQL = """
 select c.id, c.artist, c.title, c.release_mbid, c.release_group_mbid,
-       (c.track_count is null or c.artist_id is null or c.details_checked_at is null) as needs_facts, c.cover_url = '' as needs_cover,
+       (c.track_count is null or c.artist_id is null or c.details_checked_at is null
+        or c.genre_names is null) as needs_facts, c.cover_url = '' as needs_cover,
        c.release_date as released, c.track_count as tracks, c.release_type as kind, c.cover_choices_judged,
        array(select image_url from integration.release_shop_links link
              where link.identity_key = c.identity_key and image_url <> ''
@@ -28,14 +29,17 @@ where c.hidden_reason in ('', 'page') and c.lookup_due_at <= now()
 order by c.hidden_reason, c.lookup_due_at, c.id limit %s
 """
 
-# Only an album a shop or a review named takes its date, type and genre from the databases: a listed one has them.
+# Only an album a shop or a review named takes its date and type from the databases: a listed one has them. Their genres
+# are trusted over what a site says (owner, 2027-01-01).
 _FACTS_SQL = """
 update integration.release_catalog set updated_at = now(),
   release_group_mbid = coalesce(release_group_mbid, %(release_group_mbid)s::uuid),
   release_mbid = coalesce(release_mbid, %(release_mbid)s::uuid),
   discogs_release_id = coalesce(discogs_release_id, %(discogs_release_id)s::bigint),
   label = coalesce(nullif(%(label)s::text, ''), label),
-  genre = case when hidden_reason = 'page' then coalesce(nullif(%(genre)s::text, ''), genre) else genre end,
+  genre = coalesce(nullif(%(genre)s::text, ''), genre),
+  genre_names = coalesce(nullif(%(genre_names)s::text[], '{}'), genre_names),
+  filter_genres = coalesce(nullif(%(filter_genres)s::text[], '{}'), filter_genres),
   release_type = case when hidden_reason = 'page' then coalesce(%(release_type)s::text, release_type) else release_type end,
   date_precision = case when hidden_reason = 'page' and %(release_date)s::date is not null
                         then %(date_precision)s::text else date_precision end,
@@ -51,6 +55,7 @@ _NEXT_LOOKUP_SQL = """
 update integration.release_catalog set
   cover_choices_judged = coalesce(nullif(%(judged)s::text, ''), cover_choices_judged),
   details_checked_at = case when %(asked_facts)s and not %(busy)s then now() else details_checked_at end,
+  genre_names = case when %(asked_facts)s and not %(busy)s then coalesce(genre_names, '{}') else genre_names end,
   lookup_misses = case when not %(busy)s and %(asked_cover)s and (track_count is null or cover_url = '')
                        then least(lookup_misses + 1, 5) else lookup_misses end,
   lookup_due_at = case
@@ -172,6 +177,7 @@ def _save_facts(connection: Any, release_id: int, facts: Mapping[str, object]) -
         **{key: facts.get(key) for key in (
             "release_group_mbid", "release_mbid", "discogs_release_id", "release_type", "release_date", "date_precision")},
         **{key: facts.get(key) or "" for key in ("label", "genre")}, "id": release_id,
+        "genre_names": list(facts.get("genre_names") or []), "filter_genres": list(facts.get("filter_genres") or []),
         "tracks": json.dumps(tracks) if tracks else None, "track_count": len(tracks) or None,
         "length_seconds": sum(int(track.get("length_seconds") or 0) for track in tracks) or None,
         "live": is_live_release(tracks)})
@@ -221,6 +227,8 @@ def _become_one(connection: Any, one_id: int, other_id: int) -> int | None:
              release_group_mbid = coalesce(release_group_mbid, %(release_group_mbid)s),
              release_mbid = coalesce(release_mbid, %(release_mbid)s),
              source = coalesce(nullif(source, ''), %(source)s),
+             genre_names = coalesce(nullif(genre_names, '{}'), %(genre_names)s),
+             filter_genres = coalesce(nullif(filter_genres, '{}'), %(filter_genres)s),
              cover_thumbnail_url = case when cover_url = '' then %(cover_thumbnail_url)s else cover_thumbnail_url end,
              cover_ready_at = case when cover_url = '' then %(cover_ready_at)s::timestamptz else cover_ready_at end,
              cover_url = coalesce(nullif(cover_url, ''), %(cover_url)s) where id = %(kept_id)s""",

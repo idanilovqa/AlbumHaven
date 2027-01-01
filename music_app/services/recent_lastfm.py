@@ -98,6 +98,16 @@ on conflict do nothing
 """
 
 
+_READ_FROM_SQL = """
+select read_from from integration.recent_lastfm_reads
+where account_id = %(account_id)s and library_id = %(library_id)s
+"""
+_SAVE_READ_FROM_SQL = """
+update integration.recent_lastfm_reads set read_from = %(read_from)s
+where account_id = %(account_id)s and library_id = %(library_id)s
+"""
+
+
 class RecentLastfmPlays:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None):
         self._config = dict(config)
@@ -126,12 +136,7 @@ class RecentLastfmPlays:
             if page >= pages:
                 break
         with self._connect(self._database_url) as connection:
-            # Every read of the library here is by key, also while its tables are small or not analyzed yet.
-            connection.execute("set local enable_seqscan = off")
-            added = connection.execute(_STORE_SQL, {
-                **scope, "times": [play.timestamp for play in scrobbles], "artists": [play.artist for play in scrobbles],
-                "titles": [play.track for play in scrobbles], "albums": [play.album for play in scrobbles],
-            }).rowcount if scrobbles else 0
+            added = self._keep(connection, scope, scrobbles)
             connection.execute(
                 "update integration.recent_lastfm_reads set read_to = %(now)s"
                 " where account_id = %(account_id)s and library_id = %(library_id)s", {**scope, "now": now})
@@ -139,6 +144,42 @@ class RecentLastfmPlays:
                 "delete from integration.recent_lastfm_plays where account_id = %(account_id)s"
                 " and library_id = %(library_id)s and played_at < %(before)s", {**scope, "before": now - KEEP_DAYS * _DAY})
         return max(0, added)
+
+    @staticmethod
+    def _keep(connection: Any, scope: Mapping[str, int], scrobbles: list[LastfmScrobble]) -> int:
+        if not scrobbles:
+            return 0
+        # Every read of the library here is by key, also while its tables are small or not analyzed yet.
+        connection.execute("set local enable_seqscan = off")
+        return connection.execute(_STORE_SQL, {
+            **scope, "times": [play.timestamp for play in scrobbles], "artists": [play.artist for play in scrobbles],
+            "titles": [play.track for play in scrobbles], "albums": [play.album for play in scrobbles],
+        }).rowcount
+
+    def read_older(self, *, account_id: int, library_id: int, checkpoint: Callable[[], None]) -> int:
+        """Once per account: the plays of the whole year, newest first, a page at a time. Each page is saved with how
+        far back it reached, so a stopped read goes on from there. Returns how many pages were read."""
+        account_id, library_id = _owner(account_id), _owner(library_id)
+        session = get_saved_lastfm_session(self._config, account_id=account_id) if lastfm_api_enabled(self._config) else None
+        if session is None:
+            return 0
+        scope = {"account_id": account_id, "library_id": library_id}
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(_READ_FROM_SQL, scope).fetchone()
+        now = int(time.time())
+        oldest, reached, read = now - KEEP_DAYS * _DAY, (row["read_from"] if row else None) or now + 1, 0
+        while row and reached > oldest:
+            checkpoint()
+            listed, pages = get_lastfm_scrobbles_between(self._config, session=session, after=oldest, before=reached)
+            first = min((play.timestamp for play in listed), default=oldest)
+            # The plays of the second a page ends in may go on, on the next one.
+            following = first + 1 if first + 1 < reached else first
+            reached = oldest if pages <= 1 or not listed else following
+            with self._connect(self._database_url) as connection:
+                self._keep(connection, scope, listed)
+                connection.execute(_SAVE_READ_FROM_SQL, {**scope, "read_from": reached})
+            read += 1
+        return read
 
     def next_account(self) -> tuple[int, int] | None:
         with self._connect(self._database_url) as connection:
@@ -158,6 +199,7 @@ def run_recent_lastfm_job(context) -> None:
         account = plays.next_account()
         if account is not None:
             plays.refresh(account_id=account[0], library_id=account[1])
+            plays.read_older(account_id=account[0], library_id=account[1], checkpoint=context.checkpoint)
     except Exception as error:  # one account's Last.fm must not hold up the others
         context.logger.warning("[Home] Last.fm plays of an account could not be read (%s).", type(error).__name__)
     finally:

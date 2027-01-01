@@ -614,6 +614,56 @@
   place-items: center;
   pointer-events: none;
 }
+/* Under a preview that stands in for its full size: the gold line of the cards, its diamond travelling along it. */
+.image-lightbox-pending {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 3;
+  display: grid;
+  gap: 9px;
+  justify-items: center;
+  padding: 12px 18px 9px;
+  border-radius: 10px;
+  background: radial-gradient(closest-side, rgba(2, 6, 23, 0.88) 55%, rgba(2, 6, 23, 0));
+  color: #e9d9b4;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  /* A full size that arrives at once shows no sign at all. */
+  animation: image-lightbox-pending-in 200ms ease-out 400ms backwards;
+}
+.image-lightbox-pending__line {
+  position: relative;
+  width: 132px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #d6a94a 50%, transparent);
+}
+.image-lightbox-pending__line::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  background: #f0c564;
+  animation: image-lightbox-pending-travel 1.5s ease-in-out infinite alternate;
+}
+@keyframes image-lightbox-pending-in { from { opacity: 0; } }
+@keyframes image-lightbox-pending-travel {
+  from { transform: translateX(-52px) rotate(45deg); }
+  to { transform: translateX(52px) rotate(45deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-lightbox-pending__line::after { animation: none; transform: rotate(45deg); }
+}
+.image-lightbox-pending[hidden],
+.image-lightbox:not(:has(.image-lightbox-image:not([hidden]))) .image-lightbox-pending {
+  display: none;
+}
 .image-lightbox-error {
   display: grid;
   gap: 12px;

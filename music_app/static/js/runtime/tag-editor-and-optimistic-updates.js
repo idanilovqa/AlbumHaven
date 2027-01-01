@@ -2695,6 +2695,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     releaseType: album.release_type || 'ALBUM',
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
+    genres: album.remote_release === true ? album.musicbrainz_genres : [],
     poorArtQuality: album.poor_art_quality === true,
     afterTitleHtml: typeof homeReleaseShelfHtml === 'function' ? homeReleaseShelfHtml(album.key) : '',
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),

@@ -77,12 +77,12 @@ color: #fff;
 outline-color: color-mix(in srgb, var(--appearance-error, #ef5350) 72%, white);
 }
 .ui-button--secondary {
-border-color: var(--appearance-line, var(--border));
+border-color: var(--button-resting-line, var(--appearance-line, var(--border)));
 background: var(--appearance-neutral-button-background, var(--appearance-control, var(--panel)));
 color: var(--appearance-ink, var(--text));
 }
 :root .ui-button.ui-button--quiet {
-border-color: var(--appearance-line, var(--border));
+border-color: var(--button-resting-line, var(--appearance-line, var(--border)));
 background: transparent;
 color: var(--appearance-ink, var(--text));
 }
@@ -185,7 +185,7 @@ min-width: 34px;
 min-height: 34px;
 flex: 0 0 34px;
 padding: 0;
-border: 1px solid var(--appearance-line, #ffffff04);
+border: 1px solid var(--button-resting-line, var(--appearance-line, #ffffff04));
 border-radius: 8px;
 outline: 1px solid transparent;
 outline-offset: 1px;

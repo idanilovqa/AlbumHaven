@@ -22,7 +22,7 @@ from music_app.services.release_announcements import Announcement
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_feeds import FEEDS, read_posts
 from music_app.services.release_member_sites import fetch_public_text, check_member_site
-from music_app.services.release_genres import genre_for_tags, is_excluded as _is_excluded
+from music_app.services.release_genres import filter_genres, genre_for_tags, is_excluded as _is_excluded, known_genres, shown_genres
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
@@ -156,6 +156,8 @@ def listenbrainz_releases(
             "artist": release["artist_credit_name"], "title": release["release_name"],
             "release_date": dated[0], "date_precision": dated[1],
             "release_type": release["release_group_primary_type"], "genre": genre,
+            "genre_names": shown_genres(known_genres(release.get("release_tags") or []), known_genres(tags)) or None,
+            "filter_genres": filter_genres([*(release.get("release_tags") or []), *tags], genre),
             "cover_url": f"{cover}.jpg" if cover else "", "cover_thumbnail_url": f"{cover}-500.jpg" if cover else "",
         })
     return result
@@ -194,7 +196,9 @@ def newsletter_release(
             "identity_key": release_identity_key(artist, group["title"]), "release_group_mbid": group["id"],
             "release_mbid": releases[0]["id"] if releases else None, "artist": artist, "title": group["title"],
             "release_date": dated[0], "date_precision": dated[1], "release_type": group["primary-type"],
-            "genre": genre, "cover_url": "", "cover_thumbnail_url": "",
+            "genre": genre, "genre_names": shown_genres(known_genres(tags)) or None,
+            "filter_genres": filter_genres(tags, genre),
+            "cover_url": "", "cover_thumbnail_url": "",
         }
     return None
 
@@ -268,7 +272,9 @@ def announced_release(
             if artist_identity(str(known.get("name") or "")) == artist:
                 tags = _tag_names(known)
                 break
+    release["genre_names"] = shown_genres(known_genres(tags)) or None
     release["genre"] = genre_for_tags(tags) or ("" if _is_excluded(tags) else album.genre)
+    release["filter_genres"] = filter_genres(tags, release["genre"])
     return release if release["genre"] and release["release_date"] >= since else None
 
 

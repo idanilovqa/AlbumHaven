@@ -1010,7 +1010,7 @@ function settleFullSizeArtPreload(entry, decoded) {
   if (entry.settled) return;
   entry.settled = true;
   entry.decoded = decoded;
-  fullSizeArtPreload.running -= 1;
+  if (!entry.viewerOwned) fullSizeArtPreload.running -= 1;
   entry.resolve(decoded);
 }
 
@@ -1048,7 +1048,7 @@ function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL
   if (!viewer) fullSizeArtPreload.base = wanted;
   const kept = viewer ? [...wanted, ...fullSizeArtPreload.base] : wanted;
   fullSizeArtPreload.entries.forEach((entry, url) => {
-    if (kept.includes(url)) return;
+    if (kept.includes(url) || (entry.opened && !entry.settled)) return;
     fullSizeArtPreload.entries.delete(url);
     if (!entry.settled) entry.image.removeAttribute('src');
     settleFullSizeArtPreload(entry, false);
@@ -1085,10 +1085,55 @@ function endFullSizeArtViewerPreload() {
 // download has not started starts now, ahead of the rest. Null when `url` was never planned.
 function claimFullSizeArtPreload(url) {
   const key = String(url || '').trim();
-  const entry = fullSizeArtPreload.entries.get(key);
-  if (entry || !fullSizeArtPreload.planned.includes(key)) return entry || null;
-  fullSizeArtPreload.planned = fullSizeArtPreload.planned.filter((planned) => planned !== key);
-  return startFullSizeArtPreload(key, 'high');
+  let entry = fullSizeArtPreload.entries.get(key) || null;
+  if (!entry && fullSizeArtPreload.planned.includes(key)) {
+    fullSizeArtPreload.planned = fullSizeArtPreload.planned.filter((planned) => planned !== key);
+    entry = startFullSizeArtPreload(key, 'high');
+  }
+  if (entry) markFullSizeArtOpened(key, entry);
+  return entry;
+}
+
+// Owner 2027-01-01: a picture opened at full size keeps its one download until it arrives. Closing the viewer, stepping
+// on or a new plan never cancels it, and opening the picture again waits for the same download. At most four such
+// downloads stay: the one opened longest ago makes room.
+const OPENED_FULL_SIZE_ART_LIMIT = 4;
+
+function dropFullSizeArtPreload(url) {
+  const entry = fullSizeArtPreload.entries.get(url);
+  if (!entry) return;
+  fullSizeArtPreload.entries.delete(url);
+  if (!entry.settled) entry.image.removeAttribute?.('src');
+  settleFullSizeArtPreload(entry, false);
+}
+
+function markFullSizeArtOpened(url, entry) {
+  entry.opened = true;
+  // Last in the map is the newest opened.
+  fullSizeArtPreload.entries.delete(url);
+  fullSizeArtPreload.entries.set(url, entry);
+  const running = [...fullSizeArtPreload.entries].filter(([, kept]) => kept.opened && !kept.settled);
+  running.slice(0, Math.max(0, running.length - OPENED_FULL_SIZE_ART_LIMIT)).forEach(([kept]) => dropFullSizeArtPreload(kept));
+}
+
+// The viewer's own download, still running when the viewer stops waiting for it, goes on here.
+function keepFullSizeArtDownload(url, image) {
+  const key = String(url || '').trim();
+  const known = fullSizeArtPreload.entries.get(key);
+  if (!key || known) return known || null;
+  const entry = { image, decoded: false, settled: false, resolve: null, ready: null, viewerOwned: true };
+  entry.ready = new Promise((resolve) => { entry.resolve = resolve; });
+  const finish = (decoded) => {
+    settleFullSizeArtPreload(entry, decoded);
+    if (!decoded && fullSizeArtPreload.entries.get(key) === entry) fullSizeArtPreload.entries.delete(key);
+  };
+  const loaded = () => Promise.resolve(image.decode?.()).then(() => finish(true), () => finish(false));
+  image.onload = loaded;
+  image.onerror = () => finish(false);
+  // Arrived already, its decode still under way: no load event will come again.
+  if (image.complete) loaded();
+  markFullSizeArtOpened(key, entry);
+  return entry;
 }
 
 // The viewer keeps the full size it downloaded and decoded itself like a preloaded one.
@@ -1655,6 +1700,7 @@ function closeImageLightbox() {
   els.image.onload = null;
   els.image.onerror = null;
   if (els.loading) els.loading.hidden = true;
+  if (els.pending) els.pending.hidden = true;
   if (els.error) els.error.hidden = true;
   if (els.retry) els.retry.hidden = true;
   els.image.hidden = true;

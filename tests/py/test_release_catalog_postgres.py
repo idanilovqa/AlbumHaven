@@ -229,7 +229,7 @@ def test_recent_counts_a_listen_known_here_and_at_lastfm_once(owned, monkeypatch
             " values (%s, %s, %s, now() - interval '1 day')", (library, account, track),
         )
         recent = PostgresRecentAlbums({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: nullcontext(connection))
-        load = lambda period: [row["play_count"] for row in recent.load(account_id=account, library_id=library, period=period)]  # noqa: E731
+        load = lambda period: [row["play_count"] for row in recent.load(account_id=account, library_id=library, period=period)["albums"]]  # noqa: E731
         if connection.execute("select to_regclass('integration.lastfm_plays') is null as absent").fetchone()["absent"]:
             assert load("week") == [1]
             connection.execute("create table integration.lastfm_plays (account_id bigint, played_at bigint, name_id bigint, track_id bigint)")
@@ -243,9 +243,44 @@ def test_recent_counts_a_listen_known_here_and_at_lastfm_once(owned, monkeypatch
             )
         assert load("week") == [2]
         assert load("month") == [3]
+        # A second album, played once but for long and last of all: each order puts the one it names first.
+        other = connection.execute(
+            "insert into library.local_albums (library_id, album_key, title, release_year, metadata)"
+            " values (%s, %s, 'Zwölf', 1999, '{\"album_artist\": \"Älva\"}') returning id",
+            (library, f"other-{owned['artist']}")).fetchone()["id"]
+        long_track = connection.execute(
+            "insert into library.local_tracks (library_id, album_id, track_key, title, duration_seconds)"
+            " values (%s, %s, %s, 'Suite', 2000) returning id", (library, other, f"other-{owned['artist']}")).fetchone()["id"]
+        connection.execute(
+            "insert into integration.listen_history (library_id, account_id, track_id, played_at)"
+            " values (%s, %s, %s, now() - interval '1 hour')", (library, account, long_track))
+        listed = lambda **choice: [row["name"] for row in recent.load(account_id=account, library_id=library, **choice)["albums"]]  # noqa: E731
+        assert listed() == ["Album", "Zwölf"]
+        assert listed(order="last") == listed(order="time") == listed(order="year") == ["Zwölf", "Album"]
+        found = recent.load(account_id=account, library_id=library, query="alva zwolf", order="artist")
+        assert [row["name"] for row in found["albums"]] == ["Zwölf"] and found["album_count"] == 1
+        assert recent.load(account_id=account, library_id=library, limit=1)["album_count"] == 2
     finally:
         connection.rollback()
         connection.close()
+
+
+def test_an_album_names_its_exact_genres_and_a_later_read_never_empties_them(catalog, owned):
+    """Owner (2027-01-01): "Metal" on every card; MusicBrainz and Discogs know more than that."""
+    artist, day = owned["artist"], TODAY + timedelta(days=40)
+    scope = {"library_id": owned["library"], "account_id": owned["adder"], "may_remove": False, "today": TODAY}
+    genres = lambda: _mine(catalog.list_releases(tab="upcoming", genres=[], **scope), artist)[0]["genres"]  # noqa: E731
+    release = _release(artist, "Exact", day, genre="Metal")
+    catalog.upsert_releases([release])
+    assert genres() == ["metal"]
+    under = lambda name: bool(_mine(catalog.list_releases(tab="upcoming", genres=[name], **scope), artist))  # noqa: E731
+    assert under("Metal") and not under("Prog")
+    known = {**release, "genre_names": ["progressive metal", "ambient"], "filter_genres": ["Metal", "Prog", "Electronic"]}
+    assert catalog.upsert_releases([known]) == 1
+    assert catalog.upsert_releases([{**release, "genre_names": None}]) == 0
+    assert genres() == ["progressive metal", "ambient"]
+    # It is found under every filter its genres belong to (owner, 2027-01-01).
+    assert under("Metal") and under("Prog") and under("Electronic") and not under("Folk")
 
 
 def test_an_album_from_the_news_takes_musicbrainz_facts_later_and_never_replaces_them(catalog, owned):

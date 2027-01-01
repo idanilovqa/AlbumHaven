@@ -39,7 +39,7 @@ _ANNOUNCED_KEY = f"""coalesce(
   (select identity_key from integration.release_catalog where identity_key = %(identity_key)s::text), {_KNOWN_KEY})"""
 
 _LIST_SQL = """
-select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
+select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.genre_names, c.label,
        c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.source, c.release_group_mbid,
        mine.release_id is not null as added, listed.release_id is not null as listed
 from integration.release_catalog c
@@ -47,13 +47,14 @@ left join library.release_wants mine on mine.release_id = c.id and mine.library_
  and mine.account_id = %(account_id)s
 left join library.added_releases listed on listed.release_id = c.id and listed.library_id = %(library_id)s
 where c.hidden_reason = '' and c.release_date >= %(from)s and c.release_date < %(until)s
-  and (%(genres)s::text[] is null or c.genre = any(%(genres)s::text[]))
+  -- An album is under every filter its exact genres belong to; one nobody knows closer is under its main genre.
+  and (%(genres)s::text[] is null or coalesce(nullif(c.filter_genres, '{{}}'), array[c.genre]) && %(genres)s::text[])
 order by c.release_date {direction}, c.artist, c.title, c.id
 limit %(limit)s
 """
 
 _DETAIL_SQL = """
-select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
+select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.genre_names, c.label,
        c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.source, c.release_group_mbid, c.tracks,
        mine.release_id is not null as added, listed.release_id is not null as listed,
        c.hidden_reason <> 'page' or c.details_checked_at is not null as facts_known
@@ -67,9 +68,9 @@ where c.id = %(id)s
 _UPSERT_SQL = f"""
 insert into integration.release_catalog
   (identity_key, release_group_mbid, release_mbid, artist, title, release_date, date_precision, release_type,
-   genre, cover_url, cover_thumbnail_url, source)
+   genre, genre_names, filter_genres, cover_url, cover_thumbnail_url, source)
 values ({_ANNOUNCED_KEY}, %(release_group_mbid)s, %(release_mbid)s, %(artist)s, %(title)s, %(release_date)s,
-        %(date_precision)s, %(release_type)s, %(genre)s, %(cover_url)s, %(cover_thumbnail_url)s, %(source)s)
+        %(date_precision)s, %(release_type)s, %(genre)s, %(genre_names)s::text[], %(filter_genres)s::text[], %(cover_url)s, %(cover_thumbnail_url)s, %(source)s)
 on conflict (identity_key) do update set
   release_group_mbid = coalesce(integration.release_catalog.release_group_mbid, excluded.release_group_mbid),
   release_mbid = coalesce(excluded.release_mbid, integration.release_catalog.release_mbid),
@@ -78,6 +79,9 @@ on conflict (identity_key) do update set
   -- An album known only from a shop or a review ('page') is listed once a source announces it.
   hidden_reason = case when integration.release_catalog.hidden_reason = 'page' then '' else integration.release_catalog.hidden_reason end,
   genre = case when integration.release_catalog.hidden_reason = 'page' then excluded.genre else integration.release_catalog.genre end,
+  genre_names = coalesce(nullif(integration.release_catalog.genre_names, '{{}}'), excluded.genre_names,
+                         integration.release_catalog.genre_names),
+  filter_genres = coalesce(nullif(integration.release_catalog.filter_genres, '{{}}'), excluded.filter_genres),
   release_type = case when integration.release_catalog.hidden_reason = 'page' then excluded.release_type
                       else integration.release_catalog.release_type end,
   source = case when excluded.source <> '' then excluded.source else integration.release_catalog.source end,
@@ -94,6 +98,7 @@ on conflict (identity_key) do update set
   updated_at = now()
 where (integration.release_catalog.hidden_reason = 'page'
        or (integration.release_catalog.source = '' and excluded.source <> '')
+       or (coalesce(integration.release_catalog.genre_names, '{{}}') = '{{}}' and excluded.genre_names <> '{{}}')
        or (integration.release_catalog.release_date, integration.release_catalog.date_precision,
            integration.release_catalog.cover_url, integration.release_catalog.release_mbid)
           is distinct from
@@ -193,7 +198,7 @@ _REVIEW_LIST_SQL = f"""
 select review.id, review.site_name, review.url, review.artist, review.title, review.verdict, review.score,
        review.score_by, review.posted, review.identity_key,
        album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover, album.release_date, album.date_precision,
-       coalesce(album.genre, '') as genre,
+       coalesce(album.genre, '') as genre, album.genre_names,
        mine.release_id is not null as added, listed.release_id is not null as listed
 from integration.release_reviews review
 left join integration.release_catalog album on album.identity_key = review.identity_key
@@ -301,13 +306,18 @@ def _may_take_out(row: Mapping[str, Any], may_remove: bool) -> bool:
     return bool(row["added"] or (may_remove and row["listed"]))
 
 
+def _genres(row: Mapping[str, Any]) -> list[str]:
+    """What MusicBrainz or Discogs call the music; the filter's own word only where they say nothing."""
+    return list(row["genre_names"] or ()) or ([row["genre"].lower()] if row["genre"] else [])
+
+
 def _release_payload(row: Mapping[str, Any], *, may_remove: bool) -> dict[str, object]:
     release_id = int(row["id"])
     cover, group = f"/home/releases/{release_id}/cover" if row["has_cover"] else "", row["release_group_mbid"]
     return {
         "id": release_id, "artist": row["artist"], "title": row["title"],
         "date": row["release_date"].isoformat(), "date_precision": row["date_precision"],
-        "type": row["release_type"], "genre": row["genre"], "label": row["label"],
+        "type": row["release_type"], "genre": row["genre"], "genres": _genres(row), "label": row["label"],
         "track_count": row["track_count"], "length_seconds": row["length_seconds"],
         "cover_thumbnail_url": f"{cover}?size=thumb" if cover else "", "cover_url": cover,
         "source": row["source"] or ("MusicBrainz" if group else ""),
@@ -435,7 +445,7 @@ class PostgresReleaseCatalog:
             local = _local_album_keys(connection, rows, library_id)
         return {"more": more, "reviews": [{
             **_review_payload(row), "release_id": row["release_id"], "album_key": local.get(row["identity_key"], ""),
-            "added": row["added"], "can_remove": _may_take_out(row, may_remove), "genre": row["genre"],
+            "added": row["added"], "can_remove": _may_take_out(row, may_remove), "genres": _genres(row),
             "release_date": row["release_date"].isoformat() if row["date_precision"] == "day" else "",
             "image_url": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
         } for row in rows]}
@@ -668,7 +678,7 @@ class PostgresReleaseCatalog:
         changed = 0
         with self._connection() as connection:
             for release in releases:
-                changed += connection.execute(_UPSERT_SQL, {"source": "", **release}).rowcount
+                changed += connection.execute(_UPSERT_SQL, {"source": "", "genre_names": None, "filter_genres": None, **release}).rowcount
         return changed
 
     def listed_by_musicbrainz(self, identity_keys: Iterable[str]) -> set[str]:

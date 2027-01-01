@@ -663,6 +663,27 @@ test('the viewer takes over a running or planned full-size preload instead of do
   assert.equal(context.claimFullSizeArtPreload('/cover/never-planned'), null);
 });
 
+test('a full-size picture opened and closed before it arrived keeps its one download, at most four of them', async () => {
+  const { context } = loadHelper();
+  installFullSizeArtFakes(context);
+  const download = (url) => ({ src: url, complete: false, removeAttribute() { this.src = ''; }, decode: () => Promise.resolve() });
+  const pictures = ['a', 'b', 'c', 'd', 'e'].map((name) => download(`/cover/${name}`));
+  const first = context.keepFullSizeArtDownload('/cover/a', pictures[0]);
+  context.planFullSizeArtPreload([]);
+  assert.equal(pictures[0].src, '/cover/a', 'closing the viewer does not cancel it');
+  assert.equal(context.claimFullSizeArtPreload('/cover/a'), first, 'opening again waits for the same download');
+  pictures.slice(1).forEach((picture) => context.keepFullSizeArtDownload(picture.src, picture));
+  assert.deepEqual(pictures.map((picture) => picture.src), ['', '/cover/b', '/cover/c', '/cover/d', '/cover/e']);
+  assert.equal(await first.ready, false);
+  pictures[4].onload();
+  const last = context.claimFullSizeArtPreload('/cover/e');
+  assert.equal(await last.ready, true);
+  assert.equal(last.decoded, true);
+  const loaded = download('/cover/f');
+  loaded.complete = true;
+  assert.equal(await context.keepFullSizeArtDownload('/cover/f', loaded).ready, true, 'closed while it was being decoded');
+});
+
 test('leaving Album Details cancels its full-size downloads; a Save-Data connection preloads nothing', async () => {
   const { context } = loadHelper();
   const { images, runIdle } = installFullSizeArtFakes(context);

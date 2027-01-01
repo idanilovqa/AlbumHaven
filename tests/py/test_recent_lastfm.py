@@ -40,7 +40,8 @@ def _run_job(refresh, due=(1, 9)):
                               logger=SimpleNamespace(warning=lambda *args: warnings.append(args)))
     with patch.object(worker, "connection_factory", lambda _config: lambda: nullcontext(connection)), \
             patch.object(worker, "enqueue", lambda _config, kind, **options: queued.append((kind, options))), \
-            patch.object(recent_lastfm.RecentLastfmPlays, "refresh", refresh):
+            patch.object(recent_lastfm.RecentLastfmPlays, "refresh", refresh), \
+            patch.object(recent_lastfm.RecentLastfmPlays, "read_older", lambda _self, **_scope: 0):
         recent_lastfm.run_recent_lastfm_job(context)
     return queued, warnings
 
@@ -67,6 +68,50 @@ def test_one_accounts_failure_stops_neither_the_others_nor_the_next_run():
 
     queued, warnings = _run_job(refresh)
     assert (queued, len(warnings)) == (_next(recent_lastfm.NEXT_ACCOUNT_SECONDS), 1)
+
+
+def test_the_years_older_plays_are_read_page_by_page_and_a_stopped_read_goes_on():
+    """Owner (2027-01-01): Last 6 months and Last year knew the plays of the last 30 days only."""
+    day, now = 86400, 1_800_000_000
+    played = [now - ago * day for ago in (1, 2, 2, 50, 200, 360, 400)]  # two plays in one second stand on a page's edge
+    kept, saved, asked = [], {"read_from": None}, []
+
+    def page(_config, *, session, after, before):
+        del session
+        asked.append(before)
+        left = sorted((play for play in played if after < play < before), reverse=True)
+        return [SimpleNamespace(timestamp=play, artist="A", track="T", album="") for play in left[:2]], -(-len(left) // 2)
+
+    def execute(sql, parameters):
+        if sql is recent_lastfm._SAVE_READ_FROM_SQL:
+            saved["read_from"] = parameters["read_from"]
+        elif sql is recent_lastfm._STORE_SQL:
+            kept.extend(parameters["times"])
+        return SimpleNamespace(fetchone=lambda: dict(saved), rowcount=0)
+
+    connection = SimpleNamespace(execute=lambda sql, parameters=None: execute(sql, parameters))
+    plays = recent_lastfm.RecentLastfmPlays({**LASTFM_ON, "ALBUM_HAVEN_APP_DATABASE_URL": "x"}, connect=lambda _url: nullcontext(connection))
+    stops = iter([None, RuntimeError("stopped")])
+
+    def stop_after_one_page():
+        if stop := next(stops):
+            raise stop
+
+    with patch.object(recent_lastfm, "get_lastfm_scrobbles_between", page), \
+            patch.object(recent_lastfm, "get_saved_lastfm_session", lambda *_args, **_scope: object()), \
+            patch.object(recent_lastfm.time, "time", lambda: now):
+        scope = {"account_id": 1, "library_id": 2}
+        try:
+            plays.read_older(**scope, checkpoint=stop_after_one_page)
+        except RuntimeError:
+            pass
+        assert len(asked) == 1 and saved["read_from"] < now
+        plays.read_older(**scope, checkpoint=lambda: None)
+        assert set(kept) == {play for play in played if play > now - recent_lastfm.KEEP_DAYS * day}
+        assert saved["read_from"] == now - recent_lastfm.KEEP_DAYS * day
+        asked.clear()
+        plays.read_older(**scope, checkpoint=lambda: None)
+        assert asked == []  # once per account
 
 
 def test_nothing_is_queued_at_startup_where_lastfm_is_not_set_up():

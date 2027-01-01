@@ -319,7 +319,9 @@
   .mobile-home > .gallery-bar { align-items: center; column-gap: 28px; min-height: 0; padding-block: 4px; }
   .mobile-home > .gallery-bar > .gallery-bar__context { flex: 0 1 auto; max-width: 22%; }
   .mobile-home > .gallery-bar .gallery-bar__summary:empty { display: none; }
-  .mobile-home > .gallery-bar > .gallery-bar__home-tabs:not([hidden]) { flex: 1 1 0; }
+  .mobile-home > .gallery-bar > .gallery-bar__home-tabs:not([hidden]) { position: relative; flex: 1 1 0; }
+  /* Whose page it is stands apart from its tabs (owner, 2027-01-01). */
+  .mobile-home > .gallery-bar > .gallery-bar__home-tabs::before { content: ''; position: absolute; inset-block: 2px; left: -14px; width: 1px; background: linear-gradient(transparent, var(--border) 25% 75%, transparent); }
   .mobile-home > .gallery-bar > .gallery-bar__home-period { order: 1; }
 }
 /* Too narrow for one row: Shop's controls take the next one, and scroll sideways on a phone. */
@@ -328,8 +330,12 @@
 @container home-tabs (max-width: 1400px) {
   .gallery-bar__home-tabs > .home-section-controls[data-home-controls="shops"] { order: 1; flex: 0 0 100%; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
 }
+/* Sections with a search alone need less room than Reviews. */
+@container home-tabs (max-width: 760px) {
+  .gallery-bar__home-tabs > .home-section-controls:is([data-home-controls="recent"], [data-home-controls="new"], [data-home-controls="upcoming"]) { order: 1; flex: 0 0 100% !important; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
+}
 @container home-tabs (max-width: 1160px) {
-  .gallery-bar__home-tabs > .home-section-controls { order: 1; flex: 0 0 100% !important; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
+  .gallery-bar__home-tabs > .home-section-controls[data-home-controls="reviews"] { order: 1; flex: 0 0 100% !important; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
 }
 @media (max-width: 900px) {
   /* As the Gallery's buttons: on the title line, without making it taller. */

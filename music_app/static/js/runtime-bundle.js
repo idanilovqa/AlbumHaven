@@ -8015,7 +8015,10 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<span class="album-details-header__tag${missingClass}">${escapeHtml(label)}</span>`;
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
-  const tagHtml = sourceMarkersHtml + tagParts.join('');
+
+  const genres = Array.isArray(config.genres) ? config.genres.filter(Boolean) : [];
+  const genreHtml = genres.length ? `<span class="album-details-header__genres ui-metadata-pill-list">${genres.map(genre => `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`).join('')}</span>` : '';
+  const tagHtml = sourceMarkersHtml + tagParts.join('') + genreHtml;
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const secondaryValues = layout === 'editorial_canvas'
@@ -8024,7 +8027,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryParts = secondaryValues
     .filter((part) => part.value)
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
-  const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
+  const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts, genreHtml].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
   return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3>${String(config.afterTitleHtml || '')}</div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
 }
@@ -24711,6 +24714,7 @@ function getLightboxElements() {
     overlay: document.getElementById('image-lightbox'),
     image: document.getElementById('image-lightbox-image'),
     loading: document.getElementById('image-lightbox-loading'),
+    pending: document.getElementById('image-lightbox-pending'),
     error: document.getElementById('image-lightbox-error'),
     status: document.getElementById('image-lightbox-status'),
     retry: document.getElementById('image-lightbox-retry'),
@@ -25282,6 +25286,38 @@ function cancelActiveLightboxPreloader() {
   activePreloader.onload = null;
   activePreloader.onerror = null;
   state.lightbox.activePreloader = null;
+
+  const fullSource = state.lightbox.activePreloaderFullSource;
+  state.lightbox.activePreloaderFullSource = '';
+  if (fullSource && typeof keepFullSizeArtDownload === 'function') keepFullSizeArtDownload(fullSource, activePreloader);
+}
+
+
+function setLightboxFullSizePending(pending) {
+  const { pending: sign } = getLightboxElements();
+  if (sign) sign.hidden = !pending;
+}
+
+
+function showFullSizeWhenDownloaded(imageElement, loadToken, source, download) {
+  download.ready.then((decoded) => {
+    if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)) return;
+    if (decoded) {
+      cancelActiveLightboxPreloader();
+      state.lightbox.activeSourceIndex = 0;
+      showDecodedLightboxSource(imageElement, source, 0);
+      return;
+    }
+
+    if (Number(state.lightbox.activeSourceIndex || 0) === 0) {
+      startLightboxSourcePreload(imageElement, loadToken);
+      return;
+    }
+    setLightboxFullSizePending(false);
+    if (!imageElement.hidden && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
+      showLightboxRetryControl('Retry full-size cover');
+    }
+  });
 }
 
 function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading, alt = '') {
@@ -25314,10 +25350,12 @@ function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
   state.lightbox.activeSourceShown = true;
   setLightboxImageSource(imageElement, source);
-  const { loading } = getLightboxElements();
+  if (sourceIndex === 0) setLightboxFullSizePending(false);
+  const { loading, pending } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
   if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
-  if (sourceIndex > 0 && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
+
+  if (sourceIndex > 0 && (!pending || pending.hidden) && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
     showLightboxRetryControl('Retry full-size cover');
   }
 }
@@ -25330,12 +25368,15 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
 
   if (preloadedFullSize && sourceIndex === 0 && expectedSource) {
     cancelActiveLightboxPreloader();
-    preloadedFullSize.ready.then((decoded) => {
-      if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)
-        || Number(state.lightbox.activeSourceIndex || 0) !== 0) return;
-      if (decoded) showDecodedLightboxSource(imageElement, expectedSource, 0);
-      else startLightboxSourcePreload(imageElement, loadToken);
-    });
+    showFullSizeWhenDownloaded(imageElement, loadToken, expectedSource, preloadedFullSize);
+
+    if (imageElement.hidden && sources.length > 1) {
+      state.lightbox.activeSourceTimeoutId = scheduleBrowserTimeout(() => {
+        if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)) return;
+        state.lightbox.activeSourceIndex = 1;
+        startLightboxSourcePreload(imageElement, loadToken);
+      }, LIGHTBOX_SOURCE_TIMEOUT_MS);
+    }
     return true;
   }
   if (!expectedSource) {
@@ -25360,6 +25401,9 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
   cancelActiveLightboxPreloader();
   const preloader = new Image();
   state.lightbox.activePreloader = preloader;
+
+  const fullSource = sourceIndex === 0 && expectedSource === state.lightbox.activeFullSource ? expectedSource : '';
+  state.lightbox.activePreloaderFullSource = fullSource;
   const isCurrentLoad = () => (
     Number(loadToken || 0) === Number(state.lightbox.loadToken || 0)
     && state.lightbox.activePreloader === preloader
@@ -25372,6 +25416,11 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
     preloader.onload = null;
     preloader.onerror = null;
     state.lightbox.activePreloader = null;
+    state.lightbox.activePreloaderFullSource = '';
+
+    const download = reason === 'timeout' && fullSource && typeof keepFullSizeArtDownload === 'function'
+      ? keepFullSizeArtDownload(fullSource, preloader) : null;
+    if (download) showFullSizeWhenDownloaded(imageElement, loadToken, fullSource, download);
     if (
       reason === 'error'
       && sourceIndex === 0
@@ -25388,6 +25437,7 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
       }, LOCAL_FULL_SIZE_LIGHTBOX_RETRY_DELAY_MS);
       return;
     }
+    if (sourceIndex === 0) setLightboxFullSizePending(Boolean(download));
     state.lightbox.activeSourceIndex = sourceIndex + 1;
     startLightboxSourcePreload(imageElement, loadToken);
   };
@@ -25401,6 +25451,7 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
     Promise.resolve(decodeResult).then(() => {
       if (!isCurrentLoad()) return;
       state.lightbox.activePreloader = null;
+      state.lightbox.activePreloaderFullSource = '';
 
       if (sourceIndex === 0 && typeof adoptFullSizeArtPreload === 'function') {
         adoptFullSizeArtPreload(state.lightbox.activeFullSource, preloader);
@@ -25426,9 +25477,12 @@ function retryActiveLightboxImage() {
   if (!els.image || !Array.isArray(state.lightbox.activeSources) || !state.lightbox.activeSources.length) {
     return false;
   }
+  state.lightbox.activePreloaderFullSource = '';
   cancelActiveLightboxPreloader();
+  if (typeof dropFullSizeArtPreload === 'function') dropFullSizeArtPreload(state.lightbox.activeFullSource);
   const loadToken = Number(state.lightbox.loadToken || 0) + 1;
   state.lightbox.loadToken = loadToken;
+  setLightboxFullSizePending(true);
   state.lightbox.fullSizeRetryAttempted = true;
   state.lightbox.activeSourceIndex = 0;
   state.lightbox.activeSources[0] = buildLightboxCoverRetryUrl(state.lightbox.activeFullSource);
@@ -25522,6 +25576,7 @@ function applyLightboxImageItem(item) {
       }
     }
   }
+  setLightboxFullSizePending(true);
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
   return true;
 }
@@ -26887,7 +26942,7 @@ function settleFullSizeArtPreload(entry, decoded) {
   if (entry.settled) return;
   entry.settled = true;
   entry.decoded = decoded;
-  fullSizeArtPreload.running -= 1;
+  if (!entry.viewerOwned) fullSizeArtPreload.running -= 1;
   entry.resolve(decoded);
 }
 
@@ -26925,7 +26980,7 @@ function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL
   if (!viewer) fullSizeArtPreload.base = wanted;
   const kept = viewer ? [...wanted, ...fullSizeArtPreload.base] : wanted;
   fullSizeArtPreload.entries.forEach((entry, url) => {
-    if (kept.includes(url)) return;
+    if (kept.includes(url) || (entry.opened && !entry.settled)) return;
     fullSizeArtPreload.entries.delete(url);
     if (!entry.settled) entry.image.removeAttribute('src');
     settleFullSizeArtPreload(entry, false);
@@ -26962,10 +27017,55 @@ function endFullSizeArtViewerPreload() {
 
 function claimFullSizeArtPreload(url) {
   const key = String(url || '').trim();
-  const entry = fullSizeArtPreload.entries.get(key);
-  if (entry || !fullSizeArtPreload.planned.includes(key)) return entry || null;
-  fullSizeArtPreload.planned = fullSizeArtPreload.planned.filter((planned) => planned !== key);
-  return startFullSizeArtPreload(key, 'high');
+  let entry = fullSizeArtPreload.entries.get(key) || null;
+  if (!entry && fullSizeArtPreload.planned.includes(key)) {
+    fullSizeArtPreload.planned = fullSizeArtPreload.planned.filter((planned) => planned !== key);
+    entry = startFullSizeArtPreload(key, 'high');
+  }
+  if (entry) markFullSizeArtOpened(key, entry);
+  return entry;
+}
+
+
+
+
+const OPENED_FULL_SIZE_ART_LIMIT = 4;
+
+function dropFullSizeArtPreload(url) {
+  const entry = fullSizeArtPreload.entries.get(url);
+  if (!entry) return;
+  fullSizeArtPreload.entries.delete(url);
+  if (!entry.settled) entry.image.removeAttribute?.('src');
+  settleFullSizeArtPreload(entry, false);
+}
+
+function markFullSizeArtOpened(url, entry) {
+  entry.opened = true;
+
+  fullSizeArtPreload.entries.delete(url);
+  fullSizeArtPreload.entries.set(url, entry);
+  const running = [...fullSizeArtPreload.entries].filter(([, kept]) => kept.opened && !kept.settled);
+  running.slice(0, Math.max(0, running.length - OPENED_FULL_SIZE_ART_LIMIT)).forEach(([kept]) => dropFullSizeArtPreload(kept));
+}
+
+
+function keepFullSizeArtDownload(url, image) {
+  const key = String(url || '').trim();
+  const known = fullSizeArtPreload.entries.get(key);
+  if (!key || known) return known || null;
+  const entry = { image, decoded: false, settled: false, resolve: null, ready: null, viewerOwned: true };
+  entry.ready = new Promise((resolve) => { entry.resolve = resolve; });
+  const finish = (decoded) => {
+    settleFullSizeArtPreload(entry, decoded);
+    if (!decoded && fullSizeArtPreload.entries.get(key) === entry) fullSizeArtPreload.entries.delete(key);
+  };
+  const loaded = () => Promise.resolve(image.decode?.()).then(() => finish(true), () => finish(false));
+  image.onload = loaded;
+  image.onerror = () => finish(false);
+
+  if (image.complete) loaded();
+  markFullSizeArtOpened(key, entry);
+  return entry;
 }
 
 
@@ -27532,6 +27632,7 @@ function closeImageLightbox() {
   els.image.onload = null;
   els.image.onerror = null;
   if (els.loading) els.loading.hidden = true;
+  if (els.pending) els.pending.hidden = true;
   if (els.error) els.error.hidden = true;
   if (els.retry) els.retry.hidden = true;
   els.image.hidden = true;
@@ -59653,6 +59754,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     releaseType: album.release_type || 'ALBUM',
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
+    genres: album.remote_release === true ? album.musicbrainz_genres : [],
     poorArtQuality: album.poor_art_quality === true,
     afterTitleHtml: typeof homeReleaseShelfHtml === 'function' ? homeReleaseShelfHtml(album.key) : '',
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
@@ -77876,6 +77978,8 @@ function handleChoiceSelectKeyDown(event) {
 
 
 const HOME_RECENT_PERIODS = Object.freeze([['week', 'Last 7 days'], ['month', 'Last month'], ['half_year', 'Last 6 months'], ['year', 'Last year']]);
+
+const HOME_RECENT_ORDERS = Object.freeze([['plays', 'Most played'], ['last', 'Last played'], ['time', 'Time spent'], ['artist', 'Artist'], ['year', 'Album year']]);
 const HOME_SHOP_SORTS = Object.freeze([['date', 'Release date'], ['artist', 'Artist'], ['shop', 'Shop']]);
 const HOME_SHOP_FORMATS = Object.freeze([['all', 'All', null], ['vinyl', 'Vinyl', /LP|vinyl/i], ['cd', 'CD', /CD/i], ['video', 'Blu-ray & DVD', /Blu-?ray|DVD/i]]);
 const HOME_SHOP_VISIBLE_EDITIONS = 5;
@@ -77888,7 +77992,7 @@ const homeReleasesState = {
   bound: false,
   shown: false,
   section: 'recent',
-  recent: { period: 'week', albums: null, status: 'idle', request: 0 },
+  recent: { period: 'week', order: 'plays', query: '', albums: null, playsFrom: '', status: 'idle', request: 0 },
   new: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   upcoming: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
@@ -77910,8 +78014,8 @@ function homeSectionTabs() {
   if (homeReleasesAllowed('read')) {
     tabs.push({ key: 'new', label: 'New releases', panelId: 'mobile-home-new' },
       { key: 'upcoming', label: 'Upcoming releases', panelId: 'mobile-home-upcoming' },
-      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' },
-      { key: 'reviews', label: 'Reviews', panelId: 'mobile-home-reviews' });
+      { key: 'reviews', label: 'Reviews', panelId: 'mobile-home-reviews' },
+      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' });
   }
   return tabs;
 }
@@ -77933,8 +78037,36 @@ function homeChoiceLabel(choices, key) {
 }
 
 
+
+const HOME_ORDERS = Object.freeze({
+  recent: { menuId: 'home-recent-order-menu', field: 'order', label: 'Sort albums', orders: () => HOME_RECENT_ORDERS, load: () => loadHomeRecent() },
+  reviews: { menuId: 'home-review-sort-menu', field: 'sort', label: 'Sort reviews', orders: () => HOME_REVIEW_SORTS, load: () => loadHomeReviews() },
+});
+const HOME_ORDER_SIGNS = Object.freeze({
+  plays: '<path d="M3 13V9M8 13V3M13 13V6"/>',
+  last: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
+  time: '<path d="M4 2.5h8M4 13.5h8M5 2.5c0 3 6 3.5 6 5.5s-6 2.5-6 5.5M11 2.5c0 3-6 3.5-6 5.5s6 2.5 6 5.5"/>',
+  artist: '<circle cx="8" cy="5.3" r="2.6"/><path d="M3 13.5c.6-3 2.5-4.3 5-4.3s4.4 1.3 5 4.3"/>',
+  year: '<path d="M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
+  newest: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
+  rating: '<path d="m8 2.2 1.75 3.65 4 .55-2.9 2.8.7 4L8 11.3l-3.55 1.9.7-4L2.25 6.4l4-.55z"/>',
+});
+function buildHomeOrderSignHtml(order) {
+  return `<svg class="home-order-sign" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${HOME_ORDER_SIGNS[order]}</svg>`;
+}
+function buildHomeOrderButtonHtml(section) {
+  const { field, label, menuId, orders } = HOME_ORDERS[section];
+  const order = homeReleasesState[section][field];
+  const named = `${label}: ${homeChoiceLabel(orders(), order)}`;
+  return ButtonComponent.renderActionButton({
+    icon: 'sort', ariaLabel: named, title: named, className: 'gallery-action-button home-order-button',
+    attributes: { 'data-home-order-button': section, 'aria-haspopup': 'menu', 'aria-controls': menuId, 'aria-expanded': 'false' },
+  }).replace(/<\/button>\s*$/, `${buildHomeOrderSignHtml(order)}</button>`);
+}
+
+
 function buildHomeRecentPeriodHtml() {
-  return buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', icon: 'period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
+  return `<span data-home-order-slot="recent">${buildHomeOrderButtonHtml('recent')}</span>` + buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', icon: 'period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
 }
 function buildHomeRecentListHtml() {
   return '<div class="home-section-body" data-home-recent-list></div>';
@@ -77960,6 +78092,22 @@ async function fetchHomeJson(url, options) {
 }
 
 
+function syncHomeSummary() {
+  const summary = homeReleasesState.host?.querySelector('[data-gallery-context-summary]');
+  if (!summary) return;
+  const { counts } = homeReleasesState[homeReleasesState.section];
+  summary.innerHTML = counts ? `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(counts.artists, 'artist'))} • ${escapeHtml(galleryMainPlural(counts.albums, 'album'))}</span>` : '';
+}
+function countHomeAlbums(section, listed) {
+  const fold = value => String(value || '').trim().toLowerCase();
+  homeReleasesState[section].counts = listed && {
+    artists: new Set(listed.map(item => fold(item.artist))).size,
+    albums: new Set(listed.map(item => `${fold(item.artist)}|${fold(item.title)}`)).size,
+  };
+  if (section === homeReleasesState.section) syncHomeSummary();
+}
+
+
 function homeRecentCardAlbum(item) {
   const rating = Number(item?.rating);
   const { cover_path: _coverPath, ...album } = item || {};
@@ -77967,19 +78115,24 @@ function homeRecentCardAlbum(item) {
 }
 function buildHomeRecentCardHtml(item, index) {
   const plays = Math.max(0, Number(item?.play_count) || 0);
+
+  const beside = { time: () => formatAlbumDuration(Number(item?.play_seconds) || 0), last: () => homeReviewDay(String(item?.last_played_at || '').slice(0, 10), { day: 'numeric', month: 'short' }) }[homeReleasesState.recent.order]?.() || '';
   const card = albumCardHtml(homeRecentCardAlbum(item), { displayMode: 'cards', coverPriority: index < 12 ? 'visible' : 'near' });
 
-  return card.replace(/<\/div>\s*<\/section>\s*$/, `<div class="home-recent-plays"><span class="home-card-separator" aria-hidden="true"></span>${plays} play${plays === 1 ? '' : 's'}</div></div></section>`);
+  return card.replace(/<\/div>\s*<\/section>\s*$/, `<div class="home-recent-plays"><span class="home-card-separator" aria-hidden="true"></span><span class="home-recent-plays__facts"><span>${plays} play${plays === 1 ? '' : 's'}</span>${beside ? `<span>${escapeHtml(beside)}</span>` : ''}</span></div></div></section>`);
 }
 function renderHomeRecent() {
   const list = homeReleasesState.host?.querySelector('[data-home-recent-list]');
   if (!list) return;
-  const { albums, status } = homeReleasesState.recent;
+  const { albums, status, query, playsFrom } = homeReleasesState.recent;
+  syncHomeSummary();
+  const from = homeReviewDay(playsFrom, { day: 'numeric', month: 'long', year: 'numeric' });
+  const note = albums && from ? `<p class="home-recent-note" role="status">Older plays are still being read from Last.fm. This list goes back to ${escapeHtml(from)} so far.</p>` : '';
   if (!albums?.length) {
-    list.innerHTML = buildHomeStatusHtml(albums ? 'empty' : status, 'Nothing played in this period.');
+    list.innerHTML = note + buildHomeStatusHtml(albums ? 'empty' : status, query ? 'No albums match.' : 'Nothing played in this period.');
     return;
   }
-  list.innerHTML = `<div class="album-row mobile-home-grid" data-home-recent-grid>${albums.map(buildHomeRecentCardHtml).join('')}</div>`;
+  list.innerHTML = `${note}<div class="album-row mobile-home-grid" data-home-recent-grid>${albums.map(buildHomeRecentCardHtml).join('')}</div>`;
   list.querySelectorAll('img[data-gallery-cover-src]').forEach((image) => {
     const source = image.getAttribute('data-gallery-cover-src');
     if (!source) return;
@@ -77993,13 +78146,18 @@ async function loadHomeRecent() {
   recent.status = 'loading';
   if (!recent.albums) renderHomeRecent();
   try {
-    const payload = await fetchHomeJson(`/home/recent-albums?period=${encodeURIComponent(recent.period)}`);
+    const asked = new URLSearchParams({ period: recent.period, order: recent.order });
+    if (recent.query) asked.set('q', recent.query);
+    const payload = await fetchHomeJson(`/home/recent-albums?${asked}`);
     if (request !== recent.request) return;
     recent.albums = Array.isArray(payload.albums) ? payload.albums : [];
+    recent.counts = { artists: Number(payload.artist_count) || 0, albums: Number(payload.album_count) || 0 };
+    recent.playsFrom = String(payload.plays_from || '');
     recent.status = 'ready';
   } catch (_error) {
     if (request !== recent.request) return;
     recent.albums = null;
+    recent.counts = null;
     recent.status = 'failed';
   }
   renderHomeRecent();
@@ -78072,7 +78230,7 @@ function addHomeCardGenre(cardHtml, genre) {
 function buildHomeSourceFootHtml(release) {
   if (!release.source) return '';
   const link = buildReviewLinkHtml({ url: release.source_url, site: release.source }, `Open the album at ${release.source}`);
-  return `<div class="home-review-foot">${link || `<span class="home-review-link">${escapeHtml(release.source)}</span>`}</div>`;
+  return `<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${link || `<span class="home-review-link">${escapeHtml(release.source)}</span>`}</div>`;
 }
 
 
@@ -78098,7 +78256,7 @@ function buildHomeReleaseCardHtml(release) {
   });
 
   if (!trackCount) card = card.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(release.type || 'Album')}</span>`);
-  return addHomeCardGenre(card, release.genre).replace(/<\/div>\s*<\/section>\s*$/, () => `${buildHomeSourceFootHtml(release)}</div></section>`)
+  return addHomeCardGenre(card, release.genres?.[0]).replace(/<\/div>\s*<\/section>\s*$/, () => `${buildHomeSourceFootHtml(release)}</div></section>`)
     .replace('<section class="album-card"', `<section class="album-card home-release-card" data-home-release-id="${id}"${release.added === true ? ' data-home-release-added' : ''}`);
 }
 function buildHomeGenrePillsHtml(sectionState) {
@@ -78113,6 +78271,7 @@ function renderHomeReleases(section) {
   if (!panel) return;
   const pills = buildHomeGenrePillsHtml(sectionState);
   const releases = sectionState.releases?.filter(release => homeNameMatches(release, sectionState.query));
+  countHomeAlbums(section, releases);
   if (!releases?.length) {
     panel.innerHTML = pills + buildHomeStatusHtml(releases ? 'empty' : sectionState.status,
       sectionState.query ? 'No releases match.' : section === 'upcoming' ? 'No upcoming releases.' : 'No new releases.');
@@ -78193,7 +78352,7 @@ function homeReleaseDetailsAlbum(release) {
     total_duration_seconds: total, total_duration_display: total ? formatAlbumDuration(total) : '',
     cover_preview_url: String(release.cover_thumbnail_url || release.cover_url || ''),
     remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
-    remote_release: true, allowed_actions: {},
+    remote_release: true, allowed_actions: {}, musicbrainz_genres: Array.isArray(release.genres) ? release.genres : [],
   };
 }
 
@@ -78438,8 +78597,9 @@ function buildHomeShopAlbumHtml(album, scope = '') {
 }
 
 function buildHomeSectionControlsHtml() {
-  const controls = { new: () => buildHomeSearchHtml('new', 'Search new releases'), upcoming: () => buildHomeSearchHtml('upcoming', 'Search upcoming releases'), shops: buildHomeShopControlsHtml, reviews: buildHomeReviewControlsHtml };
-  return homeReleasesAllowed('read') ? Object.entries(controls).map(([section, build]) => `<div class="home-section-controls" data-home-controls="${section}"${section === homeReleasesState.section ? '' : ' hidden'}>${build()}</div>`).join('') : '';
+  const controls = { recent: () => buildHomeSearchHtml('recent', 'Search recent albums'), new: () => buildHomeSearchHtml('new', 'Search new releases'), upcoming: () => buildHomeSearchHtml('upcoming', 'Search upcoming releases'), shops: buildHomeShopControlsHtml, reviews: buildHomeReviewControlsHtml };
+  const tabs = homeSectionTabs().map(tab => tab.key);
+  return Object.entries(controls).filter(([section]) => tabs.includes(section)).map(([section, build]) => `<div class="home-section-controls" data-home-controls="${section}"${section === homeReleasesState.section ? '' : ' hidden'}>${build()}</div>`).join('');
 }
 function buildHomeShopControlsHtml() {
   const { shops } = homeReleasesState;
@@ -78465,6 +78625,7 @@ function renderHomeShops() {
     return;
   }
   const albums = selectHomeShopAlbums(shops.albums.filter(album => homeNameMatches(album, shops.query)), shops);
+  countHomeAlbums('shops', albums);
   let body;
   if (!albums.length) body = buildHomeStatusHtml('empty', shops.albums.length ? 'No editions match.' : 'No shop editions yet.');
   else if (shops.sort === 'shop') {
@@ -78498,10 +78659,12 @@ function homeSectionLoaded(section) {
 function showHomeSection(section) {
   if (!homeSectionTabs().some(tab => tab.key === section)) return;
   const surfaces = typeof galleryMainSurfaceController === 'undefined' ? null : galleryMainSurfaceController;
-  if (HOME_DROPDOWNS[surfaces?.current?.()?.key]) closeGalleryMainSurface(false);
+  const open = surfaces?.current?.()?.key;
+  if (HOME_DROPDOWNS[open] || Object.values(HOME_ORDERS).some(({ menuId }) => menuId === open)) closeGalleryMainSurface(false);
   homeReleasesState.section = section;
   homeReleasesState.host?.querySelectorAll('[data-home-controls]').forEach((controls) => { controls.hidden = controls.dataset.homeControls !== section; });
   keepHomeSearchInView();
+  syncHomeSummary();
   if (!homeReleasesState.shown || homeSectionLoaded(section)) return;
   if (section === 'recent') void loadHomeRecent();
   else if (section === 'shops') void loadHomeShops();
@@ -78528,7 +78691,6 @@ const HOME_DROPDOWNS = Object.freeze({
   'home-shop-sort-menu': { choices: () => HOME_SHOP_SORTS, section: 'shops', field: 'sort', load: () => renderHomeShops() },
   'home-review-site-menu': { choices: () => homeReviewSiteChoices(), section: 'reviews', field: 'site', load: () => loadHomeReviews() },
   'home-review-year-menu': { choices: () => homeReviewYearChoices(), section: 'reviews', field: 'year', load: () => loadHomeReviews() },
-  'home-review-sort-menu': { choices: () => HOME_REVIEW_SORTS, section: 'reviews', field: 'sort', load: () => loadHomeReviews() },
 });
 function openHomeDropdown(input) {
   const menu = document.getElementById(input.dataset.homeDropdown);
@@ -78543,6 +78705,27 @@ function openHomeDropdown(input) {
 
   menu.style.width = `${Math.round(input.getBoundingClientRect().width)}px`;
   openGalleryMainSurface(menu.id, input, menu, 'right');
+}
+
+function openHomeOrders(button) {
+  const { menuId, field, orders } = HOME_ORDERS[button.dataset.homeOrderButton];
+  const menu = document.getElementById(menuId);
+  menu.classList.add('home-order-menu');
+  menu.innerHTML = orders().map(([key, label]) => {
+    const selected = key === homeReleasesState[button.dataset.homeOrderButton][field];
+    return `<button class="utility-problem-filter-option${selected ? ' is-selected' : ''}" type="button" role="menuitemradio" aria-checked="${selected}" data-home-order="${key}"><span class="utility-problem-filter-check" aria-hidden="true">${selected ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}</span>${buildHomeOrderSignHtml(key)}<span class="utility-problem-filter-label">${label}</span></button>`;
+  }).join('');
+  openGalleryMainSurface(menuId, button, menu);
+}
+function chooseHomeOrder(choice) {
+  const menuId = choice.closest('.gallery-anchored-menu')?.id;
+  const [section, { field, load } = {}] = Object.entries(HOME_ORDERS).find(([, orders]) => orders.menuId === menuId) || [];
+  closeGalleryMainSurface(true);
+  if (!section || homeReleasesState[section][field] === choice.dataset.homeOrder) return;
+  homeReleasesState[section][field] = choice.dataset.homeOrder;
+  const slot = homeReleasesState.host?.querySelector(`[data-home-order-slot="${section}"]`);
+  if (slot) slot.innerHTML = buildHomeOrderButtonHtml(section);
+  void load();
 }
 function chooseHomeDropdown(choice) {
   const menu = choice.closest('.gallery-anchored-menu');
@@ -78560,12 +78743,16 @@ function handleHomeReleasesClick(event) {
   const target = event.target;
   const choice = target.closest?.('[data-home-dropdown-choice]');
   if (choice) { event.preventDefault(); chooseHomeDropdown(choice); return; }
+  const order = target.closest?.('[data-home-order]');
+  if (order) { event.preventDefault(); chooseHomeOrder(order); return; }
   const shelf = target.closest?.('[data-home-release-shelf]');
   if (shelf) { event.preventDefault(); void addHomeReleaseFromShelf(shelf); return; }
   const host = homeReleasesState.host;
   if (!host?.contains(target)) return;
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');
   if (tab && !tab.disabled) { showHomeSection(tab.dataset.inPageTab); return; }
+  const sort = target.closest('[data-home-order-button]');
+  if (sort) { event.preventDefault(); openHomeOrders(sort); return; }
   const dropdown = target.closest('[data-home-dropdown]');
   if (dropdown) {
     event.preventDefault();
@@ -78839,11 +79026,11 @@ function buildHomeSearchHtml(section, label) {
   return `<div class="search-field home-section-search"><div class="search-field-control ui-input-action"><input type="search" id="home-search-${section}" placeholder="Band or album" aria-label="${escapeHtml(label)}" autocomplete="off" value="${escapeHtml(homeReleasesState[section].query)}" data-home-search="${section}"><span class="search-field-action"><button class="search-field-button" type="button" aria-label="Clear search" title="Clear search" data-search-clear hidden>${icon('<path d="m6 6 12 12"></path><path d="m18 6-12 12"></path>')}</button><span class="home-section-search__icon">${icon('<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>')}</span></span></div></div>`;
 }
 function buildHomeReviewControlsHtml() {
-  const { site, year, sort } = homeReleasesState.reviews;
+  const { site, year } = homeReleasesState.reviews;
   return buildHomeSearchHtml('reviews', 'Search reviews')
     + buildHomeDropdownHtml({ id: 'home-review-site', menuId: 'home-review-site-menu', label: 'Review site', icon: 'site', value: homeChoiceLabel(homeReviewSiteChoices(), site) })
     + buildHomeDropdownHtml({ id: 'home-review-year', menuId: 'home-review-year-menu', label: 'Review year', icon: 'year', value: homeChoiceLabel(homeReviewYearChoices(), year) })
-    + buildHomeDropdownHtml({ id: 'home-review-sort', menuId: 'home-review-sort-menu', label: 'Sort reviews', icon: 'sort', value: homeChoiceLabel(HOME_REVIEW_SORTS, sort) });
+    + `<span data-home-order-slot="reviews">${buildHomeOrderButtonHtml('reviews')}</span>`;
 }
 
 function homeReviewDay(date, options) {
@@ -78871,15 +79058,16 @@ function buildHomeReviewCardHtml(review) {
     sourceCategories: [], displayMode: 'cards',
   }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(homeReviewDay(review.date, thisYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`)
     .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-album-card${review.release_id ? ` data-home-release-id="${Number(review.release_id)}"` : ''}${review.album_key ? ` data-home-local-album="${escapeHtml(review.album_key)}"` : ''}`)
-    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot">${buildReviewLinkHtml(review)}</div></div></section>`);
+    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${buildReviewLinkHtml(review)}</div></div></section>`);
 
-  return withReleaseCountdown(addHomeCardGenre(card, review.genre), addedReleaseCountdownTarget({ release_date: review.release_date }));
+  return withReleaseCountdown(addHomeCardGenre(card, review.genres?.[0]), addedReleaseCountdownTarget({ release_date: review.release_date }));
 }
 function renderHomeReviews() {
   const panel = homeReleasesState.host?.querySelector('[data-home-section="reviews"]');
   if (!panel) return;
   const { reviews, status, more, query, site, year } = homeReleasesState.reviews;
   stopReleaseCountdownTimer();
+  countHomeAlbums('reviews', reviews);
   if (!reviews?.length) {
     panel.innerHTML = buildHomeStatusHtml(reviews ? 'empty' : status, query || site || year ? 'No reviews match.' : 'No reviews yet.');
     return;
@@ -78929,6 +79117,7 @@ function handleHomeSearchInput(event) {
     if (query === sectionState.query) return;
     sectionState.query = query;
     if (section === 'reviews') void loadHomeReviews();
+    else if (section === 'recent') void loadHomeRecent();
     else if (section === 'shops') renderHomeShops();
     else renderHomeReleases(section);
   }, HOME_SEARCH_DELAY_MS);
@@ -79363,7 +79552,7 @@ function syncMobileHome() {
       const summary = bar.querySelector('[data-gallery-context-summary]');
       const metadata = bar.querySelector('[data-gallery-context-metadata]');
       if (name) name.textContent = host.dataset.accountName || 'My music';
-      if (summary) summary.textContent = '';
+      if (summary) syncHomeSummary();
       if (metadata) {
         metadata.hidden = true;
         metadata.innerHTML = '';

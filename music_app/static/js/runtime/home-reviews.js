@@ -16,11 +16,11 @@ function buildHomeSearchHtml(section, label) {
   return `<div class="search-field home-section-search"><div class="search-field-control ui-input-action"><input type="search" id="home-search-${section}" placeholder="Band or album" aria-label="${escapeHtml(label)}" autocomplete="off" value="${escapeHtml(homeReleasesState[section].query)}" data-home-search="${section}"><span class="search-field-action"><button class="search-field-button" type="button" aria-label="Clear search" title="Clear search" data-search-clear hidden>${icon('<path d="m6 6 12 12"></path><path d="m18 6-12 12"></path>')}</button><span class="home-section-search__icon">${icon('<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>')}</span></span></div></div>`;
 }
 function buildHomeReviewControlsHtml() {
-  const { site, year, sort } = homeReleasesState.reviews;
+  const { site, year } = homeReleasesState.reviews;
   return buildHomeSearchHtml('reviews', 'Search reviews')
     + buildHomeDropdownHtml({ id: 'home-review-site', menuId: 'home-review-site-menu', label: 'Review site', icon: 'site', value: homeChoiceLabel(homeReviewSiteChoices(), site) })
     + buildHomeDropdownHtml({ id: 'home-review-year', menuId: 'home-review-year-menu', label: 'Review year', icon: 'year', value: homeChoiceLabel(homeReviewYearChoices(), year) })
-    + buildHomeDropdownHtml({ id: 'home-review-sort', menuId: 'home-review-sort-menu', label: 'Sort reviews', icon: 'sort', value: homeChoiceLabel(HOME_REVIEW_SORTS, sort) });
+    + `<span data-home-order-slot="reviews">${buildHomeOrderButtonHtml('reviews')}</span>`;
 }
 
 function homeReviewDay(date, options) {
@@ -48,15 +48,16 @@ function buildHomeReviewCardHtml(review) {
     sourceCategories: [], displayMode: 'cards',
   }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(homeReviewDay(review.date, thisYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`)
     .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-album-card${review.release_id ? ` data-home-release-id="${Number(review.release_id)}"` : ''}${review.album_key ? ` data-home-local-album="${escapeHtml(review.album_key)}"` : ''}`)
-    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot">${buildReviewLinkHtml(review)}</div></div></section>`);
+    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${buildReviewLinkHtml(review)}</div></div></section>`);
   // An album reviewed before it is out counts down to its day (owner, 2026-12-29).
-  return withReleaseCountdown(addHomeCardGenre(card, review.genre), addedReleaseCountdownTarget({ release_date: review.release_date }));
+  return withReleaseCountdown(addHomeCardGenre(card, review.genres?.[0]), addedReleaseCountdownTarget({ release_date: review.release_date }));
 }
 function renderHomeReviews() {
   const panel = homeReleasesState.host?.querySelector('[data-home-section="reviews"]');
   if (!panel) return;
   const { reviews, status, more, query, site, year } = homeReleasesState.reviews;
   stopReleaseCountdownTimer();
+  countHomeAlbums('reviews', reviews);
   if (!reviews?.length) {
     panel.innerHTML = buildHomeStatusHtml(reviews ? 'empty' : status, query || site || year ? 'No reviews match.' : 'No reviews yet.');
     return;
@@ -94,7 +95,7 @@ async function loadHomeReviews({ more = false } = {}) {
   renderHomeReviews();
 }
 
-// What is typed is looked for once the typing rests: Reviews ask the server, the release lists filter what they hold.
+// What is typed is looked for once the typing rests: Recent and Reviews ask the server, the release lists filter what they hold.
 function handleHomeSearchInput(event) {
   const input = event.target?.closest?.('[data-home-search]');
   if (!input) return;
@@ -106,6 +107,7 @@ function handleHomeSearchInput(event) {
     if (query === sectionState.query) return;
     sectionState.query = query;
     if (section === 'reviews') void loadHomeReviews();
+    else if (section === 'recent') void loadHomeRecent();
     else if (section === 'shops') renderHomeShops();
     else renderHomeReleases(section);
   }, HOME_SEARCH_DELAY_MS);

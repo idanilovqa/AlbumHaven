@@ -7,7 +7,7 @@ const test = require('node:test');
 const runtime = path.join(__dirname, '../../../music_app/static/js/runtime');
 function load(globals = {}, ...names) {
   const context = vm.createContext({
-    console, Date, Math, setTimeout, clearTimeout,
+    console, Date, Math, setTimeout, clearTimeout, URLSearchParams,
     escapeHtml: value => String(value ?? '').replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`),
     ...globals,
   });
@@ -78,7 +78,7 @@ test('Home offers the release sections only to an account that may read releases
   assert.deepEqual(Array.from(context.homeSectionTabs(), tab => tab.key), ['recent']);
   assert.equal(context.buildHomeReleasePanelsHtml(), '');
   allowed = true;
-  assert.deepEqual(Array.from(context.homeSectionTabs(), tab => tab.label), ['Recent', 'New releases', 'Upcoming releases', 'Shop editions', 'Reviews']);
+  assert.deepEqual(Array.from(context.homeSectionTabs(), tab => tab.label), ['Recent', 'New releases', 'Upcoming releases', 'Reviews', 'Shop editions']);
   assert.equal((context.buildHomeReleasePanelsHtml().match(/role="tabpanel"/g) || []).length, 4);
 });
 
@@ -287,7 +287,7 @@ test('request capture: Home asks once for each section, release and library chan
       context.syncHomeReleases(host, false);
       const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));
       assert.deepEqual(requests.map(({ url }) => url), pass === 1 ? [
-        '/home/recent-albums?period=week', '/home/recent-albums/lastfm', '/home/releases?tab=new&genres=mine', '/home/releases?tab=upcoming&genres=mine',
+        '/home/recent-albums?period=week&order=plays', '/home/recent-albums/lastfm', '/home/releases?tab=new&genres=mine', '/home/releases?tab=upcoming&genres=mine',
         '/home/shop-editions', '/home/releases/7', '/home/releases/7/library',
       ] : ['/home/recent-albums/lastfm', '/home/releases/7/library']);
       return { requests };

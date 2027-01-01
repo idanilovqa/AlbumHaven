@@ -240,6 +240,7 @@ test('Home shows Recent as its list alone, with its period for the header and no
   const host = { dataset: {}, innerHTML: '', querySelector: () => null };
   const context = load('mobile-home.js', {
     URL, usesMobilePageLayout: () => true, window: { location: { href: 'https://example.test/' } },
+    ButtonComponent: { renderActionButton: options => `<button aria-label="${options.ariaLabel}"></button>` },
     state: { view: { query: '', selected_artist: '' }, ui: {} }, mountInPageTabs() {},
     escapeHtml: value => String(value),
     document: { getElementById: id => (id === 'mobile-home' ? host : null) },
@@ -250,7 +251,8 @@ test('Home shows Recent as its list alone, with its period for the header and no
   // Owner (2026-12-29): the period stands in the header; the Top tabs and their "Nothing to show yet" are gone.
   assert.match(host.innerHTML, /^<div id="mobile-home-recent"[^>]*><div class="home-section-body" data-home-recent-list><\/div><\/div>/);
   assert.doesNotMatch(host.innerHTML, /Top (tracks|albums|artists)|Nothing to show yet|home-recent-period/i);
-  assert.match(context.buildHomeRecentPeriodHtml(), /<input id="home-recent-period" type="text" value="Last 7 days" readonly role="combobox"/);
+  // The sort button stands left of the period (owner, 2027-01-01).
+  assert.match(context.buildHomeRecentPeriodHtml(), /^<span data-home-order-slot="recent"><button aria-label="Sort albums: Most played">.*home-order-sign.*<\/button><\/span>.*<input id="home-recent-period" type="text" value="Last 7 days" readonly role="combobox"/);
 });
 
 test('mobile player metadata separates artist from track and album without changing desktop copy', () => {
@@ -1425,6 +1427,8 @@ test('Home names the account and drops all previous artist metadata', () => {
     state: { view: { query: '', selected_artist: '' }, ui: {} },
     usesMobilePageLayout: () => true,
     showMobileGalleryPinchHint() {},
+    // Home writes its own counts there (home-releases.js).
+    syncHomeSummary() { summary.textContent = ''; },
     document: {
       getElementById: (id) => (id === 'mobile-home' ? host : null),
       querySelector: (selector) => (selector === '[data-gallery-bar-instance="gallery"]' ? bar : null),

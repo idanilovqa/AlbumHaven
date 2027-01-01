@@ -1,6 +1,8 @@
-/* Home's sections (mobile-home.js owns the page): Recent, New releases, Upcoming releases, Shop editions and Reviews.
+/* Home's sections (mobile-home.js owns the page): Recent, New releases, Upcoming releases, Reviews and Shop editions.
    Each section asks the server when it is first shown; a filter or period change asks for that section alone. */
 const HOME_RECENT_PERIODS = Object.freeze([['week', 'Last 7 days'], ['month', 'Last month'], ['half_year', 'Last 6 months'], ['year', 'Last year']]);
+// Recent's orders (owner, 2027-01-01): the album played most stands first until another is chosen.
+const HOME_RECENT_ORDERS = Object.freeze([['plays', 'Most played'], ['last', 'Last played'], ['time', 'Time spent'], ['artist', 'Artist'], ['year', 'Album year']]);
 const HOME_SHOP_SORTS = Object.freeze([['date', 'Release date'], ['artist', 'Artist'], ['shop', 'Shop']]);
 const HOME_SHOP_FORMATS = Object.freeze([['all', 'All', null], ['vinyl', 'Vinyl', /LP|vinyl/i], ['cd', 'CD', /CD/i], ['video', 'Blu-ray & DVD', /Blu-?ray|DVD/i]]);
 const HOME_SHOP_VISIBLE_EDITIONS = 5;
@@ -13,7 +15,7 @@ const homeReleasesState = {
   bound: false,
   shown: false,
   section: 'recent',
-  recent: { period: 'week', albums: null, status: 'idle', request: 0 },
+  recent: { period: 'week', order: 'plays', query: '', albums: null, playsFrom: '', status: 'idle', request: 0 },
   new: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   upcoming: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
@@ -35,8 +37,8 @@ function homeSectionTabs() {
   if (homeReleasesAllowed('read')) {
     tabs.push({ key: 'new', label: 'New releases', panelId: 'mobile-home-new' },
       { key: 'upcoming', label: 'Upcoming releases', panelId: 'mobile-home-upcoming' },
-      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' },
-      { key: 'reviews', label: 'Reviews', panelId: 'mobile-home-reviews' });
+      { key: 'reviews', label: 'Reviews', panelId: 'mobile-home-reviews' },
+      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' });
   }
   return tabs;
 }
@@ -57,9 +59,37 @@ function homeChoiceLabel(choices, key) {
   return (choices.find(([value]) => value === key) || choices[0])[1];
 }
 
-// Recent's period, in Home's header (mobile-home.js), its list, and the panels of the release sections.
+// The orders of Recent and Reviews. The header has one small button for each: the sort lines and, in gold, the sign of
+// the order in use (owner, 2027-01-01: the order must be seen without its words filling the bar).
+const HOME_ORDERS = Object.freeze({
+  recent: { menuId: 'home-recent-order-menu', field: 'order', label: 'Sort albums', orders: () => HOME_RECENT_ORDERS, load: () => loadHomeRecent() },
+  reviews: { menuId: 'home-review-sort-menu', field: 'sort', label: 'Sort reviews', orders: () => HOME_REVIEW_SORTS, load: () => loadHomeReviews() },
+});
+const HOME_ORDER_SIGNS = Object.freeze({
+  plays: '<path d="M3 13V9M8 13V3M13 13V6"/>',
+  last: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
+  time: '<path d="M4 2.5h8M4 13.5h8M5 2.5c0 3 6 3.5 6 5.5s-6 2.5-6 5.5M11 2.5c0 3-6 3.5-6 5.5s6 2.5 6 5.5"/>',
+  artist: '<circle cx="8" cy="5.3" r="2.6"/><path d="M3 13.5c.6-3 2.5-4.3 5-4.3s4.4 1.3 5 4.3"/>',
+  year: '<path d="M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
+  newest: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
+  rating: '<path d="m8 2.2 1.75 3.65 4 .55-2.9 2.8.7 4L8 11.3l-3.55 1.9.7-4L2.25 6.4l4-.55z"/>',
+});
+function buildHomeOrderSignHtml(order) {
+  return `<svg class="home-order-sign" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${HOME_ORDER_SIGNS[order]}</svg>`;
+}
+function buildHomeOrderButtonHtml(section) {
+  const { field, label, menuId, orders } = HOME_ORDERS[section];
+  const order = homeReleasesState[section][field];
+  const named = `${label}: ${homeChoiceLabel(orders(), order)}`;
+  return ButtonComponent.renderActionButton({
+    icon: 'sort', ariaLabel: named, title: named, className: 'gallery-action-button home-order-button',
+    attributes: { 'data-home-order-button': section, 'aria-haspopup': 'menu', 'aria-controls': menuId, 'aria-expanded': 'false' },
+  }).replace(/<\/button>\s*$/, `${buildHomeOrderSignHtml(order)}</button>`);
+}
+
+// Recent's order and period, in Home's header (mobile-home.js), its list, and the panels of the release sections.
 function buildHomeRecentPeriodHtml() {
-  return buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', icon: 'period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
+  return `<span data-home-order-slot="recent">${buildHomeOrderButtonHtml('recent')}</span>` + buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', icon: 'period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
 }
 function buildHomeRecentListHtml() {
   return '<div class="home-section-body" data-home-recent-list></div>';
@@ -84,7 +114,23 @@ async function fetchHomeJson(url, options) {
   return payload;
 }
 
-/* Recent: one flat list, the album played last first. */
+// Under the account's name, as in the gallery: how many artists and albums the shown section lists (owner, 2027-01-01).
+function syncHomeSummary() {
+  const summary = homeReleasesState.host?.querySelector('[data-gallery-context-summary]');
+  if (!summary) return;
+  const { counts } = homeReleasesState[homeReleasesState.section];
+  summary.innerHTML = counts ? `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(counts.artists, 'artist'))} • ${escapeHtml(galleryMainPlural(counts.albums, 'album'))}</span>` : '';
+}
+function countHomeAlbums(section, listed) {
+  const fold = value => String(value || '').trim().toLowerCase();
+  homeReleasesState[section].counts = listed && {
+    artists: new Set(listed.map(item => fold(item.artist))).size,
+    albums: new Set(listed.map(item => `${fold(item.artist)}|${fold(item.title)}`)).size,
+  };
+  if (section === homeReleasesState.section) syncHomeSummary();
+}
+
+/* Recent: one flat list in the chosen order. */
 function homeRecentCardAlbum(item) {
   const rating = Number(item?.rating);
   const { cover_path: _coverPath, ...album } = item || {};
@@ -92,19 +138,24 @@ function homeRecentCardAlbum(item) {
 }
 function buildHomeRecentCardHtml(item, index) {
   const plays = Math.max(0, Number(item?.play_count) || 0);
+  // An order by something the card does not say yet says it beside the plays.
+  const beside = { time: () => formatAlbumDuration(Number(item?.play_seconds) || 0), last: () => homeReviewDay(String(item?.last_played_at || '').slice(0, 10), { day: 'numeric', month: 'short' }) }[homeReleasesState.recent.order]?.() || '';
   const card = albumCardHtml(homeRecentCardAlbum(item), { displayMode: 'cards', coverPriority: index < 12 ? 'visible' : 'near' });
   // The plays close the card's information, under a separator of their own (owner, 2026-12-29).
-  return card.replace(/<\/div>\s*<\/section>\s*$/, `<div class="home-recent-plays"><span class="home-card-separator" aria-hidden="true"></span>${plays} play${plays === 1 ? '' : 's'}</div></div></section>`);
+  return card.replace(/<\/div>\s*<\/section>\s*$/, `<div class="home-recent-plays"><span class="home-card-separator" aria-hidden="true"></span><span class="home-recent-plays__facts"><span>${plays} play${plays === 1 ? '' : 's'}</span>${beside ? `<span>${escapeHtml(beside)}</span>` : ''}</span></div></div></section>`);
 }
 function renderHomeRecent() {
   const list = homeReleasesState.host?.querySelector('[data-home-recent-list]');
   if (!list) return;
-  const { albums, status } = homeReleasesState.recent;
+  const { albums, status, query, playsFrom } = homeReleasesState.recent;
+  syncHomeSummary();
+  const from = homeReviewDay(playsFrom, { day: 'numeric', month: 'long', year: 'numeric' });
+  const note = albums && from ? `<p class="home-recent-note" role="status">Older plays are still being read from Last.fm. This list goes back to ${escapeHtml(from)} so far.</p>` : '';
   if (!albums?.length) {
-    list.innerHTML = buildHomeStatusHtml(albums ? 'empty' : status, 'Nothing played in this period.');
+    list.innerHTML = note + buildHomeStatusHtml(albums ? 'empty' : status, query ? 'No albums match.' : 'Nothing played in this period.');
     return;
   }
-  list.innerHTML = `<div class="album-row mobile-home-grid" data-home-recent-grid>${albums.map(buildHomeRecentCardHtml).join('')}</div>`;
+  list.innerHTML = `${note}<div class="album-row mobile-home-grid" data-home-recent-grid>${albums.map(buildHomeRecentCardHtml).join('')}</div>`;
   list.querySelectorAll('img[data-gallery-cover-src]').forEach((image) => {
     const source = image.getAttribute('data-gallery-cover-src');
     if (!source) return;
@@ -118,13 +169,18 @@ async function loadHomeRecent() {
   recent.status = 'loading';
   if (!recent.albums) renderHomeRecent();
   try {
-    const payload = await fetchHomeJson(`/home/recent-albums?period=${encodeURIComponent(recent.period)}`);
+    const asked = new URLSearchParams({ period: recent.period, order: recent.order });
+    if (recent.query) asked.set('q', recent.query);
+    const payload = await fetchHomeJson(`/home/recent-albums?${asked}`);
     if (request !== recent.request) return;
     recent.albums = Array.isArray(payload.albums) ? payload.albums : [];
+    recent.counts = { artists: Number(payload.artist_count) || 0, albums: Number(payload.album_count) || 0 };
+    recent.playsFrom = String(payload.plays_from || '');
     recent.status = 'ready';
   } catch (_error) {
     if (request !== recent.request) return;
     recent.albums = null;
+    recent.counts = null;
     recent.status = 'failed';
   }
   renderHomeRecent();
@@ -197,7 +253,7 @@ function addHomeCardGenre(cardHtml, genre) {
 function buildHomeSourceFootHtml(release) {
   if (!release.source) return '';
   const link = buildReviewLinkHtml({ url: release.source_url, site: release.source }, `Open the album at ${release.source}`);
-  return `<div class="home-review-foot">${link || `<span class="home-review-link">${escapeHtml(release.source)}</span>`}</div>`;
+  return `<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${link || `<span class="home-review-link">${escapeHtml(release.source)}</span>`}</div>`;
 }
 
 /* New and Upcoming releases: cards under date headers, filtered by genre. */
@@ -223,7 +279,7 @@ function buildHomeReleaseCardHtml(release) {
   });
   // A release with no track list yet names its type where the track count would be.
   if (!trackCount) card = card.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(release.type || 'Album')}</span>`);
-  return addHomeCardGenre(card, release.genre).replace(/<\/div>\s*<\/section>\s*$/, () => `${buildHomeSourceFootHtml(release)}</div></section>`)
+  return addHomeCardGenre(card, release.genres?.[0]).replace(/<\/div>\s*<\/section>\s*$/, () => `${buildHomeSourceFootHtml(release)}</div></section>`)
     .replace('<section class="album-card"', `<section class="album-card home-release-card" data-home-release-id="${id}"${release.added === true ? ' data-home-release-added' : ''}`);
 }
 function buildHomeGenrePillsHtml(sectionState) {
@@ -238,6 +294,7 @@ function renderHomeReleases(section) {
   if (!panel) return;
   const pills = buildHomeGenrePillsHtml(sectionState);
   const releases = sectionState.releases?.filter(release => homeNameMatches(release, sectionState.query));
+  countHomeAlbums(section, releases);
   if (!releases?.length) {
     panel.innerHTML = pills + buildHomeStatusHtml(releases ? 'empty' : sectionState.status,
       sectionState.query ? 'No releases match.' : section === 'upcoming' ? 'No upcoming releases.' : 'No new releases.');
@@ -318,7 +375,7 @@ function homeReleaseDetailsAlbum(release) {
     total_duration_seconds: total, total_duration_display: total ? formatAlbumDuration(total) : '',
     cover_preview_url: String(release.cover_thumbnail_url || release.cover_url || ''),
     remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
-    remote_release: true, allowed_actions: {},
+    remote_release: true, allowed_actions: {}, musicbrainz_genres: Array.isArray(release.genres) ? release.genres : [],
   };
 }
 // Album Details' own loader (track-modal-lightbox-helpers.js) reads a release here: it shares one request between
@@ -563,8 +620,9 @@ function buildHomeShopAlbumHtml(album, scope = '') {
 }
 // Owner (2026-12-29): a section's search, sort and filters stand in the header, to the right of the tabs.
 function buildHomeSectionControlsHtml() {
-  const controls = { new: () => buildHomeSearchHtml('new', 'Search new releases'), upcoming: () => buildHomeSearchHtml('upcoming', 'Search upcoming releases'), shops: buildHomeShopControlsHtml, reviews: buildHomeReviewControlsHtml };
-  return homeReleasesAllowed('read') ? Object.entries(controls).map(([section, build]) => `<div class="home-section-controls" data-home-controls="${section}"${section === homeReleasesState.section ? '' : ' hidden'}>${build()}</div>`).join('') : '';
+  const controls = { recent: () => buildHomeSearchHtml('recent', 'Search recent albums'), new: () => buildHomeSearchHtml('new', 'Search new releases'), upcoming: () => buildHomeSearchHtml('upcoming', 'Search upcoming releases'), shops: buildHomeShopControlsHtml, reviews: buildHomeReviewControlsHtml };
+  const tabs = homeSectionTabs().map(tab => tab.key);
+  return Object.entries(controls).filter(([section]) => tabs.includes(section)).map(([section, build]) => `<div class="home-section-controls" data-home-controls="${section}"${section === homeReleasesState.section ? '' : ' hidden'}>${build()}</div>`).join('');
 }
 function buildHomeShopControlsHtml() {
   const { shops } = homeReleasesState;
@@ -590,6 +648,7 @@ function renderHomeShops() {
     return;
   }
   const albums = selectHomeShopAlbums(shops.albums.filter(album => homeNameMatches(album, shops.query)), shops);
+  countHomeAlbums('shops', albums);
   let body;
   if (!albums.length) body = buildHomeStatusHtml('empty', shops.albums.length ? 'No editions match.' : 'No shop editions yet.');
   else if (shops.sort === 'shop') {
@@ -623,10 +682,12 @@ function homeSectionLoaded(section) {
 function showHomeSection(section) {
   if (!homeSectionTabs().some(tab => tab.key === section)) return;
   const surfaces = typeof galleryMainSurfaceController === 'undefined' ? null : galleryMainSurfaceController;
-  if (HOME_DROPDOWNS[surfaces?.current?.()?.key]) closeGalleryMainSurface(false);
+  const open = surfaces?.current?.()?.key;
+  if (HOME_DROPDOWNS[open] || Object.values(HOME_ORDERS).some(({ menuId }) => menuId === open)) closeGalleryMainSurface(false);
   homeReleasesState.section = section;
   homeReleasesState.host?.querySelectorAll('[data-home-controls]').forEach((controls) => { controls.hidden = controls.dataset.homeControls !== section; });
   keepHomeSearchInView();
+  syncHomeSummary();
   if (!homeReleasesState.shown || homeSectionLoaded(section)) return;
   if (section === 'recent') void loadHomeRecent();
   else if (section === 'shops') void loadHomeShops();
@@ -653,7 +714,6 @@ const HOME_DROPDOWNS = Object.freeze({
   'home-shop-sort-menu': { choices: () => HOME_SHOP_SORTS, section: 'shops', field: 'sort', load: () => renderHomeShops() },
   'home-review-site-menu': { choices: () => homeReviewSiteChoices(), section: 'reviews', field: 'site', load: () => loadHomeReviews() },
   'home-review-year-menu': { choices: () => homeReviewYearChoices(), section: 'reviews', field: 'year', load: () => loadHomeReviews() },
-  'home-review-sort-menu': { choices: () => HOME_REVIEW_SORTS, section: 'reviews', field: 'sort', load: () => loadHomeReviews() },
 });
 function openHomeDropdown(input) {
   const menu = document.getElementById(input.dataset.homeDropdown);
@@ -668,6 +728,27 @@ function openHomeDropdown(input) {
   // Under its own field and as wide: 'left' would be the gallery's left edge, not the field's.
   menu.style.width = `${Math.round(input.getBoundingClientRect().width)}px`;
   openGalleryMainSurface(menu.id, input, menu, 'right');
+}
+// The sort menu of an album top: a tick at the order in use, and each order's sign.
+function openHomeOrders(button) {
+  const { menuId, field, orders } = HOME_ORDERS[button.dataset.homeOrderButton];
+  const menu = document.getElementById(menuId);
+  menu.classList.add('home-order-menu');
+  menu.innerHTML = orders().map(([key, label]) => {
+    const selected = key === homeReleasesState[button.dataset.homeOrderButton][field];
+    return `<button class="utility-problem-filter-option${selected ? ' is-selected' : ''}" type="button" role="menuitemradio" aria-checked="${selected}" data-home-order="${key}"><span class="utility-problem-filter-check" aria-hidden="true">${selected ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}</span>${buildHomeOrderSignHtml(key)}<span class="utility-problem-filter-label">${label}</span></button>`;
+  }).join('');
+  openGalleryMainSurface(menuId, button, menu);
+}
+function chooseHomeOrder(choice) {
+  const menuId = choice.closest('.gallery-anchored-menu')?.id;
+  const [section, { field, load } = {}] = Object.entries(HOME_ORDERS).find(([, orders]) => orders.menuId === menuId) || [];
+  closeGalleryMainSurface(true);
+  if (!section || homeReleasesState[section][field] === choice.dataset.homeOrder) return;
+  homeReleasesState[section][field] = choice.dataset.homeOrder;
+  const slot = homeReleasesState.host?.querySelector(`[data-home-order-slot="${section}"]`);
+  if (slot) slot.innerHTML = buildHomeOrderButtonHtml(section);
+  void load();
 }
 function chooseHomeDropdown(choice) {
   const menu = choice.closest('.gallery-anchored-menu');
@@ -685,12 +766,16 @@ function handleHomeReleasesClick(event) {
   const target = event.target;
   const choice = target.closest?.('[data-home-dropdown-choice]');
   if (choice) { event.preventDefault(); chooseHomeDropdown(choice); return; }
+  const order = target.closest?.('[data-home-order]');
+  if (order) { event.preventDefault(); chooseHomeOrder(order); return; }
   const shelf = target.closest?.('[data-home-release-shelf]');
   if (shelf) { event.preventDefault(); void addHomeReleaseFromShelf(shelf); return; }
   const host = homeReleasesState.host;
   if (!host?.contains(target)) return;
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');
   if (tab && !tab.disabled) { showHomeSection(tab.dataset.inPageTab); return; }
+  const sort = target.closest('[data-home-order-button]');
+  if (sort) { event.preventDefault(); openHomeOrders(sort); return; }
   const dropdown = target.closest('[data-home-dropdown]');
   if (dropdown) {
     event.preventDefault();

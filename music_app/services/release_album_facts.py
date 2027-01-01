@@ -17,7 +17,7 @@ from PIL import Image
 
 from music_app.services import musicbrainz_http
 from music_app.services.cover_provider_discogs import background_discogs_json
-from music_app.services.release_genres import genre_for_tags
+from music_app.services.release_genres import filter_genres, genre_for_tags, known_genres, shown_genres
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 
 COVER_ART_ARCHIVE = "https://coverartarchive.org"
@@ -58,17 +58,32 @@ def _credited_artist(credit: Iterable[Mapping[str, object]]) -> dict[str, object
     return {"artist_name": str(artist.get("name") or ""), "artist_mbid": artist.get("id")}
 
 
+_RELEASE_PARTS = "recordings+labels+release-groups+artist-credits+genres"
+
+
+def _ranked(tags: object) -> list[str]:
+    named = [tag for tag in tags if isinstance(tag, Mapping)] if isinstance(tags, list) else []
+    return [str(tag.get("name") or "") for tag in sorted(named, key=lambda tag: int(tag.get("count") or 0), reverse=True)]
+
+
+def _release_genres(release: Mapping[str, object]) -> list[str]:
+    """MusicBrainz's genres of the album, and after them the ones of its artist."""
+    artist = next(iter(release.get("artist-credit") or []), {}).get("artist") or {}
+    return [*_ranked((release.get("release-group") or {}).get("genres")), *_ranked(artist.get("genres"))]
+
+
 def musicbrainz_release_facts(
     release_mbid: object, read: Callable[[str], Mapping[str, object] | None],
 ) -> dict[str, object] | None:
     """The same for an album whose edition is known: one read, no search by name."""
-    payload = read(f"release/{uuid.UUID(str(release_mbid))}?inc=recordings+labels+release-groups+artist-credits&fmt=json")
+    payload = read(f"release/{uuid.UUID(str(release_mbid))}?inc={_RELEASE_PARTS}&fmt=json")
     if payload is None:
         return None
     tracks, label = release_tracks(payload)
     group = (payload.get("release-group") or {}).get("id")
     return {
-        "release_mbid": str(release_mbid), "release_group_mbid": group, "label": label, "tracks": tracks, "tags": [],
+        "release_mbid": str(release_mbid), "release_group_mbid": group, "label": label, "tracks": tracks,
+        "tags": _release_genres(payload),
         **_credited_artist(payload.get("artist-credit") or []),
     }
 
@@ -90,15 +105,15 @@ def musicbrainz_facts(artist: str, title: str, read: Callable[[str], Mapping[str
         if not editions:
             continue
         # The first edition is the album as it came out; a later one may carry bonus tracks.
-        tracks, label = release_tracks(read(f"release/{editions[0]['id']}?inc=recordings+labels&fmt=json") or {})
+        edition = read(f"release/{editions[0]['id']}?inc={_RELEASE_PARTS}&fmt=json") or {}
+        tracks, label = release_tracks(edition)
         dated = date_precision(str(group.get("first-release-date") or ""))
         return {
             "release_mbid": editions[0]["id"], "release_group_mbid": group["id"],
             **_credited_artist(group.get("artist-credit") or []), "release_type": "EP" if group.get("primary-type") == "EP" else "Album",
             "release_date": dated[0] if dated else None, "date_precision": dated[1] if dated else None,
             "label": label, "tracks": tracks,
-            "tags": [str(tag.get("name") or "") for tag in
-                     sorted(group.get("tags") or [], key=lambda tag: int(tag.get("count") or 0), reverse=True)],
+            "tags": _release_genres(edition) or known_genres(_ranked(group.get("tags"))),
         }
     return None
 
@@ -178,7 +193,9 @@ def album_facts(
     if facts is None and busy is not None:
         raise busy
     if facts is not None:
-        facts["genre"] = genre_for_tags(facts.pop("tags"))
+        tags = facts.pop("tags")
+        facts["genre"], facts["genre_names"] = genre_for_tags(tags), shown_genres(tags)
+        facts["filter_genres"] = filter_genres(tags, facts["genre"])
         facts["incomplete"] = busy is not None
     return facts
 

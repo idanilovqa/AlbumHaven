@@ -23,8 +23,10 @@
 .gallery-bar__summary[hidden], .gallery-bar__artist-metadata[hidden], .gallery-bar__artist-country[hidden], .gallery-bar__artist-genre[hidden] { display: none; }
 .gallery-bar__actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; --gallery-toolbar-button-background: var(--appearance-main-surface, var(--panel)); }
 .gallery-bar__actions:empty { display: none; }
+/* No button in a header has an outline until the pointer or the keyboard is on it, or its menu is open (owner, 2027-01-01). */
+.gallery-bar { --button-resting-line: transparent; }
 .gallery-bar__actions :is(.gallery-view-cluster, .gallery-view-choice) { background: var(--gallery-toolbar-button-background); }
-.gallery-action-button { width: 34px; height: 34px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--gallery-toolbar-button-background, var(--appearance-main-surface, var(--panel))); color: var(--text); cursor: pointer; }
+.gallery-action-button { width: 34px; height: 34px; padding: 0; border: 1px solid var(--button-resting-line, var(--border)); border-radius: 8px; background: var(--gallery-toolbar-button-background, var(--appearance-main-surface, var(--panel))); color: var(--text); cursor: pointer; }
 @media (min-width: 901px) {
   .gallery-bar.page-gallery-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; align-content: center; row-gap: 0; padding: 0; }
   .gallery-bar.page-gallery-bar:not(:has(> .gallery-bar__actions:not(:empty):not([hidden]))) { grid-template-columns: minmax(0, 1fr); }

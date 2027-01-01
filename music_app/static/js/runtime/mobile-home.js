@@ -59,7 +59,7 @@ function syncMobileHome() {
       const summary = bar.querySelector('[data-gallery-context-summary]');
       const metadata = bar.querySelector('[data-gallery-context-metadata]');
       if (name) name.textContent = host.dataset.accountName || 'My music';
-      if (summary) summary.textContent = '';
+      if (summary) syncHomeSummary();
       if (metadata) {
         metadata.hidden = true;
         metadata.innerHTML = '';

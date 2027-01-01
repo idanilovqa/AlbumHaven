@@ -301,7 +301,8 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   await copper.getByRole('button', { name: 'Approve', exact: true }).click();
   await expect(copper.getByRole('button', { name: 'Approve', exact: true })).toHaveClass(/ui-button--tonal/);
   await queueRow(detail, 'Quay at Dusk').getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(queueRow(detail, 'Quay at Dusk')).toHaveCount(0);
+  // An undone row keeps its place, with Redo.
+  await expect(queueRow(detail, 'Quay at Dusk').getByRole('button', { name: 'Redo', exact: true })).toBeVisible();
   expect((await page.evaluate(() => window.sentDecisions)).slice(1).map(([url, body]) => [url, body.rows.map((row) => row.current_value)]))
     .toEqual([['/api/musicbrainz/corrections/rows/unapprove', ['Glass Orchard']], ['/api/musicbrainz/corrections/rows/undo', ['Quay Dusk']]]);
 });
@@ -2974,7 +2975,7 @@ for (const view of ['Grouped', 'Flat']) {
       await expect(button).toBeDisabled();
       for (const row of [first, second]) await expect(row.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
       await answerDecision(page, 0);
-      if (action === 'Undo') for (const row of [first, second]) await expect(row).toHaveCount(0);
+      if (action === 'Undo') for (const row of [first, second]) await expect(row.getByRole('button', { name: 'Redo', exact: true })).toBeVisible();
       else for (const row of [first, second]) await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(page.getByRole('button', { name: 'Undo all', exact: true })).toBeEnabled();
       await settleFrames(page);

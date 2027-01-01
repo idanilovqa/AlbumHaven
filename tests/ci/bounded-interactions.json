@@ -10515,6 +10515,21 @@
       "rollback": "Test-only request-capture contract; the missing album refresh is unchanged. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:runtime/tag-editor-and-optimistic-updates.js#renderTrackModalTabs",
+      "action": "pointerenter listeners installed by renderTrackModalTabs",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/tag-editor-and-optimistic-updates.js#renderTrackModalTabs:event:pointerenter"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/tag-editor-and-optimistic-updates.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/tag-editor-and-optimistic-updates.js#rescanMissingAlbum",
       "action": "A missing album's Re-scan: one POST to its rescan endpoint, then while it answers searching at most MISSING_ALBUM_SEARCH_POLLS GETs of the same endpoint, each after one MISSING_ALBUM_SEARCH_POLL_MS timer (one timer at a time); nothing else",
       "entrypoints": [

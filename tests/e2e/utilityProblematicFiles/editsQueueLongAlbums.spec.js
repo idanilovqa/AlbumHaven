@@ -1,4 +1,4 @@
-import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
+import { relationJournalAlbumsLeft, seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
@@ -117,6 +117,14 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         return quiet;
       }, { message: 'the pages read by scrolling have arrived', intervals: [300], timeout: 30000 }).toBe(true);
     };
+    // Storing the fixture marks its albums for the server's relation replay, which holds the server for a while: the
+    // timed presses below are a user's on a server that is not working through a freshly stored library.
+    await stepLogger.step('Wait until the server has replayed the stored albums\' relations', async () => {
+      const startedAt = Date.now();
+      const first = await relationJournalAlbumsLeft();
+      await expect.poll(relationJournalAlbumsLeft, { message: 'the relation journal is replayed', intervals: [500], timeout: 180000 }).toBe(0);
+      console.log(`[relation-journal] ${first} albums left to replay before the timed presses, waited ${Date.now() - startedAt} ms`);
+    });
     // Redo, from the click to the row's new state; the counts read after it still counts against the freeze guard.
     const redo = async (kind, id) => stepLogger.step(`Redo a change under ${kind}`, async () => {
       await tab.kindSummary(kind).scrollIntoViewIfNeeded();

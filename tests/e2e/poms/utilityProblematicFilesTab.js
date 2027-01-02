@@ -261,6 +261,14 @@ export class UtilityProblematicFilesTab extends BasePage {
   // Every label the opened album's details carry.
   get detailAlertLabels() { return this.page.locator('#utility-problematic-detail .alert-label'); }
 
+  // The rows of one table under an edition's label: the tracks its files lack on a disc, the tracks the files add
+  // up to, or the tracks several files hold as parts.
+  missingTrackRows(disc) { return this.page.locator(`#problematic-musicbrainz-missing-tracks-${Number(disc)} .compact-data-table-row`); }
+
+  get editionMappingRows() { return this.page.locator('#problematic-musicbrainz-edition-mapping .compact-data-table-row'); }
+
+  get tracksToCombineRows() { return this.page.locator('#problematic-musicbrainz-tracks-to-combine .compact-data-table-row'); }
+
   // The releases suggested for an album unlinked by hand, each with its choice.
   get unlinkedSuggestionRows() {
     return this.page.locator('#problematic-musicbrainz-unlinked-suggestions .compact-data-table-row');

@@ -88466,6 +88466,31 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzEditionLabels.spec.js",
+    "case": "FTC-MBID-028 Problematic Files lists an album under each of the five edition labels, and the opened album says what is missing or different",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edition-labels"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-missing-tracks-names-the-track",
+      "mbid-missing-cd-names-the-disc",
+      "mbid-edition-missing-lists-the-longer-track",
+      "mbid-rare-edition-says-why",
+      "mbid-tracks-need-combining-lists-the-parts"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-edition-labels"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
     "case": "FTC-MBID-079 an album without a certain match lists its suggested releases with both services' pages, whole at PC and phone width, and one with only a release titled like it lists none",
     "profile": "functional-core",

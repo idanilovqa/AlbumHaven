@@ -503,6 +503,23 @@ export async function createMusicBrainzIdentityFixture() {
      * ``discs`` ([[name or null, song count], …]) are the release's media, ``titles`` ({ local number: title }) the
      * songs the release names differently. The application's own compare then stores what the album shows.
      */
+    /** An album decided on a release with these discs, and what the matcher stored of how the files fit it: the
+     * pairs, the release's tracks no file holds, and whether no edition fits (the labels of Problematic Files). */
+    async editionDecision(artist, albumKey, { group, release, title, media, artistMbid, pairing, unpaired = [],
+      status = 'Official', noMatchingEdition = false }) {
+      await sql(`begin;
+        insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)
+          values ('${group}', ${literal(title)}, 'Album', now()) on conflict (mbid) do nothing;
+        insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, status, media, refreshed_at)
+          values ('${release}', '${group}', ${literal(title)}, ${literal(status)}, ${literal(JSON.stringify(media))}::jsonb, now());
+        insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,
+            release_group_mbid, release_mbid, track_pairing, unpaired_release_positions, no_matching_edition,
+            signals, decision_source, matcher_version, observed_at)
+          values (${artist.library}, ${literal(albumKey)}, 'release', '${artistMbid}', '${group}', '${release}',
+            ${literal(JSON.stringify(pairing))}::jsonb, ${literal(JSON.stringify(unpaired))}::jsonb,
+            ${noMatchingEdition ? 'true' : 'false'}, '{track_list,track_count}', 'manual', ${PINNED_MATCHER_VERSION}, now());
+        commit;`);
+    },
     async certainRelease(artist, albumKey, { group, release, title, year, artistMbid, artistName, discs = null, titles = {} }) {
       const media = discs || [[null, 100000]];
       let first = 1;
@@ -677,6 +694,27 @@ const CASES = {
     await fixture.ratingMismatch('Борис', 'Orphaned Land', 'Mabool: the Story of the Three Sons of Seven', 10, 5);
   },
   'FTC-MBID-004': undecidedHarbourline,
+  // The five labels of an album decided on an edition its files do not fit whole (musicbrainzEditionLabels.spec.js).
+  'FTC-MBID-028': async (fixture) => {
+    const { source, band, albums } = EDITION_LABELS;
+    const artist = await fixture.infoAlbums(source, band.name, albums.map((album) => album.title), band);
+    for (const [index, album] of albums.entries()) {
+      const key = artist.keys[album.title];
+      await fixture.albumKeepsTracks(artist, key, album.files.length);
+      await fixture.albumTracks(artist, key, album.files);
+      await fixture.editionDecision(artist, key, {
+        group: `0e2e0001-0000-4000-8000-00000000128${index}`, release: `0e2e0001-0000-4000-8000-00000000228${index}`,
+        title: album.title, artistMbid: band.mbid, status: album.status, noMatchingEdition: album.noMatchingEdition,
+        media: album.discs.map((tracks, disc) => ({ position: disc + 1, title: null, format: 'CD', track_count: tracks.length,
+          tracks: tracks.map(([name, seconds], position) => ({ position: position + 1, title: name, length: seconds * 1000 })) })),
+        pairing: album.pairs.map(([track, disc, position, joined = null]) => ({ disc_number: 1, track_number: track,
+          release_disc: disc, release_position: position, length_delta_s: 0, joined })),
+        unpaired: (album.lacking || []).map(([disc, position]) => ({ release_disc: disc, release_position: position })),
+      });
+    }
+    await fixture.albumsDecided(artist, band.mbid);
+    await fixture.discogsLookupsRest(artist);
+  },
   // The short tags (musicbrainzShortTags.spec.js): one band's albums MusicBrainz lacks, and an undecided artist.
   'FTC-MBID-066': async (fixture) => {
     const { source, band, onDiscogs, nowhere, knownGroup } = SHORT_TAGS;
@@ -837,6 +875,31 @@ function shownRelease({ album, group, release, year }) {
   return { group, release, title: album, year, artistMbid: band.mbid, artistName: band.name };
 }
 
+/** What FTC-MBID-028 seeds: one band's five albums, each decided on an edition its files do not fit whole. ``files``
+ * are the album's songs with their seconds, ``discs`` the edition's, ``pairs`` file number, disc, position and how
+ * joined, ``lacking`` the edition's tracks no file holds. Synthetic names only. */
+export const EDITION_LABELS = {
+  source: 'Soundtrack Signal Guest',
+  band: { mbid: '0e2e0001-0000-4000-8000-000000000028', name: 'Quarry Lamp Union', disambiguation: 'hillside trio' },
+  albums: [
+    { label: 'MBID: Missing tracks', title: 'Slate Roofs', files: [['First Rain', 200], ['Gutter Song', 210]],
+      discs: [[['First Rain', 200], ['Gutter Song', 210], ['Chimney Smoke', 220]]],
+      pairs: [[1, 1, 1], [2, 1, 2]], lacking: [[1, 3]] },
+    { label: 'MBID: Missing CD', title: 'Saltmarsh Radio', files: [['Dial Tone', 200], ['Static Hymn', 210]],
+      discs: [[['Dial Tone', 200], ['Static Hymn', 210]], [['Night Band', 200], ['Shipping News', 210], ['Sign Off', 220]]],
+      pairs: [[1, 1, 1], [2, 1, 2]], lacking: [[2, 1], [2, 2], [2, 3]] },
+    { label: 'MBID: Edition missing on MusicBrainz', title: 'Ferrymen', noMatchingEdition: true,
+      files: [['Crossing Out', 300], ['Crossing Back', 310], ['Landing', 200]],
+      discs: [[['The Long Crossing', 610], ['Landing', 200]]],
+      pairs: [[1, 1, 1, 'merged'], [2, 1, 1, 'merged'], [3, 1, 2]] },
+    { label: 'MBID: Rare edition', title: 'Pier Tapes', status: 'Bootleg', files: [['Boardwalk', 200], ['Turnstile', 210]],
+      discs: [[['Boardwalk', 200], ['Turnstile', 210]]], pairs: [[1, 1, 1], [2, 1, 2]] },
+    { label: 'MBID: Tracks need combining', title: 'Suite for Gulls',
+      files: [['Gull Suite I', 300], ['Gull Suite II', 310], ['Coda', 200]],
+      discs: [[['Gull Suite', 610], ['Coda', 200]]],
+      pairs: [[1, 1, 1, 'merged'], [2, 1, 1, 'merged'], [3, 1, 2]] },
+  ],
+};
 /** What FTC-MBID-021 to 025 seed and their spec expects on the screen. Synthetic names only. */
 // One band's albums that MusicBrainz lacks: one Discogs has, one no database has, and one whose release group
 // MusicBrainz knows but whose edition it lacks.

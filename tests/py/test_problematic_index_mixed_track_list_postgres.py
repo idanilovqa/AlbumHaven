@@ -33,8 +33,12 @@ def _song(fixture, album):
 
 
 def _move(fixture, song, *, to):
-    _sql(fixture, "update library.local_tracks set album_id = %(album)s where id = %(song)s",
-         {"album": to["id"], "song": song["id"]})
+    """As a rename's save leaves the song: on the album its file's album tag now names."""
+    moved = {"album": to["id"], "song": song["id"]}
+    _sql(fixture, "update library.local_tracks set album_id = %(album)s where id = %(song)s", moved)
+    _sql(fixture, "update library.local_track_files files set metadata = jsonb_set(files.metadata,"
+                  " '{scan_cache,file_entry,album}', to_jsonb(albums.title))"
+                  " from library.local_albums albums where albums.id = %(album)s and files.track_id = %(song)s", moved)
     _mark(fixture, to)
 
 

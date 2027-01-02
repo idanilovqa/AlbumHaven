@@ -376,7 +376,8 @@ test('PF Combine on an album in several folders, with no duplicate copies, shows
     tracks: [{ title: 'One', file_name: '1.flac', track_number: 1 }] });
   c.state.utility.problematicFiles = [{ key: 'release', detail_loaded: true,
     allowed_actions: { 'library.files.move': true, 'library.files.edit_tags': true },
-    folder_review: [folder(1, 'dcr1.kept'), folder(2, 'dcr1.other')] }];
+    // As the album's details arrive: no copies is an empty list, not a missing one.
+    duplicate_copy_review: [], folder_review: [folder(1, 'dcr1.kept'), folder(2, 'dcr1.other')] }];
   c.ButtonComponent.renderButton = ({ label, attributes = {} }) => (
     `<button ${Object.entries(attributes).map(([key, value]) => `${key}="${escapeHtml(value)}"`).join(' ')}>${label}</button>`);
   c.renderProblematicFiles();

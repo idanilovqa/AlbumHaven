@@ -984,8 +984,9 @@ def test_live_a_rename_costs_two_statements_without_a_choice_and_is_timed(
 
     def timed(connection, moves, **named):
         started = time.perf_counter()
-        real(Counting(connection), list(moves), **named)
+        kept = real(Counting(connection), list(moves), **named)
         spent.append((time.perf_counter() - started) * 1000)
+        return kept
 
     monkeypatch.setattr(persistence, "retire_vacated_local_albums", timed)
     counts, times = {}, {}

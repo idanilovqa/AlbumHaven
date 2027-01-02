@@ -14026,6 +14026,7 @@ def _artist_musicbrainz_projection_joins_sql(
               and not exists (
                 select 1 from library.local_album_song_returns awaited
                 where awaited.library_id = identity_album.library_id and awaited.album_key = identity_album.album_key
+                  and not awaited.origin_only
                   and not exists (select 1 from library.local_tracks own where own.album_id = identity_album.id))
             group by 1, 2, 3
           ) grouped

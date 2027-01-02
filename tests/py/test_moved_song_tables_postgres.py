@@ -77,6 +77,7 @@ NOT_THE_USERS = {
     "library.local_album_musicbrainz_correction_rows": "proposed again; the answers hang on the album",
     "library.local_album_musicbrainz_move_targets": "proposed again",
     "library.musicbrainz_write_tries": "a work list", "ops.metadata_enrichment_jobs": "a work list",
+    "library.local_album_song_returns": "a link the save wrote: it stays on the record that moves, which keeps its id",
 }
 
 

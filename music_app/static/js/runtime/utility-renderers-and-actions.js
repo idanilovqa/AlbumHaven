@@ -350,8 +350,9 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const focusedReviewIndex = priorDetails.findIndex(detail => detail.contains?.(activeElement));
     const focusedReviewRef = priorDetails[focusedReviewIndex]?.getAttribute?.('data-copy-ref');
     // Only a duplicate-copy review is kept mounted. An album in several folders without one lists its folders
-    // in the same section, which Combine redraws as the choice of the folder to keep.
-    const retainReview = priorReviewForAlbum && selectedAlbum.duplicate_copy_review
+    // in the same section, which Combine redraws as the choice of the folder to keep. Such an album's details carry
+    // an empty list of copies, the same list on each draw.
+    const retainReview = priorReviewForAlbum && selectedAlbum.duplicate_copy_review?.length
       && priorReview.payload === selectedAlbum.duplicate_copy_review;
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;

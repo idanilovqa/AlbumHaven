@@ -6,6 +6,9 @@
 -- other album was never given anything of it. One row per song, read by the album it waits for and by the album
 -- its song joined; a song's row goes with the song, an album's rows with either album.
 --
+-- A song that leaves an album which keeps other songs is no foreign song where it goes. Only where it came from
+-- is kept then (origin_only): renamed back, it is its album's own again, and no row is kept for it.
+--
 -- The row is kept and read by empty_local_album_retirement. No stored row changes here: albums emptied before
 -- this migration were retired then and stay so.
 --
@@ -16,6 +19,7 @@ create table if not exists library.local_album_song_returns (
   joined_album_key text not null,
   local_track_id bigint not null references library.local_tracks(id) on delete cascade,
   created_at timestamptz not null default now(),
+  origin_only boolean not null default false,
   primary key (library_id, album_key, local_track_id),
   foreign key (library_id, album_key) references library.local_albums(library_id, album_key)
     on update cascade on delete cascade,

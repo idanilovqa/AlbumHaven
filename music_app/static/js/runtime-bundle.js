@@ -46068,7 +46068,8 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const focusedReviewRef = priorDetails[focusedReviewIndex]?.getAttribute?.('data-copy-ref');
 
 
-    const retainReview = priorReviewForAlbum && selectedAlbum.duplicate_copy_review
+
+    const retainReview = priorReviewForAlbum && selectedAlbum.duplicate_copy_review?.length
       && priorReview.payload === selectedAlbum.duplicate_copy_review;
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
@@ -69514,9 +69515,13 @@ function shownAlbumTrackPlace(track) {
 
 
 
+
 function addCopyTrackRows(trackRowByPath, tracks, album) {
   const pathOf = (track) => String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
   const correctedTitles = new Map();
+  for (const own of Array.isArray(album?.tracks) ? album.tracks : []) {
+    if (own?.display_title && pathOf(own)) correctedTitles.set(pathOf(own), own.display_title);
+  }
   if (!trackRowByPath.size || tracks.every((track) => trackRowByPath.has(pathOf(track)))) return correctedTitles;
   const songOf = (track) => [getPositiveAlbumTrackSortNumber(track?.disc_number) || 1,
     getPositiveAlbumTrackSortNumber(track?.track_number) || 0, String(track?.title || '').trim().toLocaleLowerCase()].join('\u0000');

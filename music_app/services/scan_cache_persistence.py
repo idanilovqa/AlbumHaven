@@ -76,7 +76,8 @@ from music_app.services.album_separation_postgres import (
     edit_tags_move_keeps_nothing,
     record_edit_tags_keep_together,
 )
-from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
+from music_app.services.empty_local_album_retirement import (
+    HOLDS_ALBUM_IDENTITY_SQL, remember_song_origins, retire_vacated_local_albums)
 from music_app.services.emptied_album_choices import follow_renamed_album
 from music_app.services.library import (
     _is_various_artist,
@@ -3105,19 +3106,35 @@ class PostgresScanCacheAdapter:
                 result.get("inserted_destination_album")
                 or result.get("source_album_id") == result.get("destination_album_id")
                 and result.get("source_album_key") != result.get("destination_album_key"))}
+            joined_rebinds = []
             for rebind in cover_lookup_rebinds:
                 joined_album_id = rebind.pop("joined_album_id")
                 if joined_album_id is None or joined_album_id in named_anew:
                     connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+                else:
+                    joined_rebinds.append(rebind)
             # Every move is given, as an album's tracks may have gone to several; none is, where no group emptied an
             # album. A group whose tracks leave for Loose Tracks does not say whether it did.
             if any(result.get("retired_album_keys") or "retained_album_membership" in result for result in results):
                 # The files are named only where an album that was there under its name took them; songs that stay
                 # in their album join none.
-                retire_vacated_local_albums(connection, vacated_album_moves, moved_paths=[
+                kept_for_songs = retire_vacated_local_albums(connection, vacated_album_moves, moved_paths=[
                     path for paths, result in zip(groups, results) for path in paths
                     if result.get("source_album_id") != result.get("destination_album_id")
                     and int(result["destination_album_id"]) not in named_anew])
+                # An album that joined one that was there and is not kept for its songs (they went home, or the
+                # other held none) ended: its notifications go with its songs, as for a new name.
+                for rebind in joined_rebinds:
+                    if rebind["source_album_id"] not in kept_for_songs:
+                        connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+            # Songs that left an album which keeps songs: where they came from is kept.
+            emptied_keys = {key for result in results for key in result.get("retired_album_keys") or ()}
+            remember_song_origins(connection, [
+                (path, int(result["source_album_id"]), int(result["destination_album_id"]))
+                for paths, result in zip(groups, results) for path in paths
+                if result.get("source_album_id") and result.get("destination_album_id")
+                and result["source_album_id"] != result["destination_album_id"]
+                and result.get("source_album_key") not in emptied_keys])
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -3561,15 +3578,13 @@ class PostgresScanCacheAdapter:
                     connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
                 for row in destination_credits:
                     connection.execute(_upsert_local_album_featured_artist_sql(), row)
-            rebind = None
-            # Not onto another album that was there before the save: the renamed album's row is kept for its
-            # songs, and its Cover Look Up notification stays with it, like its cover.
+            rebind = joined_rebind = None
+            # Onto another album that was there before the save, the renamed album's row may be kept for its
+            # songs, and its Cover Look Up notification stays with it, like its cover: the retirement below tells.
             joins_a_stored_album = (
                 source_album_id != destination_album_id and not result.get("inserted_destination_album"))
             if (
                 rebind_cover_lookup_tasks and source_album_id
-                # A multi-group save knows only after its last group whether the album was there under its name.
-                and (not joins_a_stored_album or cover_lookup_rebinds is not None)
                 and source_album_track_file_count == input_path_count
             ):
                 rebind = {
@@ -3583,8 +3598,12 @@ class PostgresScanCacheAdapter:
                 }
                 # A multi-group save rebinds after its last group, once each destination holds its final tracks.
                 if cover_lookup_rebinds is None:
-                    connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+                    if joins_a_stored_album:
+                        joined_rebind = rebind
+                    else:
+                        connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
                 else:
+                    # A multi-group save knows only after its last group whether the album was there under its name.
                     rebind["joined_album_id"] = destination_album_id if joins_a_stored_album else None
                     cover_lookup_rebinds.append(rebind)
             with persistence_stage("semantic_album_reconciliation"):
@@ -3649,15 +3668,24 @@ class PostgresScanCacheAdapter:
             })
             if source_album_id and source_album_id != destination_album_id:
                 # Tracks joined another album: the row they emptied goes; its ratings and artist identity move with
-                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs nothing.
+                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs one
+                # statement, for where its songs came from.
                 # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
                 # every destination is known (a split carries nothing).
                 if vacated_album_moves is not None:
                     vacated_album_moves.append((source_album_id, destination_album_id))
                 elif source_album_key in retired_album_keys:
-                    retire_vacated_local_albums(
+                    kept_for_songs = retire_vacated_local_albums(
                         connection, [(source_album_id, destination_album_id)],
                         moved_paths=() if result.get("inserted_destination_album") else normalized_paths)
+                    if joined_rebind is not None and source_album_id not in kept_for_songs:
+                        # Not kept for its songs (they went home, or the other album held none): the album ended,
+                        # and its notifications go with its songs, as for a new name.
+                        connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), joined_rebind)
+                else:
+                    # The album keeps songs and these left it: where they came from is kept.
+                    remember_song_origins(connection, [
+                        (path, source_album_id, destination_album_id) for path in normalized_paths])
             elif source_album_id and source_album_key != destination_album_key:
                 with persistence_stage("renamed_album_choices"):
                     follow_renamed_album(connection, source_album_id, source_album_key)

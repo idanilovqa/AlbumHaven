@@ -21,6 +21,7 @@ import ntpath
 import os
 import threading
 from collections.abc import Mapping
+from functools import partial
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -35,7 +36,8 @@ from music_app.services.musicbrainz_corrections_write import (
     file_renames, folder_moves, row_identity, rows_left, with_joined_rows, written_identity,
     written_into)
 from music_app.services.app_logging import log_caught_off_event_loop
-from music_app.services.musicbrainz_file_steps import replaced_file
+from music_app.services.disc_folder_moves import disc_folder_plans, folder_file_moves, remove_emptied
+from music_app.services.musicbrainz_file_steps import FileStepFailed, replaced_file
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
 from music_app.services.musicbrainz_loose_track_edits import (
     held_tags, history_entries, part_picked, tag_updates, to_write)
@@ -915,6 +917,8 @@ class MusicBrainzCorrectionsWriter:
         broken = broken_files(album, picked)
         stays: list[tuple[dict[str, object], str]] = []
         relocations = folder_moves(album, picked) + album_folder_moves(album, picked, stays=stays)
+        # A joined album's disc folders, each moved whole under the album folder its row names.
+        disc_plans = [plan for plan in disc_folder_plans(album, picked) if plan["target"]]
         # A found track that moves is named by its move ("07 - Title"), not renamed where it is.
         moving = {move["source"] for move in relocations}
         renames = [rename for rename in renames if rename[0] not in moving]
@@ -926,7 +930,8 @@ class MusicBrainzCorrectionsWriter:
                       and (wanted is None or row_identity(row) in wanted)]
         # Each file this write touches is the one the library read, or nothing of the album is written: at the same path
         # another song may stand by now. The library reads the file again, and the rows are compared with that.
-        touched = {*updates, *(source for source, _target in renames), *(move["source"] for move in relocations)}
+        touched = {*updates, *(source for source, _target in renames), *(move["source"] for move in relocations),
+                   *(str(track["path"]) for plan in disc_plans for track in plan["tracks"])}
         if one_file or converting:
             touched |= {str(track["path"]) for track in album["tracks"] if track.get("path")}
         if (other := await run_in_threadpool(replaced_file, known, sorted(touched))) is not None:
@@ -938,7 +943,7 @@ class MusicBrainzCorrectionsWriter:
             await run_in_threadpool(steps.keep_folder, library_id=int(album["library_id"]), album_key=album_key,
                                     track=track, reason=reason)
         if not updates and not cue and not broken and not bonus_items and not relocations and not one_file \
-                and not converting:
+                and not converting and not disc_plans:
             return await failed(stays[0][1]) if stays else 0
         tag_rows = [row for row in album["rows"] if row["field"] in TAG_FIELDS and row.get("kind") != "broken_file"
                     and (wanted is None or row_identity(row) in wanted)]
@@ -1021,6 +1026,28 @@ class MusicBrainzCorrectionsWriter:
                 undo_ref=ref("steps", moved_steps),
                 rows=[row for row in album["rows"] if row["field"] == "folder"
                       and (wanted is None or row_identity(row) in wanted)])
+        # Each disc folder of a joined album: everything in it as one recorded step (its Undo puts every file back), and
+        # the folder it left removed once empty. One that must stay is recorded with why; its row stays to say so.
+        own_files = [str(track["path"]) for track in album["tracks"] if track.get("path")]
+        for plan in disc_plans:
+            disc_steps: list[int] = []
+            try:
+                files = await run_in_threadpool(folder_file_moves, plan, own_files)
+                await run_in_threadpool(partial(
+                    steps.relocate_many, library_id=int(album["library_id"]), album_key=album_key, moves=files,
+                    recorded=disc_steps))
+            except FileStepFailed as error:
+                _LOGGER.warning("MusicBrainz corrections could not move a disc's folder: %s", error)
+                await run_in_threadpool(steps.keep_folder, library_id=int(album["library_id"]), album_key=album_key,
+                                        track=plan["tracks"][0], reason=str(error))
+                refused.append(str(error))
+                continue
+            await run_in_threadpool(remove_emptied, str(plan["source"]))
+            removed += 1
+            await log("file_move", files=[move["target"] for move in files], count=len(files),
+                      message=f"{ntpath.basename(str(plan['source']).rstrip(chr(92) + '/'))} → "
+                              f"{plan['row']['proposed_value']}",
+                      undo_ref=ref("steps", disc_steps), rows=[plan["row"]])
         # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
         # Of several files, each file on its own (its rows' track number), one Log History entry each. A file to split
         # is cut at its published sheet's songs: each one lacking them gets its sheet first, as a step of its own, and

@@ -4175,3 +4175,62 @@ test('the room a kind keeps while it loads is that of the pages the server bring
   const python = read('music_app/services/musicbrainz_corrections.py').match(/^EDITS_QUEUE_PAGE_ROWS = (\d+)/m)[1];
   assert.equal(vm.runInContext('EDITS_QUEUE_PAGE_ROWS', context), Number(python), 'the server\'s own page');
 });
+
+
+const DISC_FOLDER_ROW = { field: 'folder', disc_number: 0, track_number: 0, current_value: 'Harbour Nights',
+  proposed_value: '2002 - Glass Harbour/CD2', kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 21,
+  move_from: 'Harbour Nights', move_home: 'X:/Music/Mira Vale' };
+
+function discFolderQueue(row = DISC_FOLDER_ROW, allowed = [MOVE_ACTION]) {
+  return queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...ALBUM, album_title: 'Glass Harbour', rows: [row] }],
+      next_after: null } } } },
+  'PUT /api/musicbrainz/corrections/move-target': { status: 200, body: { saved: true, folder_name: '.' } } }, { allowed });
+}
+
+test('a joined disc\'s folder row names the folder to hold the album folder, its album folder and disc dim after it', async () => {
+  const { context, detail, requests } = discFolderQueue();
+  await context.loadUtilityEditsQueue(true);
+  const line = () => shownRow(detail.innerHTML, 'Move to');
+
+  assert.match(text(detail.innerHTML), /Album in multiple folders 1 album, 1 change/);
+  assert.match(text(detail.innerHTML), /Harbour Nights/);
+  assert.match(line(), /<input[^>]*value="X:\/Music\/Mira Vale"[^>]*placeholder="Folder to hold the album folder"/);
+  assert.match(line(), /data-path-input-suffix>\/2002 - Glass Harbour\/CD2</, 'what the app adds, not the user\'s to change');
+  assert.doesNotMatch(line(), /data-path-input-suffix-editable/);
+  assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Harbour Nights')), /\sdisabled/);
+
+  // Another folder for the album folder is saved by the disc's track; an emptied box is the proposed one again.
+  const rowId = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder').id;
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'Y:/Shelf/Mira Vale'));
+  assert.match(line(), /value="Y:\/Shelf\/Mira Vale"/);
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, ''));
+  assert.match(line(), /value="X:\/Music\/Mira Vale"/);
+  assert.deepEqual(requests.filter(([method]) => method === 'PUT').map(([, , body]) => [body.local_track_id, body.parent_path]),
+    [[21, 'Y:/Shelf/Mira Vale'], [21, '']]);
+});
+
+test('a joined disc\'s folder row with no folder to propose asks for one before it can be approved', async () => {
+  const { context } = discFolderQueue({ ...DISC_FOLDER_ROW, move_home: null });
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder');
+  assert.equal(vm.runInContext('editsQueueApprovable', context)(row), false);
+  assert.equal(vm.runInContext('editsQueueApprovable', context)({ ...row, move_parent: 'Y:/Shelf/Mira Vale' }), true);
+});
+
+test('where moving files is not allowed (a phone), a row that moves files is read but has no Approve and no "Move to"', async () => {
+  const outside = { ...DISC_FOLDER_ROW, current_value: 'Ember extra', proposed_value: 'Ember', move_from: 'Ember extra',
+    move_home: 'X:/Music/Ember' };
+  for (const row of [DISC_FOLDER_ROW, outside]) {
+    const { context, detail } = discFolderQueue(row, []);
+    await context.loadUtilityEditsQueue(true);
+
+    assert.match(text(detail.innerHTML), /Album in multiple folders 1 album, 1 change/);
+    assert.match(text(detail.innerHTML), new RegExp(row.current_value));
+    assert.doesNotMatch(detail.innerHTML, /Move to|compact-data-table-row--attached/);
+    assert.doesNotMatch(detail.innerHTML, /data-edits-queue-row-action="approve"/);
+    const listed = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder');
+    assert.equal(vm.runInContext('editsQueueApprovable', context)(listed), false, 'nor with the rows picked above the list');
+  }
+});

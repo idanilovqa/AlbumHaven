@@ -3328,7 +3328,9 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Each listed row of files outside their album folder names that folder's path (``move_home``) and, by a name
         that tells the two apart, the folder they leave (``move_from``), found from the files as Write to files finds
         them: one read of those albums' files by key, none for other rows."""
-        from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND
+        from music_app.services.disc_folder_moves import disc_folder_plans
+        from music_app.services.musicbrainz_correction_kinds import (
+            ALBUM_FOLDER_KIND, disc_folder_place, folder_base_name)
         from music_app.services.musicbrainz_corrections_write import (
             album_folder_members, folder_row_ends, with_folders)
 
@@ -3341,7 +3343,15 @@ class MusicBrainzCorrectionsPostgresRepository:
             track = _row_mapping(track)
             files.setdefault(str(track["album_key"]), []).append(track)
         members = {key: album_folder_members(with_folders(tracks)) for key, tracks in files.items()}
+        # A joined disc's folder: the folder that is to hold its album folder, and the folder it leaves.
+        discs = {id(plan["row"]): plan for key in files for plan in disc_folder_plans(
+            {"rows": [row for row_key, row in rows if row_key == key], "tracks": files[key]})}
         for key, row in rows:
+            if disc_folder_place(row):
+                if plan := discs.get(id(row)):
+                    row["move_home"] = plan["home"] or None
+                    row["move_from"] = folder_base_name(plan["source"])
+                continue
             outside, home = folder_row_ends(row, members.get(key, {}))
             row["move_home"] = home
             if outside is not None and home is not None:

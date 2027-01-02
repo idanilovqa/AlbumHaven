@@ -2249,3 +2249,73 @@ def test_history_takes_no_failure_of_a_quiet_save(monkeypatch):
             log_history.append_log_history({}, {"action": action}, scope=log_history.HistoryScope(
                 library_id=1, quiet_failures=quiet))
     assert kept == ["Tag edit failed", "Tag edit", "Tag edit"]
+
+
+
+def _joined_album(*, approved=True):
+    """Glass Harbour with a joined second disc in a folder of its own; both disc folder rows approved."""
+    def track(track_id, folder):
+        return {"track_id": track_id, "disc_number": 1, "track_number": track_id % 10, "title": f"Song {track_id}",
+                "path": f"{folder}/0{track_id % 10} - Song {track_id}.flac", "folder": folder,
+                "root_kind": "main_library"}
+    first, second = "X:/Music/Mira Vale/Glass Harbour", "X:/Inbox/Harbour Nights"
+    rows = [{**_row("folder", f"2002 - Glass Harbour/CD{disc}", 0, 0, folder.rpartition("/")[2]),
+             "kind": "album_folder", "local_track_id": track_id, "move_parent": None, "move_folder": None}
+            for disc, folder, track_id in ((1, first, 11), (2, second, 21))]
+    return {"library_id": 1, "album_id": 5, "rows": rows,
+            "tracks": [track(11, first), track(12, first), track(21, second), track(22, second)]}
+
+
+class _DiscSteps(Steps):
+    def relocate_many(self, *, library_id, album_key, moves, recorded=None):
+        self.events.append(("many", [(move["source"], move["target"], move["track_id"]) for move in moves]))
+        if recorded is not None:
+            recorded.append(40 + len(recorded) + sum(event[0] == "many" for event in self.events))
+
+
+def _disc_writer(monkeypatch, listed, emptied):
+    from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
+
+    def files(plan, known):
+        if plan["source"] in listed.get("refused", ()):
+            raise writer_module.FileStepFailed("This folder also holds another album's files, so the disc stays "
+                                               "where it is.")
+        return [{"source": track["path"], "target": f"{plan['target']}/{track['path'].rpartition('/')[2]}",
+                 "track_id": track["track_id"]} for track in plan["tracks"]] + [
+            {"source": f"{plan['source']}/cover.jpg", "target": f"{plan['target']}/cover.jpg", "track_id": None}]
+    monkeypatch.setattr(writer_module, "folder_file_moves", files)
+    monkeypatch.setattr(writer_module, "remove_emptied", emptied.append)
+
+
+def test_an_approved_disc_folder_moves_whole_as_one_recorded_step_with_its_other_files_and_writes_no_tag(
+        monkeypatch, saves):
+    steps, emptied = _with_steps(monkeypatch, _DiscSteps()), []
+    _disc_writer(monkeypatch, {}, emptied)
+    writer = _writer(monkeypatch, Repository({"lumor": _joined_album()}))
+    _run(writer, actor_account_id=7, total_rows=2)
+
+    assert saves == [] and writer.progress()["failed"] == 0
+    assert [event[1] for event in steps.events if event[0] == "many"] == [
+        [("X:/Music/Mira Vale/Glass Harbour/01 - Song 11.flac",
+          "X:/Music/Mira Vale/2002 - Glass Harbour/CD1/01 - Song 11.flac", 11),
+         ("X:/Music/Mira Vale/Glass Harbour/02 - Song 12.flac",
+          "X:/Music/Mira Vale/2002 - Glass Harbour/CD1/02 - Song 12.flac", 12),
+         ("X:/Music/Mira Vale/Glass Harbour/cover.jpg", "X:/Music/Mira Vale/2002 - Glass Harbour/CD1/cover.jpg", None)],
+        [("X:/Inbox/Harbour Nights/01 - Song 21.flac", "X:/Music/Mira Vale/2002 - Glass Harbour/CD2/01 - Song 21.flac", 21),
+         ("X:/Inbox/Harbour Nights/02 - Song 22.flac", "X:/Music/Mira Vale/2002 - Glass Harbour/CD2/02 - Song 22.flac", 22),
+         ("X:/Inbox/Harbour Nights/cover.jpg", "X:/Music/Mira Vale/2002 - Glass Harbour/CD2/cover.jpg", None)]]
+    assert not any(event[0] == "relocate" for event in steps.events), "never file by file into a folder of that name"
+    assert emptied == ["X:/Music/Mira Vale/Glass Harbour", "X:/Inbox/Harbour Nights"]
+
+
+def test_a_disc_folder_that_must_stay_moves_nothing_and_its_reason_is_kept_for_its_row(monkeypatch, saves):
+    steps, emptied = _with_steps(monkeypatch, _DiscSteps()), []
+    _disc_writer(monkeypatch, {"refused": ["X:/Inbox/Harbour Nights"]}, emptied)
+    writer = _writer(monkeypatch, Repository({"lumor": _joined_album()}))
+    _run(writer, actor_account_id=7, total_rows=2)
+
+    assert [event[1][0][0] for event in steps.events if event[0] == "many"] == [
+        "X:/Music/Mira Vale/Glass Harbour/01 - Song 11.flac"], "the other disc still moves"
+    assert [event for event in steps.events if event[0] == "keep"] == [
+        ("keep", 21, "This folder also holds another album's files, so the disc stays where it is.")]
+    assert emptied == ["X:/Music/Mira Vale/Glass Harbour"] and writer.progress()["failed"] == 1

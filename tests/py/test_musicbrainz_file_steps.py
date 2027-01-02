@@ -518,3 +518,58 @@ def test_a_file_that_is_no_longer_the_one_the_library_read_is_named(tmp_path, id
     _change_places(tmp_path, "01.flac", "02.flac")
     assert steps.replaced_file(known, paths) == paths[0]
     assert steps.replaced_file(known, [str(tmp_path / "unknown.flac")]) is None
+
+
+
+def test_a_disc_folder_moves_whole_with_its_other_files_as_one_step_and_undo_puts_every_file_back(many):
+    from music_app.services.disc_folder_moves import folder_file_moves, remove_emptied, remove_left_disc_folders
+
+    store, _moves = many
+    root = Path(store._configured_roots()[0]["path"])
+    disc, new = root / "Inbox" / "Harbour Nights", root / "Mira Vale" / "2002 - Glass Harbour" / "CD2"
+    (disc / "Scans").mkdir(parents=True)
+    (root / "Mira Vale").mkdir()
+    before = {"01 - Song 21.flac": b"audio-21", "02 - Song 22.flac": b"audio-22", "cover.jpg": b"picture",
+              "rip.log": b"log", "list.m3u": b"list", os.path.join("Scans", "booklet 01.png"): b"scan"}
+    for name, content in before.items():
+        (disc / name).write_bytes(content)
+    songs = [{"track_id": 21, "path": str(disc / "01 - Song 21.flac")},
+             {"track_id": 22, "path": str(disc / "02 - Song 22.flac")}]
+    plan = {"source": str(disc), "target": str(new), "tracks": songs}
+
+    def held(folder):
+        return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+    moves, recorded = folder_file_moves(plan, [song["path"] for song in songs]), []
+    store.relocate_many(library_id=1, album_key="glass", moves=moves, reserved=True, recorded=recorded)
+    remove_emptied(str(disc))
+
+    assert held(new) == before and not disc.exists()
+    assert recorded == [9] and len(store.recorded) == 1, "one recorded step, whose number is its Undo"
+    assert sorted(move["track_id"] for move in store.recorded[0][1] if move["track_id"] is not None) == [21, 22]
+
+    # Undo: the step's files back where they were, and the folders made for the disc gone.
+    back = [{"source": move["target"], "target": move["source"], "track_id": move["track_id"]} for move in moves]
+    store.relocate_many(library_id=1, album_key="glass", moves=back, reserved=True)
+    remove_left_disc_folders(move["source"] for move in back)
+
+    assert held(disc) == before
+    assert not (root / "Mira Vale" / "2002 - Glass Harbour").exists() and (root / "Mira Vale").exists()
+
+
+def test_a_disc_folder_holding_another_albums_music_is_refused_before_any_file_moves(many):
+    from music_app.services.disc_folder_moves import OTHER_ALBUM, folder_file_moves
+
+    store, _moves = many
+    disc = Path(store._configured_roots()[0]["path"]) / "Inbox" / "Harbour Nights"
+    disc.mkdir(parents=True)
+    for name in ("01 - Song 21.flac", "07 - Someone Else.mp3", "cover.jpg"):
+        (disc / name).write_bytes(b"x")
+    plan = {"source": str(disc), "target": str(disc.parent / "2002 - Glass Harbour" / "CD2"),
+            "tracks": [{"track_id": 21, "path": str(disc / "01 - Song 21.flac")}]}
+
+    with pytest.raises(FileStepFailed, match="another album"):
+        folder_file_moves(plan, [str(disc / "01 - Song 21.flac")])
+    assert OTHER_ALBUM.startswith("This folder also holds another album")
+    assert sorted(path.name for path in disc.iterdir()) == ["01 - Song 21.flac", "07 - Someone Else.mp3", "cover.jpg"]
+    assert store.recorded == []

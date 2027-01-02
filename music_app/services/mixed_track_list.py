@@ -18,7 +18,8 @@ MIXED_TRACK_LIST_LABEL = "Mixed track list"
 def foreign_songs_sql(album: str) -> str:
     """A column: the songs of ``album`` (the statement's name for its library.local_albums row) that belong to
     another album, as [{path, album_key, title}] with the key and title of the album each goes back to; null
-    without one. A row whose song has left the album again says nothing.
+    without one. A row whose song has left the album again says nothing, and neither does a row that only keeps
+    where a song of a new album came from (origin_only).
     Each song, its file and its album are looked up per row (offset 0): a plain join lets the planner read a
     whole table for one album."""
     return f"""(
@@ -36,7 +37,8 @@ def foreign_songs_sql(album: str) -> str:
         select files.private_path from library.local_track_files files
         where files.track_id = song.id and files.scan_cache_stale is false
         offset 0) file
-      where returned.library_id = {album}.library_id and returned.joined_album_key = {album}.album_key)"""
+      where returned.library_id = {album}.library_id and returned.joined_album_key = {album}.album_key
+        and not returned.origin_only)"""
 
 
 def _songs(songs: Iterable[object] | None) -> list[Mapping[str, object]]:

@@ -4261,6 +4261,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-091 an album titled by its own name joins the album titled as their release as its second disc, headed by that name, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/discJoinTime.functional.spec.js",
       "case": "FTC-MBID-078 two folders the matcher finds to be the two discs of one release become one card on the open gallery page, with no half-joined frame between",
       "area": "album-details",

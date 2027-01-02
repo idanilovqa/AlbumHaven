@@ -40,6 +40,14 @@ export const WHOLE_DISC_RELEASE = {
   title: 'Copper Lanterns and the Quiet Shore',
   discs: [{ title: 'Morning Shift', songs: WHOLE_DISC_ONE.songs }, { title: 'Night Shift', songs: ['Dusk Song', 'Lamplight Song'] }],
 };
+// Two folders, each a whole disc of one release: the first album is titled as the release, the second by a name of
+// its own. The release names its first disc and gives the second no name.
+export const OWN_NAME_ONE = { title: 'Salt Lantern Ledger', folder: 'Salt Lantern Studio', songs: ['Quay Song', 'Ledger Song', 'Tallow Song'] };
+export const OWN_NAME_TWO = { title: 'An Evening at Tern Hall', folder: 'Tern Hall Evening', songs: ['Gull Song', 'Lamp Song'] };
+export const OWN_NAME_RELEASE = {
+  title: OWN_NAME_ONE.title,
+  discs: [{ title: 'Studio Sides', songs: OWN_NAME_ONE.songs }, { title: '', songs: OWN_NAME_TWO.songs }],
+};
 
 const GENERATE = `
 import json, shutil, sys
@@ -167,7 +175,8 @@ listed = json.loads(sys.argv[5])
 group, now = str(uuid.uuid4()), datetime.now(timezone.utc)
 release = {"id": str(uuid.uuid4()), "title": listed["title"], "media": []}
 credit = json.dumps([{"name": owner.name, "artist_name": owner.name, "join_phrase": ""}])
-names = json.dumps([{"position": place, "name": disc["title"]} for place, disc in enumerate(listed["discs"], start=1)])
+names = json.dumps([{"position": place, "name": disc["title"]} for place, disc in enumerate(listed["discs"], start=1)
+                    if disc["title"]])
 with connect() as connection:
     grouped, results, matches = [], [], []
     for place, title in enumerate(sys.argv[3:5], start=1):
@@ -176,7 +185,7 @@ with connect() as connection:
         released = listed["discs"][place - 1]
         if len(songs) != len(released["songs"]):
             raise RuntimeError("The scanned fixture album does not hold its own songs")
-        release["media"].append({"position": place, "title": released["title"], "tracks": [
+        release["media"].append({"position": place, "title": released["title"] or None, "tracks": [
             {"position": number, "title": name, "length": int(1000 * song["duration_seconds"]),
              "artist_credit": json.loads(credit)}
             for number, (name, song) in enumerate(zip(released["songs"], songs), start=1)]})

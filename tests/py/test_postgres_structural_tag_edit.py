@@ -4748,7 +4748,7 @@ def test_live_postgres_a_split_half_card_waits_with_its_album_and_shows_again_wh
             return connection.execute(
                 "select album_key, metadata from ops.cover_lookup_tasks where task_key='half-card'").fetchone()
 
-    assert drawer() == (["half-card"], 1)
+    assert drawer() == (["half-card"], 1) and adapter.load_notification("half-card")
     saved = card()
 
     _save_album_edit(fixture, entries, second_half, "Ремиксы")
@@ -4761,6 +4761,7 @@ def test_live_postgres_a_split_half_card_waits_with_its_album_and_shows_again_wh
     assert len(merged_id) == 1 and merged_id[0]["album_id"] != half["id"]
     assert card() == saved, "the card moved onto the album its songs joined"
     assert drawer() == ([], 0), "a card of an album that holds no songs is listed or counted"
+    assert adapter.load_notification("half-card") is None, "the card can still be opened by its id"
 
     _save_album_edit(fixture, entries, second_half, "Ремиксы2")
     _refresh_after_save(fixture, "split again")
@@ -4772,6 +4773,7 @@ def test_live_postgres_a_split_half_card_waits_with_its_album_and_shows_again_wh
     assert [row["album_id"] for row in again] == [half["id"]], "the songs did not return to their own album"
     assert card() == saved
     assert drawer() == (["half-card"], 1), "the card is not shown again with its songs back"
+    assert adapter.load_notification("half-card"), "the card cannot be opened with its songs back"
 
 
 def test_live_postgres_stale_structural_mark_recovers_on_next_refresh(watcher_repair_inventory, monkeypatch):

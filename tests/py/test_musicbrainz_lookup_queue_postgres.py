@@ -78,6 +78,20 @@ def test_every_lookup_starts_at_once_in_its_own_batch_also_for_a_matched_artist(
     assert lookups.request(target_kind="album", album_key="nope", actor_account_id=None, observed_at=NOW) is None
 
 
+def test_an_album_that_holds_no_song_is_refused_and_queues_nothing(monkeypatch):
+    """An album row kept, empty, while its songs are on another album: as an album that is not there."""
+    setup_url, lookups, _releases, ids = _lookups(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title)"
+            " select library_id, id, 'rel-empty', 'Empty' from library.local_artists where id = %s", (ids["amber"],))
+
+    for kind in ("album", "artist"):
+        assert lookups.request(target_kind=kind, album_key="rel-empty", actor_account_id=None,
+                               observed_at=NOW) is None
+    assert _jobs(setup_url) == [] and lookups.list_lookups()["batches"] == []
+
+
 def test_asking_again_while_a_lookup_runs_is_one_job_and_one_card(monkeypatch):
     setup_url, lookups, _releases, ids = _lookups(monkeypatch)
     for target in ({"target_kind": "album", "album_key": "rel-cedar"},

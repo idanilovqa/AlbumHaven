@@ -423,6 +423,8 @@ let playerTrackSelectionToken = 0;
 // As long as the app's bridge waits for an answer: a start with no sound by then has timed out.
 const PLAYER_START_TIMEOUT_MS = 15000;
 let pendingPlayerStart = null;
+// Where a Play that starts its song afresh will start it, while it waits for the server: a seek moves it.
+let pendingFreshStart = null;
 
 // From the press until the song sounds, its start fails or times out, or a later action replaces it.
 function isPlayerStartPending(path) {
@@ -584,6 +586,7 @@ async function playTrackFromPayload(track, options = {}) {
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
     takeover: options.takeover === true,
+    ...(options.restartReason ? { restartReason: options.restartReason } : {}),
   });
   let startedRole;
   let diedWaiting = false;
@@ -670,6 +673,7 @@ function resumePlayerPlaybackFromPageCache(playbackSnapshot) {
     autoplay: true,
     ownershipClaimed: true,
     startSeconds: Number(playbackSnapshot?.currentTime) || 0,
+    restartReason: 'page shown again from the browser cache',
   });
 }
 
@@ -797,7 +801,9 @@ async function handleStreamingPlaybackEnded(event = {}) {
   if (continues) {
     // A locked phone may refuse the new context; stay paused so a tap can resume it. A successor that
     // does not start leaves the claim to the heartbeat, which gives a silent tab's back.
-    await playTrackFromPayload(getNextQueuedTrack(), { allowSuspendedAutoplayFallback: true });
+    await playTrackFromPayload(getNextQueuedTrack(), {
+      allowSuspendedAutoplayFallback: true, restartReason: 'next song could not continue the last one',
+    });
   }
 }
 
@@ -1102,6 +1108,10 @@ function setLoopPlaybackHead(value) {
 
 function setPlayerPlaybackHead(value, options = {}) {
   const next = Math.max(0, Number(value) || 0);
+  if (pendingFreshStart?.selectionToken === playerTrackSelectionToken) pendingFreshStart.seconds = next;
+  // A restored song that never opened, its Play having failed too: the next Play starts at the sought place.
+  const { restoredPlace, current } = state.player;
+  if (restoredPlace && restoredPlace.path === current?.path) restoredPlace.seconds = next;
   const playback = getPlayerPlaybackSnapshot();
   const shouldResumeSegment = !playback.paused;
   closeListenSegment();
@@ -1199,6 +1209,14 @@ function togglePlayerPlayback(options = {}) {
     const startsAfresh = playback.mode === 'stopped'
       || (typeof streamingPlaybackOpened === 'function' && !streamingPlaybackOpened());
     const selectionToken = ++playerTrackSelectionToken;
+    // Before its restored stream opens, the engine does not know the song's place yet: the restore does. Both are read
+    // at the press: that stream may open, and the restore forget the place, while the press waits for the server.
+    const restored = state.player.restoredPlace?.path === track?.path ? state.player.restoredPlace : null;
+    const listenStart = {
+      selectionToken,
+      seconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
+    };
+    pendingFreshStart = startsAfresh ? listenStart : null;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -1225,19 +1243,18 @@ function togglePlayerPlayback(options = {}) {
         const held = getPlayerPlaybackSnapshot();
         if (held.mode !== 'error') return early;
         // The stream died while it waited for the server: answered, it starts by itself at its place.
-        return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
+        return Boolean(await startStreamingTrack(track, {
+          startSeconds: Number(held.currentTime) || 0, restartReason: 'stream lost while it waited for the server',
+        }));
       }
       if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
         }
-        // Before its restored stream opens, the engine does not know the song's place yet: the restore does.
-        const restored = state.player.restoredPlace?.path === track.path ? state.player.restoredPlace : null;
         state.player.restoredPlace = null;
-        return Boolean(await startStreamingTrack(track, {
-          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
-        }));
+        pendingFreshStart = null;
+        return Boolean(await startStreamingTrack(track, { startSeconds: listenStart.seconds }));
       }
       if (playback.ended && typeof seekStreamingPlayback === 'function') await seekStreamingPlayback(0);
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -1249,10 +1266,7 @@ function togglePlayerPlayback(options = {}) {
       return resumeStreamingPlayback(null, null, null, sayItPlays);
     }).then((resumed) => {
       if (resumed === false || selectionToken !== playerTrackSelectionToken) return;
-      beginStreamingPlayerListenSession(
-        state.player.current,
-        playback.ended ? 0 : (Number(playback.currentTime) || 0),
-      );
+      beginStreamingPlayerListenSession(state.player.current, listenStart.seconds);
       updatePlayerUi();
       const focusedNow = typeof document !== 'undefined' ? document.activeElement : null;
       if (focusTimelineOnResume && (!focusedNow || focusedNow === focusedAtPress || focusedNow === document.body)) {
@@ -1330,32 +1344,36 @@ function isPlayerNativeKeyboardAction(target) {
     || ['button', 'menuitem', 'checkbox', 'radio', 'switch', 'tab'].includes(role)
     || Boolean(target.closest?.('button:not([data-loop-range-handle]), a, select, [role="button"], [role="menuitem"]'));
 }
-function handlePlayerKeyboardPlayback(event) {
+
+// Plain Space plays or pauses wherever the focus is; only a text field keeps it.
+function togglePlaybackForSpacePress(event, target) {
   if (
-    !event
-    || event.defaultPrevented
+    event.defaultPrevented
     || event.isComposing
-    || event.repeat
     || event.altKey
     || event.ctrlKey
     || event.metaKey
     || event.shiftKey
+    || isTextEntryElement(target)
   ) return false;
-  if (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space') return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
-  if (isTextEntryElement(target) || isPlayerNativeKeyboardAction(target)) return false;
-  if (
-    typeof handleUtilityLoopSpacePlayback === 'function'
-    && handleUtilityLoopSpacePlayback(event)
-  ) {
-    event.preventDefault();
-    event.stopPropagation?.();
-    return true;
-  }
+  if (typeof handleUtilityLoopSpacePlayback === 'function' && handleUtilityLoopSpacePlayback(event)) return true;
   const playback = getPlayerPlaybackSnapshot();
   if (!(playback.src || state.player.current?.src)) return false;
-  if (!isPlayerSurfaceVisible()) return false;
-  if (!togglePlayerPlayback({ focusTimelineOnResume: false })) return false;
+  return isPlayerSurfaceVisible() && Boolean(togglePlayerPlayback({ focusTimelineOnResume: false }));
+}
+
+let playerSpacePressTaken = false;
+
+function handlePlayerKeyboardPlayback(event) {
+  if (!event || (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space')) return false;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (event.repeat) {
+    // The browser presses a focused button on release if any repeat of a held Space reaches it.
+    if (!playerSpacePressTaken || !isPlayerNativeKeyboardAction(target)) return false;
+  } else {
+    playerSpacePressTaken = togglePlaybackForSpacePress(event, target);
+    if (!playerSpacePressTaken) return false;
+  }
   event.preventDefault();
   event.stopPropagation?.();
   return true;
@@ -1554,7 +1572,9 @@ function attachPlayerEvents() {
   els.player?.addEventListener('pointerdown', claimGlobalPlayerSpaceOwnership);
   els.player?.addEventListener('focusin', claimGlobalPlayerSpaceOwnership);
   els.play?.addEventListener('click', () => togglePlayerPlayback());
-  els.albumLink?.addEventListener('click', () => {
+  els.albumLink?.addEventListener('click', (event) => {
+    // A pointer leaves no focus behind, or the next key would highlight the control.
+    if (event.detail > 0) els.albumLink.blur();
     void openPlayerTrackAlbum(state.player.current);
   });
   // On a phone the artist and title rows are most of the player, so a tap there opens the album too.
@@ -1563,7 +1583,8 @@ function attachPlayerEvents() {
     if (typeof usesMobilePageLayout !== 'function' || !usesMobilePageLayout()) return;
     void openPlayerTrackAlbum(state.player.current);
   });
-  els.coverButton?.addEventListener('click', () => {
+  els.coverButton?.addEventListener('click', (event) => {
+    if (event.detail > 0) els.coverButton.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   });
   els.timeline?.addEventListener('keydown', handlePlayerTimelineKeydown);

@@ -2283,6 +2283,12 @@ function createManagedIsolatedAppRestartController(options = {}) {
           writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'stopped' }, controlFileRetryOptions);
           return true;
         }
+        // The replacement after a fixture's cleanup is the next case's app; an invocation's only case has none.
+        if (request.operation === 'watcher-cleanup' && childEnv.ALBUM_HAVEN_E2E_LAST_CASE === '1') {
+          phase = 'publish-ready';
+          writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'ready' }, controlFileRetryOptions);
+          return true;
+        }
 
         phase = 'start-replacement';
         const replacementEnv = {
@@ -2293,7 +2299,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
           ...(request.appCopy === 'off' ? { ALBUM_HAVEN_APP_COPY: 'off' } : {}),
           ...(request.galleryCatchUpPacing === 'observable' ? {
             ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS: '1',
-            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS: '400',
+            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS: '100',
           } : {}),
           ...(request.changeCatchUp === 'on' ? { ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP: 'on' } : {}),
         };

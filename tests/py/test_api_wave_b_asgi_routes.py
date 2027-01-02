@@ -388,6 +388,7 @@ def test_asgi_integrations_and_foobar_asset_routes_preserve_payload_and_file_hea
         asgi_app,
         "GET",
         "/utilities/integrations/foobar/assets/how-to-modal-copy",
+        stays_connected=True,
     )
     download_status, download_headers, _download_body = _run_asgi_request(
         asgi_app,
@@ -2754,3 +2755,34 @@ def test_gallery_listens_are_read_for_the_named_albums_and_artists_of_the_curren
     assert reads == ([asked] if asked else [])
     if status == 200:
         assert _decode_json(response)["albums"] == {"4": {"plays": 12, "estimated": False}}
+
+
+@pytest.mark.parametrize("payload, status, asked", [
+    ({"artist": "Band"}, 202, {"artist": "Band", "album_id": 0}),
+    ({"album_id": 4}, 202, {"artist": "", "album_id": 4}),
+    ({}, 400, None),
+    ({"artist": " "}, 400, None),
+    ({"artist": "Band", "album_id": 4}, 400, None),
+    ({"album_id": "4"}, 400, None),
+    ({"album_id": True}, 400, None),
+    ({"app": True}, 202, None),
+    ({"app": True, "album_id": 4}, 400, None),
+    ({"app": "yes"}, 400, None),
+])
+def test_a_visit_names_one_artist_or_one_album(app, monkeypatch, payload, status, asked):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    visits, refreshed = [], []
+    monkeypatch.setattr(routes, "refresh_for_visit", lambda _config, account_id: refreshed.append(account_id))
+    monkeypatch.setattr(routes, "note_visit", lambda _config, _library_id, **place: visits.append(place) or 1)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    answered, _headers, _response = _run_asgi_request(
+        asgi_app, "POST", "/lastfm-listens/visit", json_body=payload)
+
+    assert answered == status
+    assert visits == ([asked] if asked else [])
+    # An album's hearts and own plays are read again too; opening the app reads only those.
+    assert len(refreshed) == bool(status == 202 and (payload.get("app") or asked["album_id"]))

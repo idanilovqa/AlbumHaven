@@ -4,7 +4,8 @@ from concurrent.futures import Future
 import hashlib
 import io
 import os
-from pathlib import Path
+from collections.abc import Iterable
+from pathlib import Path, PurePath
 from types import SimpleNamespace
 import re
 from threading import Lock, RLock
@@ -24,6 +25,8 @@ from music_app.services.runtime_shutdown import create_daemon_executor
 _COVER_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 _PREFERRED_COVER_STEMS = ("cover", "folder", "front", "album", "art")
 _LOW_QUALITY_COVER_STEMS = ("albumartsmall",)
+# "Back Cover" and "Front Inside" are scans of other sides.
+_OTHER_SIDE_TOKENS = {"back", "rear", "inside", "inner", "inlay", "tray", "spine", "booklet"}
 _IMAGE_DIMENSIONS_CACHE_LOCK = Lock()
 _IMAGE_DIMENSIONS_CACHE: dict[str, tuple[tuple[int, int] | None, tuple[int, int]]] = {}
 _COVER_VARIANT_PREWARM_LOCK = RLock()
@@ -1011,27 +1014,80 @@ def score_image(path: Path) -> tuple[float, int, int]:
     area = width * height
     return (ratio_delta, -area, len(path.name))
 
+
+def _cover_name_tokens(path: Path) -> set[str]:
+    return set(re.split(r"[^a-z0-9]+", cover_stem(path)))
+
+
 def _local_cover_name_rank(path: Path) -> int:
-    tokens = set(re.split(r"[^a-z0-9]+", cover_stem(path)))
-    return 0 if tokens & {"cover", "front"} else 1
+    return 0 if _cover_name_tokens(path) & {"cover", "front"} else 1
+
+
+def is_squareish_cover(width: int, height: int) -> bool:
+    """Whether a picture is near enough to square for an album cover."""
+    return width > 0 and height > 0 and abs(width - height) / max(width, height) <= 0.18
+
+
+def is_scans_folder(folder: PurePath) -> bool:
+    return folder.name.strip().casefold() == "scans"
+
+
+def _front_scan(entries: Iterable[Path], image_extensions: set[str]) -> Path | None:
+    """The front cover among the scans of an album folder with these ``entries``: named so, and near square."""
+    scans = next((entry for entry in entries if is_scans_folder(entry) and entry.is_dir()), None)
+    if scans is None:
+        return None
+    try:
+        pictures = _folder_entries(scans)
+    except OSError:
+        return None  # An unreadable subfolder must not end the scan of its album.
+    named = [
+        path for path in pictures
+        if path.suffix.lower() in image_extensions
+        and _local_cover_name_rank(path) == 0
+        and not _cover_name_tokens(path) & _OTHER_SIDE_TOKENS
+        and path.is_file()
+        and is_squareish_cover(*image_dimensions(path))
+    ]
+    return min(named, key=lambda path: ("front" not in _cover_name_tokens(path), *score_image(path)), default=None)
+
+
+def _folder_entries(folder: Path) -> tuple[Path, ...]:
+    try:
+        return tuple(folder.iterdir())
+    except FileNotFoundError:
+        return ()
 
 
 def find_cover_image(
     folder: Path, image_extensions: set[str], *, listing: tuple[Path, ...] | None = None,
 ) -> Path | None:
     """``listing`` is the folder's entries when the caller has already listed it."""
+    return _find_cover_and_entries(folder, image_extensions, listing)[0]
+
+
+def find_album_folder_cover(
+    folder: Path, image_extensions: set[str], *, album_folder: Path | None = None, listing: tuple[Path, ...] | None = None,
+) -> Path | None:
+    """A picture in ``folder`` or, for a disc's folder, in its ``album_folder``; else the front scan in the album
+    folder's "Scans"."""
+    cover, entries = _find_cover_and_entries(folder, image_extensions, listing)
+    if cover is None and album_folder is not None:
+        cover, entries = _find_cover_and_entries(album_folder, image_extensions, None)
+    return cover or _front_scan(entries, image_extensions)
+
+
+def _find_cover_and_entries(
+    folder: Path, image_extensions: set[str], listing: tuple[Path, ...] | None,
+) -> tuple[Path | None, tuple[Path, ...]]:
+    """The folder's picture, and its entries when they had to be read to know."""
     if folder is None or not folder.exists() or not folder.is_dir():
-        return None
+        return None, ()
     for stem in _PREFERRED_COVER_STEMS:
         for ext in _COVER_IMAGE_EXTENSIONS:
             candidate = folder / f"{stem}{ext}"
             if candidate.exists():
-                return candidate
-    try:
-        entries = folder.iterdir() if listing is None else listing
-        candidates = [p for p in entries if p.is_file() and p.suffix.lower() in image_extensions]
-    except FileNotFoundError:
-        return None
-    if not candidates:
-        return None
-    return min(candidates, key=lambda path: (_local_cover_name_rank(path), *score_image(path)))
+                return candidate, ()
+    entries = _folder_entries(folder) if listing is None else listing
+    candidates = [p for p in entries if p.is_file() and p.suffix.lower() in image_extensions]
+    return min(candidates, key=lambda path: (_local_cover_name_rank(path), *score_image(path)), default=None), entries

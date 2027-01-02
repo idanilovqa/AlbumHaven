@@ -270,6 +270,7 @@ class RealServerPhone : AutoCloseable {
                 title: text('#player-title'),
                 time: text('#player-time'),
                 timeShown: shown(document.querySelector('#player-time')),
+                length: Math.round(Number(document.querySelector('#player-timeline')?.max) || 0),
                 play: document.querySelector('#player-play')?.getAttribute('aria-label') || '',
                 elsewhere: shown(overlay) ? text('[data-player-elsewhere]') : '',
                 body: document.body.innerText,
@@ -280,6 +281,7 @@ class RealServerPhone : AutoCloseable {
             title = shown.getString("title"),
             time = shown.getString("time"),
             timeShown = shown.getBoolean("timeShown"),
+            length = shown.getInt("length"),
             playLabel = shown.getString("play"),
             elsewhere = shown.getString("elsewhere"),
             pageText = shown.getString("body"),
@@ -423,7 +425,7 @@ class RealServerPhone : AutoCloseable {
         val ratio = box.getDouble("ratio")
         assertTrue(
             "tap on $selector",
-            device.click(onScreen.left + (box.getDouble("x") * ratio).toInt(), onScreen.top + (box.getDouble("y") * ratio).toInt()),
+            instrumentation.pressScreen(onScreen.left + (box.getDouble("x") * ratio).toInt(), onScreen.top + (box.getDouble("y") * ratio).toInt()),
         )
     }
 
@@ -498,18 +500,26 @@ class RealServerPhone : AutoCloseable {
         val title: String,
         val time: String,
         val timeShown: Boolean,
+        val length: Int,
         val playLabel: String,
         val elsewhere: String,
         val pageText: String,
     ) {
-        /** The seconds the time label shows heard, as `m:ss / m:ss`. */
-        val shownSeconds: Int?
-            get() = Regex("""^(\d+):(\d{2})""").find(time)?.destructured?.let { (minutes, seconds) ->
-                minutes.toInt() * 60 + seconds.toInt()
-            }
+        /** The seconds the time label shows heard. */
+        val shownSeconds: Int? get() = heardSeconds(time, length)
     }
 
     companion object {
+        /**
+         * The seconds heard that a time on the page stands for: `m:ss` counts up, `-m:ss` is what is left of a song
+         * [length] seconds long. Null: no time, or time left of a song whose length the page does not know.
+         */
+        fun heardSeconds(time: String, length: Int): Int? {
+            val (left, minutes, seconds) = Regex("""^(-?)(\d+):(\d{2})""").find(time)?.destructured ?: return null
+            val shown = minutes.toInt() * 60 + seconds.toInt()
+            return if (left.isEmpty()) shown else (length - shown).takeIf { length > 0 }
+        }
+
         const val SERVER_PORT_ARGUMENT = "albumHavenRealServerPort"
 
         /** The emulator's alias for the host's loopback. */

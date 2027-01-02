@@ -328,7 +328,7 @@ class _InventoryAwareConnection:
             return self._delegate.__exit__(exc_type, exc, traceback)
         return False
 
-    def execute(self, sql, params=None):
+    def execute(self, sql, params=None, **options):
         sql_text = " ".join(str(sql).split()).lower()
         normalized_params = dict(params or {})
         if "ignored_version_state as" in sql_text and "manual_version_state as" in sql_text:
@@ -342,7 +342,7 @@ class _InventoryAwareConnection:
             return _InventoryCursor(rows=self._state["non_album_candidates"])
         if self._active_delegate is None:
             raise AssertionError(f"Unexpected non-inventory SQL: {sql_text[:160]}")
-        return self._active_delegate.execute(sql, params)
+        return self._active_delegate.execute(sql, params, **options)
 
 
 @pytest.fixture(autouse=True)
@@ -13280,7 +13280,8 @@ def test_indexed_duplicate_overlay_never_raises_a_compact_card_to_a_linked_editi
 
 
 @pytest.mark.parametrize("card_count", [3, 300])
-@pytest.mark.parametrize("marks, scanning", [("none", False), ("waiting", True), ("waiting", False)])
+@pytest.mark.parametrize("marks, scanning", [
+    ("none", False), ("waiting", "here"), ("waiting", "in the worker"), ("waiting", False)])
 def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch, card_count, marks, scanning):
     """Search latency (owner, 12-01): the duplicate warnings of a search's cards are read by key on the
     search's own connection, beside its card rows. Counted contract: one statement for any number of cards and
@@ -13318,7 +13319,10 @@ def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypa
     # The real readiness check, for an index this process has already seen ready.
     monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
     monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
-    monkeypatch.setattr(problematic_index, "library_scan_running", lambda _url: scanning)
+    where, scanning = scanning, bool(scanning)
+    monkeypatch.setattr(problematic_index, "library_scan_running", lambda _url: where == "here")
+    monkeypatch.setattr(problematic_index, "_in_worker", lambda _repository: where == "in the worker")
+    monkeypatch.setattr(problematic_index, "_live_job", lambda _repository, _kind: {"state": "running"})
     monkeypatch.setattr(problematic_index, "refresh", count("evaluations", lambda: waiting.__setitem__(0, False)))
     for evaluator in ("_drain", "_drain_groups"):
         monkeypatch.setattr(problematic_index, evaluator, count("evaluations"))
@@ -19342,8 +19346,8 @@ def test_live_targeted_publication_keeps_another_writers_album_change_queued(
         def __getattr__(self, name):
             return getattr(self._connection, name)
 
-        def execute(self, sql, params=None):
-            result = self._connection.execute(sql, params)
+        def execute(self, sql, params=None, **options):
+            result = self._connection.execute(sql, params, **options)
             if not journaled and 'local_relation_dirty_albums' in str(sql) and 'album_id>0' in str(sql):
                 journaled.append(True)
                 with isolatedPostgres._connect(fixture.setup_url) as writer:

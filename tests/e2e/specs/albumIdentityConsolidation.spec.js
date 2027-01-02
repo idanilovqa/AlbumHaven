@@ -10,6 +10,7 @@ import {
   findLogicalAlbum,
   waitForPositiveLogicalAlbumTrackCounts,
 } from '../helpers/rendererReconciliationHelpers.js';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 const ARTIST = 'ДДТ';
 const SOURCE_ALBUM = 'Студийные записи';
@@ -46,7 +47,7 @@ test.afterEach(async ({ managedAppLifecycle }) => {
   try {
     await restoreDdtStudioRecordsFixture();
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });
 

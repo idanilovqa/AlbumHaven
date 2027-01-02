@@ -57,6 +57,8 @@ class _MoreLibrary(_Library):
 
         monkeypatch.setenv("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1")
         self.app.state.config["ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED"] = "1"
+        # Without it the Last.fm routes answer before they read anything; nothing here asks Last.fm.
+        self.app.state.config.update(LASTFM_API_ENABLED=True, LASTFM_API_KEY="key", LASTFM_API_SECRET="secret")
         monkeypatch.setattr(api_wave_d_asgi_routes, "fetch_remote_cover_bytes",
                             lambda *_args, **_kwargs: (base64.b64decode(_jpeg_data_url().split(",", 1)[1]), "image/jpeg"))
 
@@ -247,6 +249,100 @@ def _collections(library) -> None:
     assert {"name": COLLECTION, "count": 1} in decode_json(body)["custom_collections"]
 
 
+# Last.fm matches and visits --------------------------------------------------------------------------------------------
+
+def _played_name(library) -> None:
+    """One name played on Last.fm that waits for a match, with a song of the album as its suggestion."""
+    account_id = library.actor.account_id
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("delete from integration.lastfm_play_names where account_id = %s", (account_id,))
+        connection.execute(
+            """insert into integration.lastfm_import_state
+                 (account_id, library_id, provider_username, history_complete, matched_at, plays_stored)
+               values (%s, %s, 'scan-listener', true, now(), 1)
+               on conflict (account_id) do update set history_complete = true, matched_at = now()""",
+            (account_id, library.actor.current_library_id))
+        name_id = connection.execute(
+            """insert into integration.lastfm_play_names (account_id, artist, title, album, artist_key)
+               values (%s, 'Owner', 'Quayside Lantern', '', 'owner') returning id""", (account_id,)).fetchone()["id"]
+        connection.execute(
+            """insert into integration.lastfm_unmatched_names
+                 (name_id, account_id, artist_key, section, reason, plays, track_id, candidates)
+               values (%s, %s, 'owner', 'need', 'similar_title', 1, null, %s)""", (name_id, account_id, [library.track_id]))
+    library.state["name_id"] = name_id
+
+
+def _match(library, method: str, path: str, **options):
+    _status, _headers, body = library.request(method, f"/utilities/lastfm/matches{path}", **options)
+    return decode_json(body)
+
+
+def _match_songs(library) -> None:
+    path = f"/{library.state['name_id']}/songs"
+    assert [song["id"] for song in _match(library, "GET", path)["songs"]] == [library.track_id]
+    assert _match(library, "GET", path, query={"q": "quayside"})["songs"] == []
+
+
+def _choose_match(library) -> None:
+    reply = _match(library, "PUT", f"/{library.state['name_id']}/choice", json_body={"song_id": library.track_id})
+    assert reply["item"]["choice"]["song"]["id"] == library.track_id
+
+
+def _chosen_name(library) -> None:
+    _played_name(library)
+    _choose_match(library)
+
+
+def _uncounted_song(library) -> None:
+    """A song Last.fm gave no plays for."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("""insert into integration.lastfm_popularity (kind, local_id, plays, estimated, score, score_version)
+                              values ('track', %s, 0, false, 0, 1) on conflict (kind, local_id) do update set plays = 0""",
+                           (library.track_id,))
+
+
+def _counted_album(library) -> None:
+    """The album and its artist have a number: without one the plan reads nothing, or the album, as it pleases."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute(
+            """insert into integration.lastfm_popularity (kind, local_id, plays, estimated, score, score_version)
+               select kind, local_id, 500, false, 50, 1
+               from library.local_albums album
+               cross join lateral (values ('album', album.id), ('artist', album.artist_id)) as counted(kind, local_id)
+               where album.id = %s and counted.local_id is not null
+               on conflict (kind, local_id) do nothing""", (library.album_id,))
+
+
+def _unread_artist(library) -> None:
+    """The album's artist has a Last.fm page that was not read for a day."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        page = connection.execute(
+            """insert into integration.lastfm_artist_pages (name, name_key) values ('Scan Visit', 'scan visit')
+               on conflict do nothing returning id""").fetchone() or connection.execute(
+            "select id from integration.lastfm_artist_pages where name = 'Scan Visit'").fetchone()
+        connection.execute("update integration.lastfm_artist_pages set full_fetched_at = now() - interval '1 day' where id = %s",
+                           (page["id"],))
+        connection.execute(
+            """insert into integration.lastfm_artist_page_links (artist_id, page_id)
+               select artist_id, %s from library.local_albums where id = %s on conflict do nothing""",
+            (page["id"], library.album_id))
+
+
+def _uncounted_total(library) -> None:
+    assert _match(library, "GET", "/summary")["no_count"]["missing"] == 1
+
+
+def _uncounted_page(library) -> None:
+    _status, _headers, body = library.request("GET", "/utilities/lastfm/no-count", query={"section": "missing"})
+    assert [song["id"] for song in decode_json(body)["items"]] == [library.track_id]
+
+
+def _visit(library) -> None:
+    _status, _headers, body = library.request("POST", "/lastfm-listens/visit", expect=(202,),
+                                              json_body={"album_id": library.album_id})
+    assert decode_json(body)["asked"] == 1
+
+
 REQUESTS = {
     "py:routes/api_read_asgi_routes.py#dismiss_library_warning": lambda library: library.request(
         "POST", "/account/library-warning/dismiss", json_body={"token": library.state["warning_token"]}),
@@ -256,7 +352,15 @@ REQUESTS = {
     "py:routes/api_wave_b_asgi_routes.py#album_rating_write": lambda library: library.request(
         "POST", "/album-ratings", json_body={"album_key": library.album_key, "rating": 8}),
     "py:routes/api_wave_b_asgi_routes.py#lastfm_listens_read": lambda library: library.request(
-        "GET", "/lastfm-listens", query={"album": "1", "artist": "Owner"}),
+        "GET", "/lastfm-listens", query={"album": str(library.album_id), "artist": "Selected Artist"}),
+    "py:routes/api_wave_b_asgi_routes.py#lastfm_visit_write": _visit,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_choose_match": _choose_match,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_match_songs": _match_songs,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches": lambda library: _match(library, "GET", "", query={"section": "need"})["items"][0],
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches_summary": _uncounted_total,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_no_count": _uncounted_page,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_take_match_back": lambda library: _match(
+        library, "DELETE", f"/{library.state['name_id']}/choice")["item"],
     "py:routes/api_wave_b_asgi_routes.py#track_preference_read": lambda library: library.request(
         "GET", "/track-preferences", query={"media_ref": library.state["media_ref"]}),
     "py:routes/api_wave_b_asgi_routes.py#track_preferences_write": lambda library: library.request(
@@ -276,6 +380,14 @@ REQUESTS = {
 
 # Uncounted setup before each measured request.
 SETUPS = {
+    "py:routes/api_wave_b_asgi_routes.py#lastfm_listens_read": _counted_album,
+    "py:routes/api_wave_b_asgi_routes.py#lastfm_visit_write": _unread_artist,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_choose_match": _played_name,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_match_songs": _played_name,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches": _played_name,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches_summary": _uncounted_song,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_no_count": _uncounted_song,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_take_match_back": _chosen_name,
     "py:routes/api_read_asgi_routes.py#dismiss_library_warning": lambda library: library.state.update(
         warning_token=_warned(library)),
     "py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy": _confirm_removal,

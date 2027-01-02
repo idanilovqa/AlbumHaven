@@ -262,6 +262,9 @@ test(`${CASE_ID} switches expanded, docked, and floating player views without sh
     const during = await globalPlayerActions.readCurrentPlaybackSummary();
     expect(during.title).toBe(before.title);
     expect(during.paused).toBe(before.paused);
+    // The heart beside Play works in the real page, where other layers could cover it, and leaves the song unloved.
+    await expect(globalPlayerActions.globalPlayer.compactPlayer.loveButton).toHaveAttribute('data-love-tier', 'off');
+    for (const tier of ['loved', 'obsessed', 'off']) await globalPlayerActions.clickCompactLove(tier);
     await globalPlayerActions.expandPlayer();
     const after = await globalPlayerActions.readCurrentPlaybackSummary();
     expect(after.title).toBe(before.title);

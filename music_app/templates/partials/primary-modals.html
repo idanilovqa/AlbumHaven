@@ -1,5 +1,7 @@
 {% from "partials/button.html" import action_button %}
 {% from "partials/search-input.html" import search_input, search_filter_icon %}
+  {# The search field for what scripts draw; searchInputHtml gives each one its id and words. #}
+  <template id="search-input-template">{{ search_input('search-input-from-template', button_type='button') }}</template>
   <div class="utility-modal" id="utility-modal" hidden>
     <div class="utility-modal-dialog" role="dialog" aria-modal="true" aria-label="Settings">
       <div class="utility-modal-header">

@@ -35,12 +35,9 @@ export class SettingsModalAppBarActions {
     await this.settingsModalAppBar.settingsButton.focus();
     await expect(this.settingsModalAppBar.settingsButton).toBeFocused();
     await this.settingsModalAppBar.settingsButton.press('Space');
-    await expect(this.settingsModalAppBar.accountMenu).toBeVisible();
-    await expect(this.settingsModalAppBar.settingsMenuItem).toBeFocused();
-    await this.settingsModalAppBar.settingsMenuItem.press('Space');
-    await this.waitForOpen(options);
-    await expect(this.settingsModalAppBar.accountMenu).toBeHidden();
     await options.afterSpace?.();
+    await expect(this.settingsModalAppBar.accountMenu).toBeHidden();
+    await expect(this.settingsModalAppBar.settingsButton).toBeFocused();
   }
 
   async closeSettings(options = {}) {
@@ -53,8 +50,9 @@ export class SettingsModalAppBarActions {
     await this.settingsModalAppBar.closeButton.focus();
     await expect(this.settingsModalAppBar.closeButton).toBeFocused();
     await this.settingsModalAppBar.closeButton.press('Space');
-    await this.waitForClosed(options);
     await options.afterSpace?.();
+    await this.waitForOpen(options);
+    await expect(this.settingsModalAppBar.closeButton).toBeFocused();
   }
 
   async waitForOpen(options = {}) {

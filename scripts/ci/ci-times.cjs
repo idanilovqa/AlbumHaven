@@ -406,6 +406,18 @@ function setupSeconds(store, key) {
   return plannedSeconds(store.setups[key]);
 }
 
+// A functional job's setups (`job`, `invocation`). A job of one lane has its own: its setup is shorter than that of
+// two lanes side by side (215 s against 257 s in the runs of 2026-12-26), and one shared sample list held whichever
+// jobs reported last.
+function functionalSetupKey(kind, oneLane) {
+  return `functional:${kind}${oneLane ? ':one-lane' : ''}`;
+}
+
+// The setup's planned seconds; a store with no job of one lane yet gives that job the shared setups.
+function functionalSetupSeconds(store, kind, oneLane) {
+  return setupSeconds(store, functionalSetupKey(kind, oneLane)) ?? setupSeconds(store, functionalSetupKey(kind, false)) ?? 0;
+}
+
 function sampleCount(store, key) {
   return (store.units[key] || []).length;
 }
@@ -434,6 +446,8 @@ module.exports = {
   readStore,
   sampleCount,
   setupSeconds,
+  functionalSetupKey,
+  functionalSetupSeconds,
   unitSeconds,
   unmodelledCount,
   validateStore,

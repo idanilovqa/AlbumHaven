@@ -30,6 +30,7 @@ from music_app.services.album_ratings_postgres import PostgresAlbumRatingsServic
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
+from music_app.services.edited_songs import shown_file_mark
 from music_app.services.edition_title_normalization import reviewable_edition_title
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.search_alias_maps import include_alias_names
@@ -503,6 +504,7 @@ def _log_search_payload_timing(
     payload: Mapping[str, object],
     exact_artist_match: bool,
     omit_sidebar: bool,
+    matched_album_count: int | None = None,
 ) -> None:
     artist_groups = payload.get("artist_groups") or []
     if not isinstance(artist_groups, list):
@@ -524,11 +526,15 @@ def _log_search_payload_timing(
                 ),
                 "elapsed_ms": round(float(elapsed_ms), 2),
                 "exact_artist_match": bool(exact_artist_match),
+                # Every album the search matched, shown or not; none when this answer did not read them.
+                "matched_album_count": matched_album_count,
                 "omit_sidebar": bool(omit_sidebar),
                 "phase_ms": {
                     str(key): round(float(value), 2)
                     for key, value in sorted(phase_ms.items())
                 },
+                # The length alone: this line never holds what was searched.
+                "query_length": len(str(payload.get("query") or "")),
                 "sidebar_artist_count": len(artists_sidebar),
                 "thread_cpu_ms": round(float(thread_cpu_ms), 2),
             },
@@ -791,7 +797,7 @@ class PostgresLibraryBrowseRepository:
             with self._browse_connection_context() as leased:
                 row = read(leased)
         if (row.get("marks_waiting") and evaluate_marks
-                and not problematic_index.library_scan_running(self._database_url)):
+                and not problematic_index.scan_running_anywhere(self)):
             problematic_index.refresh(self)
             with self._browse_connection_context() as leased:
                 row = read(leased)
@@ -2868,6 +2874,31 @@ class PostgresLibraryBrowseRepository:
                 connection=connection,
             )
 
+    def load_album_covers(self, album_ids: Iterable[int], *, library_id: object) -> list[dict[str, object]]:
+        """The cover of each of these albums as a whole view shows it, in one read by primary key. An id that is
+        unknown or another library's has no row, and nothing says which it was."""
+        with self._search_connection_context() as connection:
+            rows = connection.execute(
+                """
+                /* album_covers_by_id */
+                select id as album_id, cover_path, metadata
+                from library.local_albums
+                where id = any(%(album_ids)s::bigint[]) and library_id = %(library_id)s
+                order by id
+                """,
+                {"album_ids": list(album_ids), "library_id": library_id},
+            ).fetchall()
+        return [
+            {
+                "album_id": row["album_id"],
+                **_browse_album_cover_fields(
+                    _row_json_mapping(row.get("metadata")), row.get("cover_path"),
+                    album_id=row["album_id"], library_id=library_id,
+                ),
+            }
+            for row in map(_row_mapping, rows)
+        ]
+
     def _build_album_detail_payload_with_connection(
         self,
         normalized_album_key: str,
@@ -3241,6 +3272,7 @@ class PostgresLibraryBrowseRepository:
                 payload=payload,
                 exact_artist_match=True,
                 omit_sidebar=omit_sidebar,
+                matched_album_count=None if search_rows is None else len(search_rows),
             )
             return payload
         support_state_started_at = perf_counter()
@@ -3617,6 +3649,7 @@ class PostgresLibraryBrowseRepository:
             payload=payload,
             exact_artist_match=False,
             omit_sidebar=omit_sidebar,
+            matched_album_count=len(search_rows),
         )
         return payload
 
@@ -4178,9 +4211,11 @@ class PostgresLibraryBrowseRepository:
         *,
         missing: bool = False,
         album_tracks: bool = False,
+        as_scanned: bool = False,
     ) -> dict[str, dict[str, object]]:
         """``missing`` returns the last-known entries of files a scan or watcher marked missing. ``album_tracks``
-        also returns every other file of the albums holding them, from the same read."""
+        also returns every other file of the albums holding them, from the same read. ``as_scanned`` keeps the title
+        and album artist as the files' tags hold them, where the library's own are already made readable."""
         normalized_paths = _normalized_track_paths(track_paths)
         if not normalized_paths:
             return {}
@@ -4192,6 +4227,7 @@ class PostgresLibraryBrowseRepository:
             if not path or (path not in normalized_paths and not album_tracks):
                 continue
             file_entry = dict(_row_json_mapping(row_payload.get("file_entry")))
+            scanned = {field: file_entry[field] for field in ("title", "album_artist") if file_entry.get(field)}
             album_cover_path = str(row_payload.get("album_cover_path") or "").strip()
             if album_cover_path:
                 file_entry["cover_path"] = album_cover_path
@@ -4253,6 +4289,8 @@ class PostgresLibraryBrowseRepository:
                     ).strip(),
                 }
             )
+            if as_scanned:
+                file_entry.update(scanned)
             entries[path] = file_entry
         unresolved_paths = normalized_paths - set(entries)
         if unresolved_paths and not missing:
@@ -5248,7 +5286,7 @@ class PostgresLibraryBrowseRepository:
         try:
             with self._connect_to_database() as connection:
                 set_local_lock_wait(connection, timeout_seconds)
-                connection.execute(inventory_publication_advisory_lock_sql())
+                connection.execute(inventory_publication_advisory_lock_sql(caller="publication_wait"))
             return True
         except Exception as error:
             if getattr(error, "sqlstate", None) == "55P03":  # lock_not_available
@@ -5462,6 +5500,7 @@ def _non_album_entry_from_inventory_candidate(row: object) -> dict[str, object]:
         "track_preference_overlay": payload.get("track_preference_overlay"),
         "track_scrobble_count": payload.get("track_scrobble_count"),
         "track_popularity": payload.get("track_popularity"),
+        **({"file_number": payload["file_number"]} if "file_number" in payload else {}),
         "path": str(
             _first_inventory_value(
                 payload.get("private_path"),
@@ -5966,9 +6005,10 @@ def _has_album_title_identity(album_key: object) -> bool:
 def _paced(items: Iterable[_T], cooperative: bool) -> Iterable[_T]:
     """A background builder's whole-library loop steps aside for requests in flight every 250 rows. Start-up's
     gallery scope preparation ran beside the first saves after a restore and held them up to 800 ms
-    (FTC-TAGS-032P, 2026-12-07). Request code passes False and loops at full speed."""
+    (FTC-TAGS-032P, 2026-12-07). Other code passes False: it loops at full speed, except a scan's publication, which
+    gives way at each row (republishing one gallery slowed small requests to 0.6 s for 2 to 4 s)."""
     if not cooperative:
-        return items
+        return foreground_requests.giving_way(items)
     return _paced_items(items)
 
 
@@ -6020,7 +6060,7 @@ def _prepare_root_gallery_snapshot(
             missing_album=album))
     displays = {}
     sort_names = {}
-    for row in candidates:
+    for row in _paced(candidates, cooperative):
         identity, display = row["artist_id"], row["artist_name"]
         if identity not in displays or (display != displays[identity] and _prefer_artist_display(display, displays[identity])):
             displays[identity] = display
@@ -6037,18 +6077,24 @@ def _prepare_root_gallery_snapshot(
             and _album_artist_relationship([row]) == "owned"
         ):
             occurrences[occurrence_key] = row
-    ordered = sorted(occurrences.values(), key=lambda row: (
+    positions = {key: (
         artist_collation_key(row["artist_sort_name"]),
         artist_collation_key(row["artist_name"]), str(row["artist_id"]),
         _coerce_int(row.get("album_release_year")) if row.get("album_release_year") else 9999,
-        str(row.get("album_title") or "").casefold(), row["album_key"]))
+        str(row.get("album_title") or "").casefold(), row["album_key"])
+        for key, row in _paced(occurrences.items(), cooperative)}
+    ordered = [occurrences[key] for key in sorted(positions, key=positions.__getitem__)]
     # Membership and order are the revision authority. Cover/rating changes do not
     # invalidate a continuation; each bounded hydration reads their current value.
-    revision = hashlib.sha256(json.dumps([{key: view_state.get(key) for key in ("gallery_scope", "visible_library_categories")}, [
+    # The digest of one JSON list, [view state, [entries]], made entry by entry so that a background builder can pause.
+    text = partial(json.dumps, sort_keys=True, ensure_ascii=False, default=str)
+    view = text({key: view_state.get(key) for key in ("gallery_scope", "visible_library_categories")})
+    entries = [text(
         [row["artist_id"], row["artist_name"], row["artist_sort_name"], row["album_key"],
          str(row.get("album_release_year") or ""), str(row.get("album_title") or ""),
-         _album_artist_relationship([row])]
-        for row in ordered]], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+         _album_artist_relationship([row])])
+        for row in _paced(ordered, cooperative)]
+    revision = hashlib.sha256(f"[{view}, [{', '.join(entries)}]]".encode()).hexdigest()
     if revision_namespace:
         revision = hashlib.sha256(f"{revision_namespace}:{revision}".encode()).hexdigest()
     sidebar = {}
@@ -7385,6 +7431,7 @@ def _problematic_album_projection_payloads(
                 "key": str(row_payload.get("track_key") or "").strip(),
                 "track_ref": str(row_payload.get("track_key") or "").strip(),
                 "path": track_path,
+                **shown_file_mark(row_payload, track_path),
                 "title": str(row_payload.get("track_title") or "").strip(),
                 "disc_number": cue_metadata.get("disc_number", row_payload.get("disc_number")),
                 "track_number": cue_metadata.get("track_number", row_payload.get("track_number")),
@@ -10789,6 +10836,33 @@ def _query_param_list(query_params: Mapping[str, object] | None, key: str) -> li
     return [text] if text else []
 
 
+def _browse_album_cover_fields(
+    metadata: Mapping[str, object], cover_path: object, *, album_id: object, library_id: object,
+) -> dict[str, object]:
+    """Every field a browse card shows its cover from, for a whole view and for the covers read alone."""
+    return {
+        **project_ordered_covers_for_browse(metadata, album_id=album_id, library_id=library_id),
+        "cover_path": cover_path,
+        "cover_revision": metadata.get("cover_revision"),
+        **_cover_file_sha256_field(metadata, cover_path),
+        "cover_selection_origin": (
+            str(metadata.get("cover_selection_origin") or "").strip().casefold()
+            if str(metadata.get("cover_selection_origin") or "").strip().casefold()
+            in {"user", "automatic"}
+            else None
+        ),
+        "local_cover_width": _nullable_int(metadata.get("local_cover_width")),
+        "local_cover_height": _nullable_int(metadata.get("local_cover_height")),
+        "remote_cover_url": metadata.get("remote_cover_url"),
+        "remote_cover_thumbnail_url": metadata.get("remote_cover_thumbnail_url"),
+        "remote_cover_source": metadata.get("remote_cover_source"),
+        "remote_cover_source_label": metadata.get("remote_cover_source_label"),
+        "remote_cover_album_url": metadata.get("remote_cover_album_url"),
+        "remote_cover_width": _nullable_int(metadata.get("remote_cover_width")),
+        "remote_cover_height": _nullable_int(metadata.get("remote_cover_height")),
+    }
+
+
 def _cover_file_sha256_field(metadata: Mapping[str, object], cover_path: object) -> dict[str, str]:
     """{"cover_file_sha256": hash} when a cover URL needs it, else {}.
 
@@ -10876,9 +10950,9 @@ def _selected_artist_album_payloads(
                 artists = [artist_display] if artist_display else []
             album = {
                 "album_id": persisted_album_id,
-                **project_ordered_covers_for_browse(
-                    metadata, album_id=persisted_album_id,
-                    library_id=row_payload.get("album_library_id"),
+                **_browse_album_cover_fields(
+                    metadata, row_payload.get("album_cover_path"),
+                    album_id=persisted_album_id, library_id=row_payload.get("album_library_id"),
                 ),
                 "key": album_key,
                 "album_ref": album_key,
@@ -10888,24 +10962,6 @@ def _selected_artist_album_payloads(
                 "name": str(row_payload.get("album_title") or "").strip(),
                 "album_artist": album_artist,
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
-                "cover_path": row_payload.get("album_cover_path"),
-                "cover_revision": metadata.get("cover_revision"),
-                **_cover_file_sha256_field(metadata, row_payload.get("album_cover_path")),
-                "cover_selection_origin": (
-                    str(metadata.get("cover_selection_origin") or "").strip().casefold()
-                    if str(metadata.get("cover_selection_origin") or "").strip().casefold()
-                    in {"user", "automatic"}
-                    else None
-                ),
-                "local_cover_width": _nullable_int(metadata.get("local_cover_width")),
-                "local_cover_height": _nullable_int(metadata.get("local_cover_height")),
-                "remote_cover_url": metadata.get("remote_cover_url"),
-                "remote_cover_thumbnail_url": metadata.get("remote_cover_thumbnail_url"),
-                "remote_cover_source": metadata.get("remote_cover_source"),
-                "remote_cover_source_label": metadata.get("remote_cover_source_label"),
-                "remote_cover_album_url": metadata.get("remote_cover_album_url"),
-                "remote_cover_width": _nullable_int(metadata.get("remote_cover_width")),
-                "remote_cover_height": _nullable_int(metadata.get("remote_cover_height")),
                 "year": album_year,
                 "release_date": metadata.get("release_date"),
                 "edition": metadata.get("edition"),
@@ -10990,6 +11046,7 @@ def _selected_artist_album_payloads(
                 # The rate the scan read, so a press opens its stream at it the first time.
                 "sample_rate": _nullable_int(file_entry.get("sample_rate")),
                 "path": row_payload.get("file_private_path"),
+                **shown_file_mark(row_payload, row_payload.get("file_private_path")),
                 "track_scrobble_count": int(row_payload.get("track_scrobble_count") or 0),
                 **({"track_lastfm": row_payload["track_lastfm"]} if row_payload.get("track_lastfm") else {}),
                 "track_preference_overlay": {
@@ -12404,6 +12461,7 @@ def _selected_artist_sql() -> str:
             ) as cue_effective_end_frame,
           case when library.cue_programs.id is null
             then library.local_track_files.private_path end as file_private_path,
+          library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
           case when library.cue_programs.id is null
             then library.local_track_files.metadata #> '{{scan_cache,file_entry}}'
           end as file_entry,
@@ -12672,6 +12730,7 @@ def _album_detail_sql() -> str:
             ) as cue_effective_end_frame,
           case when library.cue_programs.id is null
             then library.local_track_files.private_path end as file_private_path,
+          library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
           case when library.cue_programs.id is null
             then library.local_track_files.metadata #> '{scan_cache,file_entry}'
           end as file_entry,
@@ -14009,6 +14068,7 @@ def _album_rows_by_track_paths_sql(*, missing: bool = False) -> str:
           library.local_tracks.track_number,
           library.local_tracks.duration_seconds,
           library.local_track_files.private_path as file_private_path,
+          library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
           library.local_track_files.library_root_id as file_library_root_id,
           library.local_track_files.metadata ->> 'library_root_category' as file_library_root_category,
           coalesce(
@@ -15439,6 +15499,7 @@ def _problematic_files_sql(
         active_track_file_projection = """
             library.local_track_files.track_id,
             library.local_track_files.private_path,
+            library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
             physical_file_context.file_size,
             physical_file_context.file_mixed_album_folder,
             physical_file_context.file_identity_alias,
@@ -15460,6 +15521,7 @@ def _problematic_files_sql(
           active_track_files.file_mixed_album_folder,
           active_track_files.file_identity_alias,
           active_track_files.local_album_membership_problem,
+          active_track_files.file_number,
           active_track_files.metadata #> '{scan_cache,file_entry}' as file_entry,
           active_track_files.file_text_mojibake_candidate,
           active_track_files.exception_type,

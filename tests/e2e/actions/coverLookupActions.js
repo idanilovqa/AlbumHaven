@@ -121,8 +121,14 @@ export async function readDisplayedBlobBytes(element, expected) {
 export class CoverLookupActions {
   // [coverReferences] is the server's reference <-> fixture file mapping, read from the isolated
   // E2E database unless a unit test supplies its own.
-  constructor(coverLookup, { coverReferences = { coverPathForReference, coverReferenceForPath } } = {}) {
+  // [readsCoverBytes]: every cover the page is served is read whole over the browser's protocol, which holds up the
+  // test's next press meanwhile. A case that asks for no image evidence turns it off (false); a timed case that checks
+  // single pictures reads each when it asks for its evidence ('when asked').
+  constructor(coverLookup, {
+    coverReferences = { coverPathForReference, coverReferenceForPath }, readsCoverBytes = true,
+  } = {}) {
     this.coverLookup = coverLookup;
+    this.readsCoverBytes = readsCoverBytes;
     this.coverReferences = coverReferences;
     this.laterProviderFixtureHeld = false;
     this.candidateImageFixtureHeld = false;
@@ -132,6 +138,7 @@ export class CoverLookupActions {
     // When each cover body was read over the browser's protocol, on the test's clock: a spec that times an
     // interaction can say whether one of these reads ran inside it (helpers/interactionDisturbance.js).
     this.imageBodyReads = [];
+    if (!readsCoverBytes) return;
     this.coverLookup.page.on('response', (response) => {
       const responseUrl = normalizeResponseUrl(response.url(), this.coverLookup.page.url());
       const resourceType = response.request().resourceType();
@@ -142,7 +149,7 @@ export class CoverLookupActions {
         && responseLocation.pathname.startsWith('/cover/');
       if (resourceType !== 'image' && !isSameOriginCoverFetch) return;
       noteImageResponseSeen();
-      const evidence = (async () => {
+      const readEvidence = () => (async () => {
         const failure = await response.finished();
         if (failure) throw failure;
         if (!response.ok()) {
@@ -161,8 +168,17 @@ export class CoverLookupActions {
         (value) => ({ value, error: null }),
         (error) => ({ value: null, error }),
       );
-      this.imageResponseEvidence.set(responseUrl, evidence);
+      this.imageResponseEvidence.set(responseUrl, readsCoverBytes === 'when asked' ? readEvidence : readEvidence());
     });
+  }
+
+  // The evidence of the picture served at [src], or undefined when none was; each is read once.
+  imageEvidenceFor(src) {
+    const kept = this.imageResponseEvidence.get(src);
+    if (typeof kept !== 'function') return kept;
+    const evidence = kept();
+    this.imageResponseEvidence.set(src, evidence);
+    return evidence;
   }
 
   async waitForModalReady(options = {}) {
@@ -982,10 +998,9 @@ export class CoverLookupActions {
     await this.coverLookup.drawerButton.focus();
     await expect(this.coverLookup.drawerButton).toBeFocused();
     await this.coverLookup.drawerButton.press('Space');
-    await this.coverLookup.waitForDrawerState(true, { timeout: options.timeout || 30000 });
     await options.afterSpace?.();
-    // Owner-approved (2026-11-29): a keyboard open moves focus to the drawer's first control, its Close.
-    await expect(this.coverLookup.drawerCloseButton).toBeFocused();
+    await this.coverLookup.waitForDrawerState(false, { timeout: options.timeout || 30000 });
+    await expect(this.coverLookup.drawerButton).toBeFocused();
   }
 
   async closeDrawer(options = {}) {
@@ -999,8 +1014,9 @@ export class CoverLookupActions {
     await this.coverLookup.drawerCloseButton.focus();
     await expect(this.coverLookup.drawerCloseButton).toBeFocused();
     await this.coverLookup.drawerCloseButton.press('Space');
-    await this.coverLookup.waitForDrawerState(false, { timeout: options.timeout || 30000 });
     await options.afterSpace?.();
+    await this.coverLookup.waitForDrawerState(true, { timeout: options.timeout || 30000 });
+    await expect(this.coverLookup.drawerCloseButton).toBeFocused();
   }
 
   async waitForDrawerOpen(options = {}) {
@@ -1555,7 +1571,10 @@ export class CoverLookupActions {
     });
   }
 
+  // findsCoverFile: false leaves out the picture's file (coverPath: null), whose first lookup starts Python: for a check
+  // inside a clock that uses only the picture.
   async readDisplayedImageEvidence(image, label, options = {}) {
+    if (!this.readsCoverBytes) throw new Error(`This case reads no cover bytes (readsCoverBytes), so the ${label} has no evidence.`);
     const timeout = options.timeout || 30000;
     await expect(image, `Expected one displayed ${label} image.`).toHaveCount(1, { timeout });
     await expect(image, `Expected the displayed ${label} image to be visible.`).toBeVisible({ timeout });
@@ -1588,7 +1607,9 @@ export class CoverLookupActions {
       const src = normalizeResponseUrl(displayedSource, this.coverLookup.page.url());
       const coverUrl = new URL(src);
       // The page names the cover by reference; the fixture file comes from the server's mapping.
-      const coverPath = await this.coverReferences.coverPathForReference(coverReferenceFromUrl(src));
+      const coverPath = options.findsCoverFile === false
+        ? null
+        : await this.coverReferences.coverPathForReference(coverReferenceFromUrl(src));
       const coverRevision = coverUrl.pathname.startsWith('/cover/')
         ? String(coverUrl.searchParams.get('v') || '')
         : '';
@@ -1609,7 +1630,7 @@ export class CoverLookupActions {
           sha256: createHash('sha256').update(Buffer.from(bytes)).digest('hex').toUpperCase(),
         };
       } else {
-        const pendingEvidence = this.imageResponseEvidence.get(src);
+        const pendingEvidence = this.imageEvidenceFor(src);
         if (!pendingEvidence) return false;
         const evidence = await pendingEvidence;
         if (evidence.error) throw evidence.error;

@@ -5235,6 +5235,36 @@ for (const cleanupFails of [false, true]) {
   });
 }
 
+test('after an invocation\'s only case the watcher cleanup starts no app for a next one', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-watcher-last-case-'));
+  const events = [];
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot, ALBUM_HAVEN_E2E_LAST_CASE: '1' }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(5565), ports: [4320, 4322], autoStart: false,
+      async stopManagedIsolatedAppFn() { events.push('stop'); },
+      async cleanupWatchedInventoryFn() { events.push('cleanup'); },
+      async startManagedIsolatedAppFn(_environment, options) {
+        events.push('start');
+        const replacement = createFakeChildProcess(5566);
+        options.onSpawnFn(replacement);
+        return replacement;
+      },
+    });
+    const run = async (request) => {
+      fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(request));
+      assert.equal(await controller.processPendingRequest(), true);
+      return JSON.parse(fs.readFileSync(path.join(controller.controlDirectory, 'restart-ack.json'), 'utf8')).status;
+    };
+    assert.equal(await run({ nonce: 'last-1', operation: 'watcher-cleanup' }), 'ready');
+    assert.deepEqual(events, ['stop', 'cleanup'], 'the files and rows still go, with no writer running');
+    assert.equal(controller.getCurrentChild(), null);
+    assert.equal(await run({ nonce: 'last-2' }), 'ready');
+    assert.deepEqual(events, ['stop', 'cleanup', 'start'], 'a restart the case asks for still starts the app');
+  } finally { await controller?.close(); fs.rmSync(ownedRoot, { recursive: true, force: true }); }
+});
+
 test('a managed restart may start the app with its device copy switched off, and only a restart may', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-copy-off-'));
   const started = [];
@@ -5292,7 +5322,7 @@ test('a managed restart may pace the gallery catch-up so its progress can be wat
     await controller.processPendingRequest();
     request({ nonce: 'production-pacing' });
     await controller.processPendingRequest();
-    assert.deepEqual(started, [['1', '400'], [undefined, undefined]], 'the next plain restart paces it as in production');
+    assert.deepEqual(started, [['1', '100'], [undefined, undefined]], 'the next plain restart paces it as in production');
 
     request({ nonce: 'fast', galleryCatchUpPacing: 'fast' });
     await assert.rejects(controller.processPendingRequest(), /only make the gallery catch-up observable/);

@@ -4,6 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 import inspect
 import io
 import os
+from functools import partial
 from pathlib import Path
 import sys
 from threading import Event, Thread
@@ -3583,8 +3584,9 @@ def test_downloaded_cover_apply_failure_keeps_file_after_persistence_commits(
             ),
         )
 
-    def record_persistence(_track_paths, *, cover_path, **_changes):
-        persisted_cover_bytes.append(Path(cover_path).read_bytes())
+    def record_persistence(_track_paths, *, cover_path, commit_guard, **_changes):
+        # As the real writer: its checks, then the guard, which writes the file and commits.
+        commit_guard(lambda: persisted_cover_bytes.append(Path(cover_path).read_bytes()))
         return {"album_rows_updated": 1, "track_file_rows_updated": 1}
 
     monkeypatch.setattr(
@@ -3636,6 +3638,52 @@ def test_downloaded_cover_apply_failure_keeps_file_after_persistence_commits(
     assert updates[0]["message"] == "Failed to save selected cover art."
     assert updates[0]["result_kind"] == "save-failed"
     assert sensitive_detail not in str(updates)
+
+
+@pytest.mark.parametrize("committed", (True, False))
+def test_a_downloaded_cover_is_written_inside_the_saves_transaction(
+    config, logger, library_state, monkeypatch, tmp_path: Path, committed,
+):
+    """The background worker writes its automatic cover under the lock the writer holds when it calls the guard. A
+    file written before that could be replaced by the automatic one before the user's save commits."""
+    album_root = (tmp_path / "Album").resolve()
+    album_root.mkdir()
+    track_path = album_root / "song.mp3"
+    track_path.write_bytes(b"track")
+    cover, previous = album_root / "cover.jpg", _jpeg_bytes((220, 30, 30))
+    cover.write_bytes(previous)
+    seen, updates = [], []
+    save_library_root_settings(config, {"main_library_roots": [
+        {"id": "main-1", "path": str(tmp_path), "layout_mode": "album-at-root"}]})
+    monkeypatch.setattr(cover_lookup_runtime, "download_remote_cover_to_folder", partial(
+        cover_workflow.download_remote_cover_to_folder,
+        fetch_remote_image_func=lambda *_args, **_kwargs: SimpleNamespace(payload=_jpeg_bytes((30, 30, 220)))))
+    monkeypatch.setattr(cover_lookup_runtime, "update_cover_lookup_task",
+                        lambda _task_id, **fields: updates.append(fields["status"]))
+
+    def persist(_track_paths, *, cover_path, cover_revision=None, commit_guard=None, **_changes):
+        seen.append(("checks", cover.read_bytes() == previous))
+
+        def commit():
+            seen.append(("commit", cover_workflow.cover_revision_for_path(Path(cover_path)) == cover_revision))
+            if not committed:
+                raise RuntimeError("commit lost")
+
+        commit() if commit_guard is None else commit_guard(commit)
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-written-inside", config, logger, library_state, str(config["MUSICBRAINZ_USER_AGENT"]), album_root,
+        {str(track_path)}, "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/new-cover.jpg", source="apple",
+                            source_label="Apple Music", art_kind="cover"),
+        apply_cover_selection_for_tracks=lambda *_args, **_kwargs: ([], None),
+        persist_cover_selection_for_tracks=persist,
+    )
+
+    assert seen == [("checks", True), ("commit", True)]
+    assert updates[-1] == ("completed" if committed else "failed")
+    assert (cover.read_bytes() == previous) is not committed
+    assert len(list(album_root.glob("cover-existing-*"))) == (1 if committed else 0)
 
 
 def test_fallback_download_with_multiple_new_reserves_rolls_back_and_releases_album_lock(

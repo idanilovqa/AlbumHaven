@@ -116,6 +116,7 @@ def test_console_liveness_is_a_noop_away_from_windows():
 
 def test_asgi_runner_protects_console_liveness_before_starting_uvicorn(monkeypatch):
     monkeypatch.setenv("MUSIC_APP_TLS_MODE", "off")
+    monkeypatch.delenv("MUSIC_APP_HOST", raising=False)
     events: list[object] = []
     fake_uvicorn = types.SimpleNamespace(
         run=lambda target, **kwargs: events.append(("uvicorn", target, kwargs))
@@ -143,3 +144,15 @@ def test_asgi_runner_protects_console_liveness_before_starting_uvicorn(monkeypat
             },
         ),
     ]
+
+
+def test_the_server_listens_only_where_the_operator_says(monkeypatch):
+    monkeypatch.setenv("MUSIC_APP_TLS_MODE", "off")
+    monkeypatch.setenv("MUSIC_APP_HOST", "127.0.0.1")
+    hosts = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda _target, **options: hosts.append(options["host"])))
+    monkeypatch.setattr(app, "_disable_windows_console_quick_edit_mode", lambda: None)
+
+    app._run_asgi_server(port=5125, reload=False)
+
+    assert hosts == ["127.0.0.1"]

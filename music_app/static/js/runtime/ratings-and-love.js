@@ -18,6 +18,19 @@ function preferenceSelector(attribute, value) {
 
 // One save at a time for each album or song. Picks made meanwhile are not queued: only the last one is sent.
 const preferenceSaves = new Map();
+// What was just saved, for a moment after: a page read that began before the save answers after it, with the
+// value from before, and must not put that back under the next click.
+const PREFERENCE_SETTLE_MS = 8000;
+const settledPreferences = new Map();
+
+function latestChosenPreference(key) {
+  const running = preferenceSaves.get(key);
+  if (running) return running.next;
+  const settled = settledPreferences.get(key);
+  if (settled && settled.until > Date.now()) return settled.saved;
+  settledPreferences.delete(key);
+  return null;
+}
 
 function savePreference(key, { previous, next, show, send }) {
   show(next);
@@ -41,6 +54,7 @@ function savePreference(key, { previous, next, show, send }) {
       showToast(error?.message || 'The change was not saved.', 'error', 3200);
     } finally {
       preferenceSaves.delete(key);
+      settledPreferences.set(key, { saved, until: Date.now() + PREFERENCE_SETTLE_MS });
     }
   })();
   return save.done;
@@ -72,7 +86,7 @@ function noteTrackPreference(identity, holder, mediaRef = '') {
   // Last.fm's love of the song also stands for other recordings of its title.
   if ('lastfm_love_shared' in holder) preference.lastfm_love_shared = holder.lastfm_love_shared;
   // A payload read before a save finished must not put the old value back.
-  Object.assign(preference, preferenceSaves.get(`track:${key}`)?.next);
+  Object.assign(preference, latestChosenPreference(`track:${key}`));
   trackPreferences.set(key, {
     preference,
     mediaRef: String(mediaRef || '') || trackPreferences.get(key)?.mediaRef || '',
@@ -215,7 +229,15 @@ function showLoveDifference(button) {
   popup.style.top = `${below ? heart.bottom + 6 : heart.top - 6 - box.height}px`;
 }
 
+let loveNote = { heart: null, timer: null };
+
+function forgetLoveNote() {
+  clearTimeout(loveNote.timer);
+  loveNote = { heart: null, timer: null };
+}
+
 function hideLoveDifference() {
+  forgetLoveNote();
   const popup = loveDifferencePopup();
   if (!popup || popup.hidden) return;
   if (popup.contains(document.activeElement)) popup.anchor?.focus?.();
@@ -223,13 +245,23 @@ function hideLoveDifference() {
   popup.anchor = null;
 }
 
-// The pointer or the focus went to the half heart or its popup, or left both.
+// The pointer or the focus went to the half heart or its popup, or left both. The pointer has to rest on the
+// heart for a moment, so a pointer that only passes over opens nothing; the keyboard's focus opens it at once.
 function handleLoveDifferenceReach(event) {
   const popup = loveDifferencePopup();
   const reached = event.type.endsWith('out') ? event.relatedTarget : event.target;
   const heart = reached?.closest?.(LOVE_NOTE_HEARTS);
-  if (heart) showLoveDifference(heart);
-  else if (popup && !popup.hidden && !popup.contains(reached)) hideLoveDifference();
+  if (heart && event.type.startsWith('focus')) {
+    if (heart.matches(':focus-visible')) showLoveDifference(heart);
+  } else if (heart) {
+    if (loveNote.heart === heart || (popup.anchor === heart && !popup.hidden)) return;
+    hideLoveDifference();
+    loveNote = { heart, timer: setTimeout(() => {
+      forgetLoveNote();
+      // A click in the meantime may have settled the difference or drawn the row again.
+      if (heart.isConnected && heart.matches(LOVE_NOTE_HEARTS)) showLoveDifference(heart);
+    }, HOVER_NOTE_DELAY_MS) };
+  } else if (!popup?.contains(reached)) hideLoveDifference();
 }
 
 function chooseLoveDifference(choice) {
@@ -270,11 +302,16 @@ function cycleTrackLove(button) {
 
 // Song rows drawn from a gallery copy get their stars and heart when Album Details arrives.
 function applyTrackPreferences(root, trackRows) {
+  // One read of the table, not one search of it per song.
+  const shown = new Map();
+  for (const element of root.querySelectorAll('[data-track-row-path]')) {
+    if (!shown.has(element.dataset.trackRowPath)) shown.set(element.dataset.trackRowPath, element);
+  }
   for (const row of trackRows) {
     const identity = String(row?.path || row?.track_ref || '');
     const preference = noteTrackPreference(identity, row, row?.preference_ref);
     if (!preference) continue;
-    const element = root.querySelector(preferenceSelector('data-track-row-path', identity));
+    const element = shown.get(identity);
     const love = element?.querySelector('[data-cdt-column="love"]');
     const rating = element?.querySelector('[data-cdt-column="rating"]');
     if (!love || !rating) continue;
@@ -301,7 +338,11 @@ function syncPlayerLove(button, track) {
   if (!preference?.love_tier) void loadTrackPreference(identity);
 }
 
+const trackPreferenceReads = new Set();
 async function loadTrackPreference(identity) {
+  // The player's two hearts show one song: one read.
+  if (trackPreferenceReads.has(identity)) return;
+  trackPreferenceReads.add(identity);
   try {
     const query = new URLSearchParams(trackPreferenceTarget(identity));
     const response = await fetch(`/track-preferences?${query}`, { headers: { Accept: 'application/json' } });
@@ -310,6 +351,8 @@ async function loadTrackPreference(identity) {
     showTrackPreference(identity, noteTrackPreference(identity, { track_preference: payload.track_preference }));
   } catch (_error) {
     // The heart stays as it is; the next song or a table that lists this one brings the value.
+  } finally {
+    trackPreferenceReads.delete(identity);
   }
 }
 
@@ -453,7 +496,7 @@ function openRatingSheet(row) {
 }
 
 // A narrow track table has room for one field between the title and Love; each person picks which.
-// Until they do, a phone shows their plays and a desktop album keeps its stars.
+// Until they do, it is everyone's listens, or their own plays where the listens are switched off.
 const TRACK_TABLE_FIELD_STORAGE_KEY = 'albumhaven.trackTableField.v1';
 const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['listens', 'Last.fm listens'], ['popularity', 'Popularity'], ['rating', 'Rating'], ['none', 'Nothing extra']];
 // Everyone's Last.fm listens show (songs, albums, artists) unless this device switched them off.
@@ -463,12 +506,36 @@ function showsTrackListens() {
   return getLocalStorageItem(TRACK_LISTENS_STORAGE_KEY) !== 'off';
 }
 
+// The 0-100 popularity is an extra column, off until this device asks for it.
+const TRACK_POPULARITY_STORAGE_KEY = 'albumhaven.trackTablePopularity.v1';
+
+function wantsTrackPopularity() {
+  return getLocalStorageItem(TRACK_POPULARITY_STORAGE_KEY) === 'on';
+}
+
+function showsTrackPopularity() {
+  return showsTrackListens() && wantsTrackPopularity();
+}
+
+function setTrackPopularityShown(shown) {
+  setLocalStorageItem(TRACK_POPULARITY_STORAGE_KEY, shown ? 'on' : 'off');
+  showTrackPopularityColumn();
+}
+
+function showTrackPopularityColumn() {
+  document.querySelectorAll('.album-track-table[data-track-preference-columns]').forEach((table) => {
+    table.toggleAttribute('data-track-popularity', showsTrackPopularity());
+  });
+  showTrackTableField();
+}
+
 function setTrackListensShown(shown) {
   setLocalStorageItem(TRACK_LISTENS_STORAGE_KEY, shown ? 'on' : 'off');
   document.querySelectorAll('.album-track-table[data-track-preference-columns]').forEach((table) => {
     table.toggleAttribute('data-track-listens', shown);
   });
-  chooseTrackTableField(trackTableField());
+  showTrackPopularityColumn();
+  document.querySelectorAll('[data-album-listens]').forEach((place) => { place.hidden = !shown; });
   document.querySelectorAll('[data-gallery-listens]').forEach((element) => {
     element.innerHTML = galleryListensText(element.dataset.galleryListens, element.dataset.listensKey);
   });
@@ -497,8 +564,29 @@ function galleryListensText(kind, key) {
   const number = galleryListens.known.get(id);
   if (!number?.plays) return '';
   const about = number.estimated ? '~' : '';
-  const title = `${about}${Number(number.plays).toLocaleString('en-US')} listens by everyone on Last.fm${number.estimated ? ' (estimated from its songs)' : ''}`;
-  return `<span title="${title}">${about}${formatShortListens(number.plays)}<span class="gallery-listens__word"> listens</span></span>`;
+  const note = hoverNoteAttributes(`${about}${Number(number.plays).toLocaleString('en-US')} listens by everyone on Last.fm${number.estimated ? ' (estimated from its songs)' : ''}`);
+  const text = `${about}${formatShortListens(number.plays)}<span class="gallery-listens__word"> listens</span>`;
+  const pages = kind === 'artist' ? number.pages || [] : [];
+  if (!pages.length) return `<span class="gallery-listens__number"${note}>${LASTFM_MARK_HTML}${text}</span>`;
+  // An artist's number leads to where it was read: its page on Last.fm, or the list of them when there are several.
+  return pages.length === 1
+    ? `<a class="gallery-listens__link" href="${lastfmArtistUrl(pages[0])}" target="_blank" rel="noopener noreferrer"${note}>${LASTFM_MARK_HTML}${text}</a>`
+    : `<button type="button" class="gallery-listens__link" data-lastfm-pages="${escapeHtml(key)}"${note}>${LASTFM_MARK_HTML}${text}</button>`;
+}
+
+// Last.fm writes a name into its address with "+" for a space and everything else encoded.
+function lastfmArtistUrl(name) {
+  return `https://www.last.fm/music/${encodeURIComponent(name).replace(/%20/g, '+')}`;
+}
+
+function openLastfmPages(button) {
+  const key = button.getAttribute('data-lastfm-pages');
+  const pages = galleryListens.known.get(`artist:${key}`)?.pages || [];
+  openFloatingWindow({
+    title: `${key} on Last.fm`,
+    anchor: button,
+    bodyHtml: `<div class="gallery-listens__pages">${pages.map((name) => `<a class="gallery-listens__link" href="${lastfmArtistUrl(name)}" target="_blank" rel="noopener noreferrer">${LASTFM_MARK_HTML}${escapeHtml(name)}</a>`).join('')}</div>`,
+  });
 }
 
 // Last.fm's numbers of these albums changed: the cards and headers on screen ask again and keep what they show until
@@ -516,6 +604,48 @@ function refreshLastfmNumbers(albumKeys) {
       console.error('[AlbumHaven][LiveEvents] Failed to refresh the open album.', error);
     });
   }
+}
+
+// The artist or album just opened is brought up to date from Last.fm in the background; its new numbers arrive as a live
+// event. Drawing the same place again is no visit.
+const lastfmVisits = { artist: '', album_id: 0 };
+// Said once the place is drawn, and not at all when it was left before that: the visit never competes with the
+// requests that open it.
+const LASTFM_VISIT_NOTE_MS = 1500;
+const lastfmVisitTimers = {};
+
+function noteLastfmVisit(kind, value) {
+  if (lastfmVisits[kind] === value) return;
+  lastfmVisits[kind] = value;
+  clearTimeout(lastfmVisitTimers[kind]);
+  // An album also has your own plays and loves, whatever else is shown.
+  if (!value || (kind !== 'album_id' && (!galleryListens.available || !showsTrackListens()))) return;
+  // Without an answer the stored numbers stay; the background schedule reads the artist in its turn.
+  lastfmVisitTimers[kind] = setTimeout(() => {
+    fetch('/lastfm-listens/visit', preferenceRequest({ [kind]: value })).catch(() => {});
+  }, LASTFM_VISIT_NOTE_MS);
+}
+
+// The app was opened, or is looked at again: your new plays and loves are read now, not at the next five-minute turn.
+// The server reads at most once in half a minute, however often this asks.
+function noteAppOpened() {
+  if (document.visibilityState === 'hidden') return;
+  fetch('/lastfm-listens/visit', preferenceRequest({ app: true })).catch(() => {});
+}
+
+// Never at the moment the app opens or comes back: the page first shows what plays now.
+const APP_OPENED_NOTE_MS = 5000;
+let appOpenedTimer = null;
+function noteAppOpenedSoon() {
+  clearTimeout(appOpenedTimer);
+  appOpenedTimer = document.visibilityState === 'hidden' ? null : setTimeout(noteAppOpened, APP_OPENED_NOTE_MS);
+}
+
+// A reconnect does not say which numbers changed while the page was away: all are read again, once the return is drawn.
+let staleNumbersTimer = null;
+function refreshLastfmNumbersSoon() {
+  clearTimeout(staleNumbersTimer);
+  staleNumbersTimer = setTimeout(() => refreshLastfmNumbers([]), APP_OPENED_NOTE_MS);
 }
 
 async function loadGalleryListens() {
@@ -547,56 +677,75 @@ async function loadGalleryListens() {
 }
 
 function shownTrackTableFields() {
-  return TRACK_TABLE_FIELDS.filter(([field]) => !['listens', 'popularity'].includes(field) || showsTrackListens());
+  const shown = { listens: showsTrackListens(), popularity: showsTrackPopularity() };
+  return TRACK_TABLE_FIELDS.filter(([field]) => shown[field] !== false);
 }
 
 function trackTableField() {
   const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
   if (shownTrackTableFields().some(([field]) => field === saved)) return saved;
-  return typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'plays' : 'rating';
+  return showsTrackListens() ? 'listens' : 'plays';
 }
 
 function trackTableFieldLabel() {
-  return `Show: ${TRACK_TABLE_FIELDS.find(([field]) => field === trackTableField())[1]}`;
+  return TRACK_TABLE_FIELDS.find(([field]) => field === trackTableField())[1];
 }
+
+// The shared dropdown: its field above the table, its menu anchored under the field.
+const TRACK_FIELD_MENU_ID = 'track-field-menu';
 
 function buildTrackFieldButtonHtml() {
-  return `<div class="album-track-table__tools">${ButtonComponent.renderButton({
-    label: trackTableFieldLabel(), attributes: { 'data-open-track-field-sheet': '1' },
-  })}</div>`;
+  return `<div class="ui-dropdown-control ui-dropdown-control--small album-track-table__field"><input type="text" value="${escapeHtml(trackTableFieldLabel())}" readonly role="combobox" aria-label="Show in the track list" aria-haspopup="menu" aria-controls="${TRACK_FIELD_MENU_ID}" aria-expanded="false" autocomplete="off" data-open-track-field-menu></div>`;
 }
 
-function openTrackFieldSheet() {
+function openTrackFieldMenu(anchor) {
+  let menu = document.getElementById(TRACK_FIELD_MENU_ID);
+  if (!menu) {
+    menu = document.createElement('div');
+    menu.id = TRACK_FIELD_MENU_ID;
+    menu.className = 'gallery-anchored-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Show in the track list');
+    menu.hidden = true;
+    document.body.append(menu);
+  }
   const chosen = trackTableField();
-  showRatingSheet('Show in the track list', `<div class="rating-sheet__choices">${
-    shownTrackTableFields().map(([field, label]) => ButtonComponent.renderButton({
-      label: field === chosen ? `\u2713 ${label}` : label,
-      attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
-    })).join('')}</div>`, []);
+  menu.innerHTML = shownTrackTableFields().map(([field, label]) => `<button class="gallery-menu-action" type="button" role="menuitemradio" aria-checked="${field === chosen}" data-track-field-choice="${field}">${escapeHtml(label)}</button>`).join('');
+  openGalleryMainSurface('track-field', anchor, menu);
 }
 
 function chooseTrackTableField(field) {
   setLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY, field);
+  showTrackTableField();
+}
+
+function showTrackTableField() {
+  const field = trackTableField();
   document.querySelectorAll('.album-track-table[data-track-field]').forEach((table) => {
     table.dataset.trackField = field;
   });
-  document.querySelectorAll('[data-open-track-field-sheet]').forEach((button) => {
-    button.querySelector('.ui-button__content').textContent = trackTableFieldLabel();
+  document.querySelectorAll('[data-open-track-field-menu]').forEach((input) => {
+    input.value = trackTableFieldLabel();
   });
 }
 
 // Capture phase: a pick must not also open the album, play the song or select its row.
 function handlePreferenceClick(event) {
   const target = event.target;
+  const pages = target.closest?.('[data-lastfm-pages]');
+  if (pages) { openLastfmPages(pages); return; }
+  const sorts = target.closest?.('.album-track-table[data-track-preference-columns] [role="columnheader"]');
+  if (sorts) { sortAlbumTrackTable(sorts); return; }
   const love = target.closest?.('button[data-love-track]');
   const star = target.closest?.('.rating-row.is-interactive [data-rating-choice]');
   const open = target.closest?.('[data-open-rating-sheet]');
   const sheet = target.closest?.('#rating-sheet');
   const row = (star || open)?.closest('.rating-row');
-  const fields = target.closest?.('[data-open-track-field-sheet]');
+  const fields = target.closest?.('[data-open-track-field-menu]');
+  const field = target.closest?.('[data-track-field-choice]');
   const difference = target.closest?.('[data-love-difference]');
   if (!love && !difference) hideLoveDifference();
-  if (!love && !row && !sheet && !fields && !difference) return;
+  if (!love && !row && !sheet && !fields && !field && !difference) return;
   event.preventDefault();
   event.stopPropagation();
   if (difference) {
@@ -604,10 +753,10 @@ function handlePreferenceClick(event) {
   } else if (love) {
     cycleTrackLove(love);
   } else if (fields) {
-    openTrackFieldSheet();
-  } else if (target.closest('[data-track-field-choice]')) {
-    chooseTrackTableField(target.closest('[data-track-field-choice]').dataset.trackFieldChoice);
-    sheet.close();
+    openTrackFieldMenu(fields);
+  } else if (field) {
+    chooseTrackTableField(field.dataset.trackFieldChoice);
+    closeGalleryMainSurface(true);
   } else if (open || (star && !sheet && usesMobilePageLayout())) {
     openRatingSheet(row);
   } else if (star) {
@@ -657,6 +806,8 @@ function initRatingsAndLove() {
     showLoveDifference(heart);
   });
   document.addEventListener('scroll', hideLoveDifference, true);
+  document.addEventListener('visibilitychange', noteAppOpenedSoon);
+  noteAppOpenedSoon();
   // Made once, so showing it on hover only fills and places it.
   document.body.insertAdjacentHTML('beforeend', `<div class="love-difference" id="love-difference" role="group" aria-label="Love differs from Last.fm" hidden><p class="love-difference__note"></p><div class="love-difference__actions">${
       ButtonComponent.renderButton({ label: 'Love back on Last.fm', size: 'small', attributes: { 'data-love-difference': 'send' } })

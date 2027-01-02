@@ -1399,13 +1399,13 @@ def test_large_album_projection_has_exact_yield_cadence_without_changing_output_
             "cover_path": None,
         }
 
-    sleeps = []
-    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
+    pauses = []
+    monkeypatch.setattr(library.foreground_requests, "pause", lambda *_limit: pauses.append(1) or 0.0)
     albums = library.build_albums_from_file_cache(file_cache)
 
-    # Every 250 items of each whole-build pass, the grouping, bucket, classification and duplicate passes too
-    # (measured 2026-12-02: a gallery read waited seconds behind an 11 s pass without a pause).
-    assert sleeps == [0] * 96
+    # Every 100 files or 10 albums of each whole-build pass, the grouping, bucket, classification and duplicate
+    # passes too: a gallery read waited seconds behind an 11 s pass without a pause.
+    assert len(pauses) == 703
     assert len(albums) == 1000
     assert [album.name for album in albums[:3]] == ["Album 0000", "Album 0001", "Album 0002"]
     assert [track.title for track in albums[0].tracks] == ["Track 1", "Track 2", "Track 3"]
@@ -1423,13 +1423,13 @@ def test_album_projection_yields_zero_times_below_large_build_threshold(monkeypa
         }
         for index in range(999)
     }
-    sleeps = []
-    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
+    pauses = []
+    monkeypatch.setattr(library.foreground_requests, "pause", lambda *_limit: pauses.append(1) or 0.0)
 
     albums = library.build_albums_from_file_cache(file_cache)
 
     assert len(albums) == 999
-    assert sleeps == []
+    assert pauses == []
 
 
 def test_filtered_large_projection_still_yields_by_source_input_cadence(monkeypatch):
@@ -1444,13 +1444,13 @@ def test_filtered_large_projection_still_yields_by_source_input_cadence(monkeypa
             "title": f"Track {index}",
             "exception_type": "non_album" if index % 2 == 0 else "",
         }
-    sleeps = []
-    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
+    pauses = []
+    monkeypatch.setattr(library.foreground_requests, "pause", lambda *_limit: pauses.append(1) or 0.0)
 
     albums = library.build_albums_from_file_cache(file_cache)
 
     assert albums == []
-    assert sleeps == [0] * 24
+    assert len(pauses) == 48
 
 
 def test_scan_library_file_cache_bounds_projection_rebuilds_and_keeps_exact_final_state(
@@ -2382,3 +2382,85 @@ def test_quick_scan_rereads_an_untagged_image_its_folders_cue_sheet_names(tmp_pa
     assert set().union(*reports) == {str(image)}
     assert updated[str(image)]["album_artist"] == "Album Haven Synthetic Test"
     assert updated[str(image)]["album"] == "Four Tone CUE Boundary Fixture"
+
+
+def _front_scan_album(tmp_path):
+    folder = tmp_path / "Example Band - Harbour Lights"
+    (folder / "Scans").mkdir(parents=True)
+    front = folder / "Scans" / "front.png"
+    Image.new("RGB", (600, 600), "red").save(front)
+    return folder, front
+
+
+def _resolve_cover(entry, folder):
+    enriched = library_indexing.enrich_library_file_entry(
+        entry, path=folder / "01.mp3", root_definition={"id": "root", "category": "main"}, image_extensions={".png"},
+    )
+    return enriched["cover_path"], enriched["local_cover_width"]
+
+
+@pytest.mark.parametrize("choice, replaced", [
+    ({}, True), ({"cover_selection_origin": "automatic"}, True),
+    ({"cover_selection_origin": "user"}, False), ({"cover_selection_provenance": "explicit"}, False),
+])
+def test_a_later_picture_in_the_album_folder_replaces_the_front_scan_unless_it_was_chosen(tmp_path, choice, replaced):
+    folder, front = _front_scan_album(tmp_path)
+    assert _resolve_cover({}, folder) == (str(front), 600)
+    entry = {"cover_path": str(front), **choice}
+    assert _resolve_cover(entry, folder) == (str(front), 600)
+    Image.new("RGB", (400, 400), "blue").save(folder / "cover.png")
+    assert _resolve_cover(entry, folder) == ((str(folder / "cover.png"), 400) if replaced else (str(front), 600))
+
+
+def test_a_scan_in_use_is_not_dropped_or_changed_for_another_scan(tmp_path):
+    folder, front = _front_scan_album(tmp_path)
+    booklet = front.with_name("booklet.png")
+    Image.new("RGB", (500, 500), "red").save(booklet)
+    assert _resolve_cover({"cover_path": str(booklet)}, folder) == (str(booklet), 500)
+    front.unlink()
+    assert _resolve_cover({"cover_path": str(booklet)}, folder) == (str(booklet), 500)
+    booklet.unlink()
+    assert _resolve_cover({"cover_path": str(booklet)}, folder) == (None, None)
+
+
+@pytest.mark.parametrize("origin, replaced", [("automatic", True), ("user", False)])
+def test_a_reread_song_takes_the_later_picture_over_an_automatic_front_scan(tmp_path, monkeypatch, origin, replaced):
+    folder, front = _front_scan_album(tmp_path)
+    song = folder / "01.mp3"
+    song.write_bytes(b"song")
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
+        "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "album": "Harbour Lights",
+        "album_artist": "Example Band", "artist": "Example Band", "title": "One", "cover_path": None,
+    })
+
+    def scan(entry):
+        updated, _ = library_indexing.scan_library_file_cache(
+            {"file_cache": {str(song): entry}}, roots=[folder], supported_extensions={".mp3"},
+            image_extensions={".png"}, exception_overrides={}, use_existing_cache=False,
+        )
+        return updated[str(song)]
+
+    entry = scan({})
+    assert (entry["cover_path"], entry["local_cover_width"]) == (str(front), 600)
+    entry["cover_selection_origin"] = origin
+    assert scan(entry)["cover_path"] == str(front)
+    Image.new("RGB", (400, 400), "blue").save(folder / "cover.png")
+    later = scan(entry)
+    assert later["cover_selection_origin"] == origin
+    assert (later["cover_path"], later["local_cover_width"]) == (
+        (str(folder / "cover.png"), 400) if replaced else (str(front), 600)
+    )
+
+
+def test_one_front_scan_is_no_cover_for_several_albums_of_a_folder(tmp_path, monkeypatch):
+    folder, _front = _front_scan_album(tmp_path)
+    for name in ("first", "second"):
+        (folder / f"{name}.mp3").write_bytes(b"song")
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
+        "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "album": f"{path.stem} album",
+        "album_artist": f"{path.stem} band", "artist": f"{path.stem} band", "title": path.stem,
+    })
+    updated, _ = library_indexing.scan_library_file_cache(
+        {}, roots=[folder], supported_extensions={".mp3"}, image_extensions={".png"}, exception_overrides={},
+    )
+    assert [entry["cover_path"] for entry in updated.values()] == [None, None]

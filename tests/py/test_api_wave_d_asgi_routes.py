@@ -2156,7 +2156,9 @@ def test_asgi_cover_lookup_save_remote_rehydrates_compact_notification_album(
 def test_asgi_cover_lookup_save_remote_scopes_persisted_unknown_album_notification(
     app,
     monkeypatch,
+    caplog,
 ):
+    caplog.set_level("INFO", logger="music_app.routes.api_wave_d_asgi_routes")
     from music_app.routes import api_wave_d_asgi_routes as asgi_routes
     from music_app.services import cover_lookup_tasks
 
@@ -2241,6 +2243,13 @@ def test_asgi_cover_lookup_save_remote_scopes_persisted_unknown_album_notificati
     )
 
     assert status == 200, _decode_json(body)
+    # One line names where an accepted save's time went, without the album or a path.
+    [line] = [message for message in caplog.messages if message.startswith("Cover save accepted ")]
+    timings = json.loads(line.removeprefix("Cover save accepted "))
+    assert set(timings) == {"elapsed_ms", "phase_ms"}
+    assert {"read", "order.rest", "task.rest", "queue.rest"} <= set(timings["phase_ms"])
+    assert sum(timings["phase_ms"].values()) <= timings["elapsed_ms"] + 0.1
+    assert "Vaiga" not in line and "Unknown" not in line
     assert queued_calls[0][2] == {str(task_track)}
     restored_task = cover_lookup_tasks.cover_lookup_result(task_id)
     assert restored_task["album_payload"]["name"] == "Vaiga"

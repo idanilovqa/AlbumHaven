@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '../support/baseFixtures.js';
 import { createDuplicateTwinFixture, removeDuplicateTwinFixture } from '../helpers/duplicateTwinFixture.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 const TWIN_ALBUM = 'Twin Release';
 const OTHER_ALBUM = 'Other Release';
@@ -29,12 +30,9 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
     if (ownedFixture) await removeDuplicateTwinFixture(ownedFixture);
   } finally {
     ownedFixture = null;
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  await rescanForNextCase({ galleryActions, appBarActions });
 });
 
 test("FTC-TAGS-033 Editing an album's tags so its album artist, album and year match another album's shows the two copies as one album card with the Duplicate files marker at once; editing it back shows the two separate album cards again without the marker at once", { tag: '@area:tag-edit' }, async ({

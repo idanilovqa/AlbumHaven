@@ -214,9 +214,9 @@ test('runner keeps all-attempt aggregation while reporter keeps majority aggrega
 test('cold API 1200 ms ceiling retains identity through raw and aggregate classification', () => {
   const runner = require('../../scripts/run-performance-playwright.cjs')._private;
   const reporter = require('../../scripts/playwright-performance-reporter.cjs')._private;
-  const metricId = 'utility-problematic-files-isolated-postgres.coldProblematicApiMs';
+  const metricId = 'utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs';
   const row = {
-    metricId, key: 'coldProblematicApiMs', checkpointKey: 'problematic-files-cold-api',
+    metricId, key: 'firstOpenProblematicApiMs', checkpointKey: 'problematic-files-cold-api',
     units: 'ms', actual: 1154, targetMaximum: 1000, graceMs: 200,
     hardCeiling: 1200, allowedMaximum: 1200, passed: true, performanceStatus: 'grace-used',
   };

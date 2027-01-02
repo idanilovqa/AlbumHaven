@@ -13,7 +13,8 @@ from music_app.services import lastfm_catalogue_refresh as refresh
 from music_app.services import lastfm_catalogue_store as store
 from music_app.services.lastfm import LastfmError
 from music_app.services.lastfm_catalogue import ArtistTotals, PageItem, SimilarArtist
-from music_app.services.lastfm_popularity import read_popularity, score
+from music_app.services.lastfm_popularity import read_popularity, recalculate_artist, score
+from music_app.services.song_names import artist_key
 from tests.py.test_background_jobs_postgres import connect, runtime_url  # noqa: F401 (live fixtures)
 from tests.py.test_lastfm_history_import_postgres import _add_album, library  # noqa: F401 (live fixture)
 
@@ -79,11 +80,15 @@ def catalogue(library, monkeypatch):
     library.pages = pages
     # Names no other test or library uses.
     library.named = lambda name: f"{name} {library.account_id}"
+    # A name of its own without a digit, for what takes a name with one for a title.
+    letters = "z" + "".join("bghjknqrsw"[int(digit)] for digit in str(library.account_id))
+    library.worded = lambda name: f"{name} {letters}"
     yield library
     with library.owner_connect() as connection:
         connection.execute("delete from integration.lastfm_refresh_hold")
-        connection.execute("delete from integration.lastfm_artist_pages where name like %s",
-                           (f"% {library.account_id}",))
+        # Also "Name 7 & Friends": a page left behind would give its plays to a later test's album.
+        connection.execute("delete from integration.lastfm_artist_pages where name ~ %s or name = any(%s)",
+                           (rf"\m({library.account_id}|{letters})\M", ["Various", "V.A.", "Quiet Tide", "Rock"]))
         connection.execute("delete from integration.lastfm_popularity where updated_at > now() - interval '1 hour' "
                            "and kind = 'artist' and not exists (select 1 from library.local_artists a where a.id = local_id)")
         connection.commit()
@@ -178,7 +183,8 @@ def test_a_page_read_stores_its_numbers_and_the_local_popularity(catalogue):
     assert ("similar", other) not in pages.requests and ("totals", catalogue.named("Third Band")) not in pages.requests
 
 
-def test_a_new_count_replaces_the_old_one_also_when_lower_and_an_item_no_longer_listed_goes(catalogue):
+def test_a_new_count_replaces_the_old_one_also_when_lower_and_a_song_no_longer_listed_keeps_its_own(catalogue):
+    """A song the list dropped keeps its number until its own lookup answers: an edited title never empties it."""
     band = catalogue.named("Band")
     tracks = _add_album(catalogue, band, "First", ["Harbour", "Tide"])
     _schedule(catalogue)
@@ -191,7 +197,7 @@ def test_a_new_count_replaces_the_old_one_also_when_lower_and_an_item_no_longer_
     _read(catalogue, band)
     artist_id = _ids(catalogue, "local_artists", "name", band)
     assert _popularity(catalogue, "artist", [artist_id]) == {artist_id: (4000, False)}
-    assert _popularity(catalogue, "track", tracks) == {tracks[0]: (800, False)}
+    assert _popularity(catalogue, "track", tracks) == {tracks[0]: (800, False), tracks[1]: (50, False)}
 
 
 def test_a_failed_read_is_recorded_and_tried_later_without_raising(catalogue):
@@ -219,8 +225,23 @@ def test_a_page_last_fm_does_not_have_leaves_the_artist_unknown(catalogue):
     assert _popularity(catalogue, "artist", [artist_id]) == {}
 
 
+def test_files_without_an_artist_get_no_page_and_are_looked_up_one_by_one(catalogue):
+    songs = _add_album(catalogue, "Unknown Artist", catalogue.named("First"), ["Harbour"])
+    _schedule(catalogue)
+    artist_id = _ids(catalogue, "local_artists", "name", "Unknown Artist")
+    with catalogue.connect() as connection:
+        recalculate_artist(connection, artist_id)
+        connection.commit()
+        assert connection.execute("select 1 from integration.lastfm_artist_page_links where artist_id = %s",
+                                  (artist_id,)).fetchone() is None
+        assert connection.execute("select 1 from integration.lastfm_song_lookups where track_id = any(%s)",
+                                  (list(songs),)).fetchone() is not None
+    assert _popularity(catalogue, "track", songs) == _popularity(catalogue, "artist", [artist_id]) == {}
+
+
 def test_an_album_the_library_credits_to_the_bands_fuller_name_takes_its_plays_there(catalogue):
-    singer, band = catalogue.named("Singer"), catalogue.named("Singer and Friends")
+    singer = catalogue.named("Paul Harbour")
+    band = f"{singer} and Friends"
     _add_album(catalogue, singer, "Alone", ["Harbour"])
     _add_album(catalogue, band, "Together", ["River"], song_artists=[singer])
     _schedule(catalogue)
@@ -233,6 +254,84 @@ def test_an_album_the_library_credits_to_the_bands_fuller_name_takes_its_plays_t
     assert _popularity(catalogue, "artist", list(ids.values())) == {ids[singer]: (700, False), ids[band]: (340, False)}
     together = _ids(catalogue, "local_albums", "title", "Together")
     assert _popularity(catalogue, "album", [together]) == {together: (300, False)}
+
+
+def test_an_album_listed_under_part_of_the_bands_name_counts_for_the_band_alone(catalogue):
+    singer, band = catalogue.named("Owen Example"), catalogue.named("Owen Example") + " & The Others"
+    alone = _add_album(catalogue, singer, "Alone", ["Harbour", "Rivers"])
+    first = _add_album(catalogue, band, "Night Ferry (Disc 1)", ["Lanterns", "Harbour"])
+    second = _add_album(catalogue, band, "Night Ferry (Disc 2)", ["Salt Road"])
+    _schedule(catalogue)
+    pages = catalogue.pages
+    pages.totals.update({singer: ArtistTotals(singer, "", 5000, 100), band: ArtistTotals(band, "", 400, 40)})
+    pages.albums[singer] = [PageItem("Alone", 2000), PageItem("Night Ferry", 900), PageItem("Night Ferry CD2", 300)]
+    pages.tracks[singer] = [PageItem("Harbour", 1500), PageItem("Lanterns", 500), PageItem("Salt Road", 400),
+                            PageItem("Rivers", 100)]
+    pages.albums[band], pages.tracks[band] = [PageItem("Night Ferry", 90)], [PageItem("Lanterns", 50)]
+    _read(catalogue, singer)
+    _read(catalogue, band)
+    artists = [_ids(catalogue, "local_artists", "name", name) for name in (singer, band)]
+    # The album has 1,200 plays on the singer's page and its songs 1,300: once, though it has two discs here.
+    assert _popularity(catalogue, "artist", artists) == dict(zip(artists, [(3700, False), (1700, False)]))
+    albums = [_ids(catalogue, "local_albums", "title", title) for title in ("Night Ferry (Disc 1)", "Night Ferry (Disc 2)")]
+    assert _popularity(catalogue, "album", albums) == {album_id: (1290, False) for album_id in albums}
+    # Both have a "Harbour": the band's has what one of its album's three songs has on average.
+    assert _popularity(catalogue, "track", [*alone, *first, *second]) == {
+        alone[0]: (1100, False), alone[1]: (100, False),
+        first[0]: (550, False), first[1]: (400, False), second[0]: (400, False)}
+    # Read again, nothing is counted twice.
+    _read(catalogue, singer)
+    _read(catalogue, band)
+    assert _popularity(catalogue, "artist", artists) == dict(zip(artists, [(3700, False), (1700, False)]))
+
+
+def test_of_two_artists_with_the_album_the_one_heard_more_gets_the_plays(catalogue):
+    singer = catalogue.named("Paul Harbour")
+    less, more = catalogue.named("Harbour Lights"), singer + " & Harbour Lights"
+    for name in (less, more):
+        _add_album(catalogue, name, "Night Ferry", ["Lanterns", "Salt Road"])
+    _add_album(catalogue, singer, "Alone", ["Rivers"])
+    _schedule(catalogue)
+    pages = catalogue.pages
+    for name, plays in ((singer, 5000), (less, 100), (more, 700)):
+        pages.totals[name] = ArtistTotals(name, "", plays, 10)
+        pages.albums[name] = [PageItem("Night Ferry", plays // 10)]
+        pages.tracks[name] = [PageItem("Lanterns", plays // 20), PageItem("Salt Road", plays // 20)]
+    for name in (singer, less, more, less):
+        _read(catalogue, name)
+    artists = [_ids(catalogue, "local_artists", "name", name) for name in (singer, less, more)]
+    assert _popularity(catalogue, "artist", artists) == dict(zip(artists, [(4500, False), (100, False), (1200, False)]))
+
+
+def test_two_unconnected_artists_never_both_get_an_albums_plays_whoever_is_read_last(catalogue):
+    other, less, more = catalogue.named("Copper Lane"), catalogue.named("Harbour Lights"), catalogue.named("Salt Choir")
+    for name in (less, more):
+        _add_album(catalogue, name, "Night Ferry", ["Lanterns", "Salt Road"])
+    _add_album(catalogue, other, "Alone", ["Rivers"])
+    _schedule(catalogue)
+    pages = catalogue.pages
+    for name, plays in ((other, 90), (less, 400), (more, 700)):
+        pages.totals[name] = ArtistTotals(name, "", plays * 10, 10)
+        pages.albums[name] = [PageItem("Night Ferry", plays)]
+        pages.tracks[name] = [PageItem("Lanterns", plays), PageItem("Salt Road", plays // 2)]
+    artists = [_ids(catalogue, "local_artists", "name", name) for name in (other, less, more)]
+    for order in ((other, less, more), (more, less), (less,)):
+        for name in order:
+            _read(catalogue, name)
+        # The 90 plays of one song and 45 of the other left the page they are listed on.
+        assert _popularity(catalogue, "artist", artists) == dict(zip(artists, [
+            (900 - 135, False), (4000, False), (7000 + 135, False)])), order
+
+
+def test_an_album_of_the_library_is_found_under_the_name_its_plays_are_counted_with(catalogue):
+    band = catalogue.named("Band")
+    _add_album(catalogue, band, "TIDE:s", ["Harbour"])
+    _schedule(catalogue)
+    catalogue.pages.totals[band] = ArtistTotals(band, "", 5000, 100)
+    catalogue.pages.albums[band] = [PageItem("Tides", 900), PageItem("TIDE:s", 400), PageItem("Tides CD1", 30)]
+    _read(catalogue, band)
+    album = _ids(catalogue, "local_albums", "title", "TIDE:s")
+    assert _popularity(catalogue, "album", [album]) == {album: (1330, False)}
 
 
 def _announced(library) -> list[dict]:
@@ -327,7 +426,7 @@ def test_cards_and_headers_read_the_listens_of_this_librarys_albums_and_artists_
 
     found = read_gallery_listens(catalogue.config, catalogue.library_id, [first, unheard, first], asked)
     assert found == {"available": True, "albums": {str(first): {"plays": 1100, "estimated": False}},
-                     "artists": {band.upper(): {"plays": 5000, "estimated": False}}}
+                     "artists": {band.upper(): {"plays": 5000, "estimated": False, "pages": [band]}}}
     # Another library's keys answer nothing, and a server without a key says so.
     assert read_gallery_listens(catalogue.config, catalogue.library_id + 1, [first], [band]) == {
         "available": True, "albums": {}, "artists": {}}
@@ -533,6 +632,42 @@ def test_spellings_of_one_genre_count_together(catalogue):
             store.replace_tags(connection, pages[name], tags)
         connection.commit()
         assert store.preferred_tags(connection, reason, 2) == ["Hip Hop", "rock"]
+
+
+def test_the_pages_of_an_artist_with_a_guest_count_for_its_songs_and_for_those_filed_under_the_guest_too(catalogue):
+    band = catalogue.named("Band")
+    joint = f"{band} feat. Ada"
+    _add_album(catalogue, band, "First", ["Tide", "Ferry (feat. Ada)"])
+    _add_album(catalogue, joint, "Second", ["Harbour"])
+    pages = catalogue.pages
+    other_case = f"{band} FEAT. Ada"
+    pages.totals.update({band: ArtistTotals(band, "", 1000, 100), joint: ArtistTotals(joint, "", 90, 9),
+                         other_case: ArtistTotals(joint, "", 90, 9)})
+    pages.tracks[band] = [PageItem("Tide", 300), PageItem("Ferry", 200), PageItem("Ferry (feat. Ada)", 50),
+                          PageItem("Harbour", 40)]
+    pages.tracks[joint] = pages.tracks[other_case] = [PageItem("Tide", 5), PageItem("Ferry", 15), PageItem("Harbour", 70)]
+    ids = {title: _ids(catalogue, "local_tracks", "title", title) for title in ("Tide", "Ferry (feat. Ada)", "Harbour")}
+    artists = {name: _ids(catalogue, "local_artists", "name", name) for name in (band, joint)}
+    _schedule(catalogue)
+    with catalogue.owner_connect() as connection:
+        connection.execute("insert into integration.lastfm_artist_pages (name, name_key) values (%s, %s)",
+                           (other_case, artist_key(other_case)))
+        connection.commit()
+    expected = {"Tide": 305, "Ferry (feat. Ada)": 265, "Harbour": 110}
+    # Whichever page is read last, every number holds, and the same page in other capitals counts once.
+    for names in ((joint, other_case, band), (band, joint, other_case)):
+        for name in names:
+            _read(catalogue, name)
+        found = _popularity(catalogue, "track", list(ids.values()))
+        assert {title: found[track_id][0] for title, track_id in ids.items()} == expected
+        assert {name: _popularity(catalogue, "artist", [artist_id])[artist_id][0]
+                for name, artist_id in artists.items()} == {band: 1090, joint: 90}
+    with catalogue.connect() as connection:
+        reasons = connection.execute(
+            "select page.name from integration.lastfm_refresh_reasons reason join integration.lastfm_artist_pages page "
+            "on page.id = reason.page_id where reason.reason = 'guest' and page.name = any(%s) order by page.name",
+            ([joint, other_case],)).fetchall()
+        assert {row["name"] for row in reasons} == {joint, other_case}
 
 
 @pytest.mark.parametrize("own_album_too", [False, True])

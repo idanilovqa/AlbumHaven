@@ -13,7 +13,7 @@ function loadTrackTable() {
     ButtonComponent: require(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js')),
   };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+  for (const filename of ['hover-label.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -1169,11 +1169,67 @@ test('bounded interaction: each progressive track-table frame appends one batch 
   assert.deepEqual(large, small);
 });
 
-test('AlbumTrackTable ends with the album\'s Last.fm listens after its length, marked when estimated', () => {
-  const groups = [{ discNumber: 1, tracks: [{ path: 'one', title: 'One' }] }];
-  const html = loadTrackTable().buildAlbumTrackTableHtml({ groups, totalLength: '40:00', albumListens: 1234567 });
-  assert.match(html, /Total Length: 40:00<\/div><div class="album-track-table__album-listens">Listens on Last\.fm: 1,234,567<\/div>/);
-  assert.ok(loadTrackTable().buildAlbumTrackTableHtml({ groups, totalLength: '40:00', albumListens: 900, albumListensEstimated: true })
-    .includes('Listens on Last.fm: ~900</div>'));
-  assert.ok(!loadTrackTable().buildAlbumTrackTableHtml({ groups, totalLength: '40:00' }).includes('album-listens'));
+
+test('an album says everyone\'s listens above its table, short, marked when estimated, and keeps their place until known', () => {
+  let shown = true;
+  const context = loadTrackTable();
+  Object.assign(context, {
+    LASTFM_MARK_HTML: '<i></i>', showsTrackListens: () => shown, buildTrackFieldButtonHtml: () => '<b></b>',
+    formatShortListens: (plays) => Number(plays).toLocaleString('en-US', { notation: 'compact', maximumSignificantDigits: 3 }),
+  });
+  const known = { is_visible: true, scrobble_count: 3412345, estimated: true };
+  const note = 'Played ~3,412,345 times by everyone on Last.fm (estimated: added up from its songs). Your own plays are in the My plays column.';
+  assert.equal(context.buildAlbumListensHtml(known), `<span class="album-track-table__album-listens" data-hover-note="${note}" aria-description="${note}"><i></i><span>~3.41M listens</span></span>`);
+  assert.equal(context.buildAlbumListensHtml({ is_visible: false, scrobble_count: 5 }), '');
+  assert.match(context.buildTrackTableToolsHtml({ albumPopularity: known }), /<b><\/b><div class="album-track-table__album-listens-place" data-album-listens><span/);
+  assert.match(context.buildTrackTableToolsHtml({ albumPopularity: null }), /data-album-listens><\/div>/);
+  assert.doesNotMatch(context.buildTrackTableToolsHtml({}), /data-album-listens/);
+  assert.match(context.buildTrackListensHtml({ listens: 98765 }), /data-listens="98765" data-hover-note="98,765 plays by everyone on Last\.fm" aria-description="[^"]+">98\.8K</);
+  shown = false;
+  assert.match(context.buildTrackTableToolsHtml({ albumPopularity: known }), /data-album-listens hidden><\/div>/);
+});
+
+test('a header sorts its table: the best way first, the other way, then the album\'s order again', () => {
+  const context = loadTrackTable();
+  const order = [];
+  const parent = { append: (row) => { order.splice(order.indexOf(row), 1); order.push(row); } };
+  const row = (name, listens, length) => ({
+    name, dataset: {}, parentElement: parent,
+    querySelector: (selector) => (selector.includes('"listens"') ? { querySelector: () => (listens ? { dataset: { listens } } : null) }
+      : selector.includes('"duration"') ? { textContent: length }
+        : selector === '.album-track-table__title' ? { firstChild: { textContent: name } } : null),
+  });
+  order.push(row('Beta', '99900', '10:05'), row('alpha', '99949', '3:59'), row('Gamma', '', '4:00'));
+  const attributes = new Map();
+  const table = {
+    querySelectorAll: (selector) => (selector === '[data-track-row-path]' ? [...order]
+      : selector.includes('aria-sort') ? [...attributes.keys()].filter((key) => attributes.get(key)).map((key) => header(key)) : []),
+    toggleAttribute: (_name, on) => { table.sorted = on; },
+  };
+  const headers = new Map();
+  function header(key) {
+    if (!headers.has(key)) {
+      headers.set(key, {
+        closest: () => table,
+        getAttribute: (name) => (name === 'data-cdt-column' ? key : attributes.get(key) || null),
+        setAttribute: (_name, value) => attributes.set(key, value),
+        removeAttribute: () => attributes.delete(key),
+      });
+    }
+    return headers.get(key);
+  }
+  const names = () => order.map((item) => item.name).join(' ');
+  context.sortAlbumTrackTable(header('listens'));
+  assert.equal(names(), 'alpha Beta Gamma');
+  assert.equal(attributes.get('listens'), 'descending');
+  context.sortAlbumTrackTable(header('listens'));
+  assert.equal(names(), 'Gamma Beta alpha');
+  context.sortAlbumTrackTable(header('listens'));
+  assert.equal(names(), 'Beta alpha Gamma');
+  assert.equal(table.sorted, false);
+  context.sortAlbumTrackTable(header('duration'));
+  assert.equal(names(), 'alpha Gamma Beta');
+  context.sortAlbumTrackTable(header('title'));
+  assert.equal(names(), 'alpha Beta Gamma');
+  assert.equal(attributes.get('duration'), undefined);
 });

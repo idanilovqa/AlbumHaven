@@ -22,6 +22,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.list || !els.detail || !els.count) return;
   bindProblematicFocusUserInput(els);
+  if (typeof loadLastfmMatchesSummary === 'function') void loadLastfmMatchesSummary();
 
   const priorListScrollTop = Number(els.list.scrollTop);
   const replaceListContents = (html) => {
@@ -43,10 +44,13 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const mountedRows = preserveProblematicTree && !virtualListApi?.create
     ? Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []) : [];
   const albumsByKey = getProblematicItemsByKey();
-  const mountedItems = mountedRows.map(row => albumsByKey.get(row.getAttribute('data-problematic-album-key')));
+  const lastfmEntries = typeof getLastfmMatchEntries === 'function' ? getLastfmMatchEntries() : [];
+  const listedItem = key => albumsByKey.get(key) || lastfmEntries.find(entry => entry.key === key);
+  const mountedItems = mountedRows.map(row => listedItem(row.getAttribute('data-problematic-album-key')));
   const retainTree = mountedRows.length > 0 && mountedItems.every(Boolean);
   const items = retainTree ? mountedItems : getFilteredProblematicAlbums();
   const renderTree = selectedKey => {
+    const listed = lastfmEntries.length ? withLastfmMatchEntries(items, lastfmEntries) : items;
     if (!problematicFilesVirtualList && virtualListApi?.create) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
@@ -67,15 +71,15 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey, { footer: listFooter });
+      problematicFilesVirtualList.render(listed, selectedKey, { footer: listFooter });
       // A refresh can move the track's album; keep it in view until the user scrolls.
       if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
-      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
+      replaceListContents(listed.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
         + (listFooter ? `<div class="utility-empty-state compact" data-problematic-list-footer>${listFooter}</div>` : ''));
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
-      const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
+      const album = listedItem(row.getAttribute('data-problematic-album-key'));
       if (!album) return;
       const selected = album.key === selectedKey;
       const content = getProblematicAlbumNavigationOptions(album, selected);
@@ -188,7 +192,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.detail.innerHTML = `<div class="utility-empty-state">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`;
     return;
   }
-  if (!items.length) {
+  if (!items.length && !lastfmEntries.length) {
     replaceListContents('<div class="utility-empty-state compact">Nothing found.</div>');
     els.detail.innerHTML = '<div class="utility-empty-state">Nothing found.</div>';
     return;
@@ -198,6 +202,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   if (mobileIndex && (mobilePage?.tab !== 'problematic-files' || !mobilePage.utilityDetail)) {
     renderTree('');
     els.detail.innerHTML = '';
+    return;
+  }
+
+  // With no other problem the list opens at its first Last.fm entry.
+  if (!items.length && !state.utility.selectedProblematicKey && !state.utility.problematicSelectionCleared && !activeSearchQuery) {
+    state.utility.selectedProblematicKey = lastfmEntries[0].key;
+  }
+  if (typeof isLastfmMatchesKey === 'function' && isLastfmMatchesKey(state.utility.selectedProblematicKey)
+      && (lastfmEntries.some(entry => entry.key === state.utility.selectedProblematicKey) || !lastfmMatches.summary)) {
+    renderTree(state.utility.selectedProblematicKey);
+    renderLastfmMatchesDetail(els.detail, state.utility.selectedProblematicKey);
     return;
   }
 
@@ -1132,6 +1147,7 @@ function renderUtilityModalShell(options) {
 
 function finishUtilityModalRender(els) {
   if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
+  if (typeof releaseLastfmMatchesView === 'function') releaseLastfmMatchesView();
   if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
 }
 

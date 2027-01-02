@@ -88,6 +88,9 @@ class LibraryWatchSupervisor:
         self._next_restart_at = 0.0
         self._last_catch_up_at: float | None = None
         self._last_failed_root_retry_at: float | None = None
+        # A pass that includes drives without a readable journal neither ended nor had its failure recorded:
+        # the next one includes them.
+        self._whole_roots_owed = False
 
     @property
     def status(self) -> str:
@@ -199,14 +202,19 @@ class LibraryWatchSupervisor:
         self._next_restart_at = now + self._backoff_seconds[self._failed_restarts - 1]
 
     def _run_catch_up(self, *, include_journal_less_roots: bool) -> None:
+        """Never raises: the start-up pass runs outside ``tick``, and an error there would end the supervision."""
         self._last_catch_up_at = self._clock()
+        self._whole_roots_owed = include_journal_less_roots or self._whole_roots_owed
         try:
-            self._catch_up(include_journal_less_roots)
+            self._catch_up(self._whole_roots_owed)
         except LibraryCatchUpStopped:
             self._logger.info("Library change catch-up stopped with its supervisor; the next start runs it again.")
-        except LibraryRootCatchUpError as error:
+            return
+        except Exception as error:
             self._logger.exception("Library change catch-up failed.")
-            self._report_missed_changes(error.root_ids)
-        except Exception:
-            self._logger.exception("Library change catch-up failed.")
-            self._report_missed_changes()
+            try:
+                self._report_missed_changes(error.root_ids if isinstance(error, LibraryRootCatchUpError) else None)
+            except Exception:
+                self._logger.exception("Missed library changes could not be recorded; the next catch-up covers them.")
+                return
+        self._whole_roots_owed = False

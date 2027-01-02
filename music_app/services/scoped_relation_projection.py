@@ -9,12 +9,14 @@ import logging
 from pathlib import Path
 from time import perf_counter
 
+from music_app.services import foreground_requests
 from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL, CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY,
     _album_facts, _display_choice, _is_va_name, _low_value_artist_key,
     _normalize_key, build_component_relation_views, build_postgres_relation_views, serialized_family_key,
 )
 from music_app.services.edit_tag_timings import persistence_stage
+from music_app.services.keyset_pages import pages_by_key
 from music_app.services.relation_projection_postgres import _first_row
 
 _LIST_KEYS = {'artists': None, 'artists_sidebar': 'artist', 'sidebar_families': 'family'}
@@ -65,6 +67,7 @@ def _fact_records(rows, album_keys):
         grouped[int(row['album_id'])].append(dict(row))
     records = []
     for fact in _album_facts(rows):
+        foreground_requests.give_way()
         names = set((fact.album_artist, *fact.artists)) - {''}
         connections = {
             prefix + key for name in names if not _low_value(name)
@@ -88,18 +91,21 @@ def _view_entries(views):
     result = []
     for section, member in _LIST_KEYS.items():
         for value in views.get(section, []):
+            foreground_requests.give_way()
             key = str(value if member is None else value[member])
             names = value.get('artists', []) if section == 'sidebar_families' else [key]
             result.append({'section': section, 'entry_key': key, 'payload': value, 'artist_names': sorted(set(names)),
                            'low_value_keys': sorted({_normalize_key(name) for name in names if _low_value(name)})})
     for section in _MAP_KEYS:
         for key, value in views.get(section, {}).items():
+            foreground_requests.give_way()
             values = [value] if isinstance(value, str) else sorted(value) if isinstance(value, set) else list(value)
             names = values if section == 'family_to_artists' else [key] if section == 'folder_related' else [key, *values]
             result.append({'section': section, 'entry_key': key, 'payload': values if isinstance(value, set) else value,
                            'artist_names': sorted(set(names)),
                            'low_value_keys': sorted({_normalize_key(name) for name in [*names, *values] if _low_value(name)})})
     for entry in result:
+        foreground_requests.give_way()
         entry['sort_key'] = str(entry['payload'].get('label') or entry['entry_key']).casefold() if entry['section'] == 'sidebar_families' else entry['entry_key'].casefold()
         if entry['section'] in {'family_to_artists', 'sidebar_families'}:
             family = json.loads(entry['entry_key'])
@@ -166,40 +172,103 @@ _ENTRY_COLUMNS = ('section text', 'entry_key text', 'payload jsonb', 'sort_key t
                   'connection_keys text[]', 'low_value_keys text[]')
 
 
-def _diff_publication_sql(table, columns, key):
-    """One statement that makes the library's rows of ``table`` equal the desired rows (U6.3b): it deletes the
-    stored rows whose key is not desired and writes only the desired rows that differ from the stored ones.
-    Unchanged rows are filtered out before ``on conflict``, which would lock (and log) them even when an
-    update ``where`` refuses them."""
-    names = [column.split()[0] for column in columns]
-    compared = [name for name in names if name not in key]
-    same_key = ' and '.join(f'stored.{name}=desired.{name}' for name in key)
-    return f"""with desired as (
-          select * from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(columns)})),
-        removed as (
-          delete from {table} stored where stored.library_id=%(library_id)s
-            and not exists (select 1 from desired where {same_key})
-          returning 1),
-        written as (
-          insert into {table} (library_id,{','.join(names)})
-          select %(library_id)s,{','.join('desired.' + name for name in names)} from desired
-          where not exists (select 1 from {table} stored where stored.library_id=%(library_id)s and {same_key}
-            and ({','.join('stored.' + name for name in compared)})
-              is not distinct from ({','.join('desired.' + name for name in compared)}))
-          on conflict (library_id,{','.join(key)}) do update
-            set {','.join(f'{name}=excluded.{name}' for name in compared)}
-          returning 1)
-        select (select count(*) from removed) + (select count(*) from written) as changed"""
+# A full publication reads and writes its tables in pages of at most this many rows and characters. As one parameter,
+# the facts of a large library took one statement of 4 s, and requests beside it waited up to 1.4 s.
+_PAGE_ROWS = 500
+_PAGE_CHARACTERS = 256 * 1024
+
+
+def _json_pages(records):
+    """``records`` as JSON arrays, one per page. A record larger than a page is a page of its own."""
+    texts, characters = [], 0
+    for record in foreground_requests.giving_way(records):
+        text = json.dumps(record)
+        if texts and (len(texts) >= _PAGE_ROWS or characters + len(text) > _PAGE_CHARACTERS):
+            yield '[' + ','.join(texts) + ']'
+            texts, characters = [], 0
+        texts.append(text)
+        characters += len(text)
+    if texts:
+        yield '[' + ','.join(texts) + ']'
+
+
+def _delete_undesired_rows(connection, table, key, library_id, desired):
+    """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order.
+    Returns the row id of each stored row that stays, by key, for `_write_changed_rows_sql`.
+
+    A row is deleted at its row id, and only while it has an undesired key. One that moved since its page was read is
+    not there: when fewer rows than asked for are deleted, the page is deleted again by key."""
+    names = ','.join(name for name, _type in key)
+    unwanted = f"unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})"
+    wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
+    undesired, kept = [], {}
+    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS, ('ctid',)):
+        foreground_requests.give_way()
+        for row in page:
+            row_key = tuple(row[name] for name, _type in key)
+            if row_key in wanted:
+                kept[row_key] = str(row['ctid'])
+            else:
+                undesired.append((str(row['ctid']), *row_key))
+    for start in range(0, len(undesired), _PAGE_ROWS):
+        row_ids, *columns = zip(*undesired[start:start + _PAGE_ROWS])
+        parameters = {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}}
+        # `+ 0` and `is true` leave the row ids as the only way in: an index would read the library for every page.
+        deleted = connection.execute(f"""delete from {table} where ctid = any(%(row_ids)s::tid[])
+              and library_id + 0 = %(library_id)s and (({names}) in (select {names} from {unwanted})) is true""",
+            {**parameters, 'row_ids': list(row_ids)})
+        if deleted.rowcount < len(row_ids):
+            connection.execute(f"""delete from {table} where ctid = any(array(
+                  select (select stored.ctid from {table} stored where stored.library_id=%(library_id)s
+                    and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)})
+                  from {unwanted}))""", parameters)
+    return kept
+
+
+def _write_changed_rows_sql(table, columns, key):
+    """Write the rows of one page that differ from the stored ones (U6.3b). Unchanged rows are filtered out before
+    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is read
+    at its row id (``stored_at``): by its key, a table whose statistics are older than its rows was read whole for
+    every record. A row that moved is not there, and one with another key does not compare equal: both are written.
+    The library and the key are compared with the values, not in the subquery's ``where``, so no index is chosen."""
+    names = [name for name, _type in columns]
+    key_names = [name for name, _type in key]
+    compared = [name for name in names if name not in key_names]
+    return f"""insert into {table} (library_id,{','.join(names)})
+        select %(library_id)s,{','.join('desired.' + name for name in names)}
+        from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)},stored_at tid)
+        where (select (stored.library_id,{','.join('stored.' + name for name in names)})
+              is not distinct from (%(library_id)s,{','.join('desired.' + name for name in names)})
+            from {table} stored where stored.ctid=desired.stored_at) is not true
+        on conflict (library_id,{','.join(key_names)}) do update
+          set {','.join(f'{name}=excluded.{name}' for name in compared)}"""
+
+
+def _write_table_diff(connection, table, columns, key, library_id, records):
+    """Make the library's rows of ``table`` equal ``records``: delete the rows no record names, then write only the
+    records that differ from the stored rows, a page at a time in the caller's transaction."""
+    kept = _delete_undesired_rows(connection, table, key, library_id, records)
+    write = _write_changed_rows_sql(table, columns, key)
+    keyed = ((kept.get(tuple(record[name] for name, _type in key)), record) for record in records)
+    for rows in _json_pages(record if stored_at is None else {**record, 'stored_at': stored_at}
+                            for stored_at, record in keyed):
+        connection.execute(write, {'library_id': library_id, 'rows': rows})
+
+
+_FACT_KEY = (('album_id', 'bigint'),)
+_FACT_COLUMNS = (*_FACT_KEY, ('album_key', 'text'), ('source_rows', 'jsonb'), ('connection_keys', 'text[]'),
+                 ('low_value_keys', 'text[]'), ('low_value_artists', 'jsonb'))
+_ENTRY_KEY = (('section', 'text'), ('entry_key', 'text'))
+_ENTRY_COLUMNS = (*_ENTRY_KEY, ('payload', 'jsonb'), ('sort_key', 'text'), ('artist_names', 'text[]'),
+                  ('connection_keys', 'text[]'), ('low_value_keys', 'text[]'))
 
 
 def _write_facts_diff(connection, library_id, records):
-    connection.execute(_diff_publication_sql('library.local_relation_album_facts', _FACT_COLUMNS, ('album_id',)),
-                       {'library_id': library_id, 'rows': _jsonb(records)})
+    _write_table_diff(connection, 'library.local_relation_album_facts', _FACT_COLUMNS, _FACT_KEY, library_id, records)
 
 
 def _write_entries_diff(connection, library_id, entries, *, compatibility=False):
-    connection.execute(_diff_publication_sql(_entry_table(compatibility), _ENTRY_COLUMNS, ('section', 'entry_key')),
-                       {'library_id': library_id, 'rows': _jsonb(entries)})
+    _write_table_diff(connection, _entry_table(compatibility), _ENTRY_COLUMNS, _ENTRY_KEY, library_id, entries)
 
 
 def replace_scoped_relation_projection(connection, rows, views, *, metadata, relations_last_built=None):
@@ -214,8 +283,10 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
     ids = sorted({int(row['album_id']) for row in rows})
     keys = {row['id']: row['album_key'] for row in connection.execute(
         'select id,album_key from library.local_albums where library_id=%s and id=any(%s)', (library_id, ids)).fetchall()}
-    _write_facts_diff(connection, library_id, _fact_records(rows, keys))
-    _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
+    with persistence_stage('publication.facts'):
+        _write_facts_diff(connection, library_id, _fact_records(rows, keys))
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
     connection.execute("""insert into library.local_relation_projection_state(library_id,builder_version,source_fingerprint,last_publication_xid)
         values (%s,%s,%s,pg_current_xact_id()) on conflict(library_id) do update
         set builder_version=excluded.builder_version,source_fingerprint=excluded.source_fingerprint,
@@ -223,14 +294,16 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
         (library_id, RELATION_PROJECTION_BUILDER_VERSION, metadata['source_fingerprint']))
 
     legacy_views = build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY)
-    _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
     stamp = float(relations_last_built or context.get('relations_last_built') or 0)
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
-    relations.replace_artist_search_projection_in_transaction(
-        connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
-    replace_artist_family_projection_in_transaction(
-        connection, legacy_views, relations_last_built=stamp, legacy=True)
+    with persistence_stage('publication.search_tables'):
+        relations.replace_artist_search_projection_in_transaction(
+            connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
+        replace_artist_family_projection_in_transaction(
+            connection, legacy_views, relations_last_built=stamp, legacy=True)
     _store_compatibility_state(connection, library_id, metadata, stamp)
 
 
@@ -390,12 +463,14 @@ def published_aliases(connection, library_id, names):
     # The folded match changes nothing (a key's folding equals its own name's) but lets the 0341 folded index,
     # which leads with library_id and section, narrow by key too: a planner without statistics picked it and
     # scanned the whole alias section through it (the never-analysed save contract read every album's alias).
+    # Planned for its own names at every call (prepare=False): the plan the server keeps for a repeated statement
+    # knows neither how many names come nor which, and read 2,000 names twice as slowly.
     rows = connection.execute("""select entry_key,payload from library.local_relation_projection_entries
         where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=any(%(names)s::text[])
           and library.fold_search_accents(pg_catalog.regexp_replace(entry_key, '\\s+', ' ', 'g')) = any(array(
             select library.fold_search_accents(pg_catalog.regexp_replace(name, '\\s+', ' ', 'g'))
             from unnest(%(names)s::text[]) name))""",
-        {"library_id": library_id, "names": sorted(names)}).fetchall()
+        {"library_id": library_id, "names": sorted(names)}, prepare=False).fetchall()
     return {row['entry_key']: row['payload'] for row in rows}
 
 
@@ -1257,7 +1332,7 @@ def prepare_relation_compatibility(config, *, connect=None, cancel_requested=Non
     preparer = partial(_prepare_compatibility_in_transaction, cancel_requested=cancel_requested, progress=step)
     connector = connect or relations._connect
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_upgrade"))
         connection.execute(relations.relation_projection_advisory_lock_sql())
         context = _first_row(connection.execute(_CONTEXT))
         if not context or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
@@ -1459,7 +1534,7 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
     # One connection; each batch commits its own transaction, which releases both locks before the next.
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
         while True:
-            connection.execute(relations.inventory_publication_advisory_lock_sql())
+            connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_replay"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
             # The journal's size rides on the context read: one statement per batch.
             context = _first_row(connection.execute(

@@ -240,6 +240,7 @@ class _TargetedInventoryAdapter:
         expected_inventory_mutation_revision=None,
         before_commit=None,
         rebase_under_lock=None,
+        caller="unnamed",
     ):
         from music_app.services.scan_cache_persistence import ScanCachePublicationSuperseded
 

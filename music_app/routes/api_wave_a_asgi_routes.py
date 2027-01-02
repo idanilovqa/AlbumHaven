@@ -12,6 +12,7 @@ import os
 import time
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from pathlib import Path
 from threading import Event
 from time import perf_counter
@@ -68,6 +69,7 @@ from music_app.services.library_roots import (
     get_library_roots,
     library_root_cache_identity,
     load_library_root_settings,
+    refuse_new_roots_outside,
     resolve_media_path_within_roots,
 )
 from music_app.services.library_settings import save_library_settings_and_start_refresh
@@ -127,12 +129,13 @@ from music_app.services.utility_rules import (
     build_utility_rules_payload as build_cached_utility_rules_payload,
     invalidate_utility_rules_payload_cache,
 )
+from music_app.services.held_tags import HeldTags
 from music_app.services.edit_workflows import (
     ALBUM_IDENTITY_EDIT_FIELDS,
+    HeldFilePatience,
     handle_edit_tags_request,
     handle_repair_album_request,
-    previous_tag_values,
-    restore_media_tag_values,
+    put_back_media_tags,
     track_names_for_refusal,
     tracks_not_in_library_text,
 )
@@ -779,6 +782,9 @@ async def library_settings_write(request: Request) -> JSONResponse:
             return _json_response(({"ok": False, "error": "Writing corrections in tags needs permission to edit tags."}, 403))
 
     try:
+        if bases := _app_config(request).get("ALBUM_HAVEN_LIBRARY_BROWSE_BASES"):
+            saved = await run_in_threadpool(load_library_root_settings, _app_config(request), **scope)
+            await run_in_threadpool(refuse_new_roots_outside, bases, saved, settings_payload)
         replace_live_watch_roots = getattr(
             request.app.state,
             "replace_library_watch_roots",
@@ -1153,8 +1159,9 @@ class _EditTagsReservation:
         self.resource_keys = frozenset(
             getattr(structural_reservation, "resource_keys", ()) or ()
         )
-        # The write-time identity check (design 2026-12-08, section 4) belongs to the structural reservation.
-        self.verified_media_write = getattr(structural_reservation, "verified_media_write", None)
+        # The checks of the files to write (design 2026-12-08, section 4) belong to the structural reservation.
+        for check in ("stored_identity", "songs_checked", "read_again", "verified_media_write"):
+            setattr(self, check, getattr(structural_reservation, check, None))
         self._released = False
 
     def release(self):
@@ -1215,6 +1222,7 @@ def _asgi_bridge_queue_finalize_save_task_builder(
 ):
     history_scope = history_scope or getattr(request.state, 'history_scope', None)
     def queue_finalize_with_asgi_state(**kwargs: Any) -> None:
+        kwargs.pop("held_tags", None)  # for a finalizer that puts files back; this one never does
         _bridge_queue_finalize_save_task(
             get_state=lambda: _library_state(request),
             wait_for_completion=wait_for_completion,
@@ -1230,12 +1238,15 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
     history_scope = history_scope or getattr(request.state, 'history_scope', None)
     def compensate_media_write(
         *,
+        held_tags: Mapping[str, HeldTags],
+        verified_media_write,
         changed_paths: set[str],
         previous_file_entries: dict[str, dict[str, object]],
         updated_file_entries: dict[str, dict[str, object]] | None = None,
         changed_field_names: set[str],
     ) -> None:
         failures: list[str] = []
+        restore_patience = HeldFilePatience()
         exception_rollbacks: dict[str, str] = {}
         for path in sorted(changed_paths):
             previous_entry = previous_file_entries.get(path)
@@ -1254,13 +1265,14 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
                 exception_rollbacks[path] = normalize_exception_value(
                     previous_entry.get("exception_type")
                 )
-            reverse_repairs = previous_tag_values(
-                previous_entry, path_field_names & _MEDIA_TAG_EDIT_FIELDS,
-            )
-            if not reverse_repairs:
+            if path not in held_tags:
+                if path_field_names & _MEDIA_TAG_EDIT_FIELDS:
+                    failures.append(f"{path}: the file's own tags were not read")
                 continue
             try:
-                restore_media_tag_values(_apply_repairs_worker, path, reverse_repairs)
+                put_back_media_tags(
+                    path, held_tags[path], patience=restore_patience, verified_media_write=verified_media_write,
+                )
             except Exception as exc:
                 failures.append(f"{path}: {exc}")
         if exception_rollbacks:
@@ -1281,7 +1293,13 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
         _selected_postgres_media_write_queue_finalize_save_task(
             get_state=lambda: _library_state(request),
             wait_for_completion=True,
-            compensate_save_task=compensate_media_write,
+            compensate_save_task=partial(
+                compensate_media_write,
+                held_tags=kwargs.pop("held_tags", {}),
+                verified_media_write=getattr(
+                    kwargs.get("structural_tag_edit_reservation"), "verified_media_write", None,
+                ),
+            ),
             append_log_history=lambda config, entry: append_log_history(config, entry, scope=history_scope),
             log_app_event=lambda config, logger, message, **extra: log_app_event(config, logger, message, history_scope=history_scope, **extra),
             **kwargs,
@@ -1508,7 +1526,8 @@ def _postgres_repair_album_state(request: Request, track_paths: Iterable[str]) -
     over the runtime state (whose own mirror a worker-run scan never fills)."""
     library_state = _library_state(request)
     repository = PostgresLibraryBrowseRepository(_app_config(request))
-    entries = repository.build_track_file_entries_by_paths(set(track_paths))
+    # As the tags hold them: Problematic Files offers a repair of what the files say, not of what the library shows.
+    entries = repository.build_track_file_entries_by_paths(set(track_paths), as_scanned=True)
     aliases = repository.alias_to_canonical_for_names({
         str(entry.get("album_artist") or "").strip()
         for entry in entries.values() if isinstance(entry, dict) and str(entry.get("album_artist") or "").strip()
@@ -2054,18 +2073,42 @@ async def utilities_repair_album(request: Request) -> JSONResponse:
     payload = await _json_payload(request)
     if payload is None or not payload.get("confirmed"):
         return _json_response(({"ok": False, "error": "Repair was not confirmed"}, 400))
-    return await run_in_threadpool(_repair_album_response, request, payload, history_scope)
-
-
-def _repair_album_response(request: Request, payload: JsonDict, history_scope: HistoryScope | None) -> JSONResponse:
     payload = _normalize_asgi_repair_album_payload(payload)
+    reservation = None
+    if _is_selected_postgres_library_browse_request(request) and _has_repair_album_media_write_rows(payload):
+        # What is repaired is read once the album is held: another save's result, never the state before it.
+        album = payload.get("album") if isinstance(payload.get("album"), dict) else {}
+        paths, _track_error = _require_album_track_paths(album)
+        if paths:
+            reservation = await acquire_structural_tag_edit_reservation_async(
+                structural_tag_edit_resource_keys(album.get("key") or album.get("album_ref"), paths), caller="tag_edit",
+            )
+    return await run_in_threadpool(_repair_album_response, request, payload, history_scope, reservation)
 
+
+def _repair_album_response(
+    request: Request, payload: JsonDict, history_scope: HistoryScope | None, reservation: object | None = None,
+) -> JSONResponse:
+    result = None
+    try:
+        result = _repair_album(request, payload, history_scope, reservation)
+        return _json_response(result)
+    finally:
+        # A repair that wrote files hands the reservation to its save task, which releases it.
+        answer = result[0] if isinstance(result, tuple) else result
+        if reservation is not None and not (isinstance(answer, Mapping) and answer.get("save_task_id")):
+            reservation.release()
+
+
+def _repair_album(
+    request: Request, payload: JsonDict, history_scope: HistoryScope | None, reservation: object | None,
+) -> ResponseValue:
     album, album_error = _require_album_payload(payload)
     if album_error is not None:
-        return _json_response(album_error)
+        return album_error
     requested_track_paths, track_error = _require_album_track_paths(album)
     if track_error is not None:
-        return _json_response(track_error)
+        return track_error
     find_problematic_album, find_albums = _repair_album_embedded_response_matchers(request, payload)
     queue_finalize_save_task = _asgi_bridge_queue_finalize_save_task_builder(request)
     get_state = lambda: _library_state(request)
@@ -2099,12 +2142,13 @@ def _repair_album_response(request: Request, payload: JsonDict, history_scope: H
         log_app_event=lambda config, logger, message, **extra: log_app_event(config, logger, message, history_scope=history_scope, **extra),
         structural_edit_fields=set(_STRUCTURAL_EDIT_FIELDS),
         edit_write_workers=_EDIT_WRITE_WORKERS,
+        structural_tag_edit_reservation=reservation,
     )
     if _is_selected_postgres_library_browse_request(request) and _has_repair_album_media_write_rows(payload):
         if "separate_release_keys" in selected_state:  # the handler's one write to the state it was given
             _library_state(request)["separate_release_keys"] = selected_state["separate_release_keys"]
         result = _selected_postgres_media_write_response(result)
-    return _json_response(result)
+    return result
 
 
 @router.post("/utilities/tag-editor/folder-files")
@@ -2442,6 +2486,11 @@ async def _run_edit_tags_payload(
         "narrow_tag_edit_intent": (
             lambda intent_id, unsaved_paths: PostgresTagEditIntentRepository(config).narrow_changes(
                 intent_id, unsaved_paths=unsaved_paths,
+            )
+        ),
+        "settle_failed_tag_edit_intent": (
+            lambda intent_id, left_alone: PostgresTagEditIntentRepository(config).settle_failed_save(
+                intent_id, left_alone=left_alone,
             )
         ),
         "mark_tag_edit_files_verified": (

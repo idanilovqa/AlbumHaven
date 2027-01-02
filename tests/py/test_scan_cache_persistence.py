@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+from tests.py.fake_server_cursor import NamedCursors
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +30,10 @@ class FakeCursor:
 
     def fetchall(self):
         return list(self._rows)
+
+    def fetchmany(self, size):
+        taken, self._rows = self._rows[:size], self._rows[size:]
+        return taken
 
     def fetchone(self):
         return self._rows[0] if self._rows else None
@@ -117,7 +122,7 @@ def test_load_separate_release_keys_accepts_dict_rows():
     assert _load_separate_release_keys(connection) == {"artist::album"}
 
 
-class FakeConnection:
+class FakeConnection(NamedCursors):
     def __init__(self, *, snapshot_rows=None, file_rows=None, bootstrap_ready=True, relation_ready=False):
         from music_app.services import relation_projection_postgres as relations
         from music_app.services import scoped_relation_projection as scoped
@@ -246,7 +251,7 @@ class FakeConnection:
             or normalized.startswith("select id,album_key from library.local_albums")
             or normalized.startswith("delete from library.local_relation_")
             or normalized.startswith("insert into library.local_relation_")
-            or normalized.startswith("with desired as")
+            or (normalized.startswith("select ") and " from library.local_relation_" in normalized and "order by" in normalized)
         ):
             return self.projection_connection.execute(sql, params)
         if "bootstrap_context_ready" in sql:
@@ -2592,7 +2597,7 @@ def test_postgres_cover_selection_rejects_stale_inventory_revision_after_lock_be
 
     events: list[str] = []
     publication_lock_sql = _normalized_sql(
-        scan_cache_persistence._inventory_publication_advisory_lock_sql()
+        scan_cache_persistence._inventory_publication_advisory_lock_sql(caller="cover_write")
     )
     inventory_revision_sql = _normalized_sql(
         scan_cache_persistence._load_inventory_mutation_revision_sql()
@@ -4670,8 +4675,9 @@ def test_postgres_scan_cache_adapter_loads_snapshot_without_file_cache_json(monk
     # One keyed page holds the whole (small) cache; the repeatable-read and index-walk settings come first.
     assert load_file_entries == [{"source": "runtime_scan_cache", "after": "", "limit": 5000}]
     assert [sql for sql, _params in connection.executed if sql.startswith("set ")] == [
-        "set transaction isolation level repeatable read, read only", "set local enable_seqscan = off"]
-    assert len(connection.executed) == 5
+        "set transaction isolation level repeatable read, read only",
+        "set local enable_seqscan = off", "set local enable_sort = off"]
+    assert len(connection.executed) == 6
 
 
 @pytest.mark.parametrize("physical_compilation", ["absent", None, True, False])
@@ -4919,11 +4925,12 @@ def test_postgres_scan_cache_load_uses_authoritative_private_path():
     assert file_cache[current_path]["path"] == current_path
 
 
-def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them(monkeypatch):
+def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_after_each(monkeypatch):
     from music_app.services import foreground_requests, scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
     paths = [f"C:/Library/Artist/Album/{index:02d}.mp3" for index in range(5)]
+    left_out = paths[1]  # a page's last file
     rows = [{"private_path": path, "file_entry": {
         "path": path, "album": "Album", "album_artist": "Artist", "artist": "Artist", "title": path,
     }} for path in paths]
@@ -4936,16 +4943,19 @@ def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them
 
     def execute(sql, params=None):
         if "private_path > %(after)s" in sql:
-            # The database's keyed page: the rows after the last path read, in path order, at most `limit`.
+            # The database's keyed page: at most `limit` files after the last one met, in path order; one the
+            # read leaves out is met and has no columns.
             page = [row for row in rows if row["private_path"] > params["after"]][:params["limit"]]
             pages.append((params["after"], [row["private_path"] for row in page]))
-            return FakeCursor(page)
+            return FakeCursor([{**({**row, "file_entry": None, "private_path": None}
+                                   if row["private_path"] == left_out else row), "walked_path": row["private_path"]}
+                               for row in page])
         return real_execute(sql, params)
 
     connection.execute = execute
     pauses = []
     monkeypatch.setattr(scan_cache_persistence, "_SNAPSHOT_PAGE_ROWS", 2)
-    monkeypatch.setattr(foreground_requests, "step_aside", lambda: pauses.append(len(pages)) or 0.0)
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda _wait: pauses.append(len(pages)) or 0.0)
     adapter = PostgresScanCacheAdapter(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
         connect=lambda _database_url: connection,
@@ -4953,9 +4963,9 @@ def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them
 
     file_cache, *_metadata = adapter.load_snapshot_strict("root-identity")
 
-    assert list(file_cache) == paths, "every entry once, in path order"
+    assert list(file_cache) == [path for path in paths if path != left_out], "every entry once, in path order"
     assert pages == [("", paths[0:2]), (paths[1], paths[2:4]), (paths[3], paths[4:5])]
-    assert pauses == [1, 2], "the scan steps aside between pages, not after the last"
+    assert pauses == [1, 2, 3], "a short page is one step"
 
 
 def test_postgres_scan_cache_adapter_ignores_mismatched_root_identity(monkeypatch):
@@ -5571,7 +5581,7 @@ def test_postgres_scan_cache_snapshot_seeds_missing_ratings_on_every_publication
     ]
 
 
-def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch):
+def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch, caplog):
     from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -5640,13 +5650,19 @@ def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(
         ],
     )
 
-    adapter.save_snapshot(
-        {},
-        "root-identity",
-        5.0,
-        publication_commit_guard=guard,
-    )
+    with caplog.at_level("INFO", logger=scan_cache_persistence.__name__):
+        adapter.save_snapshot(
+            {},
+            "root-identity",
+            5.0,
+            publication_commit_guard=guard,
+        )
 
+    # One line of counts and times when it ends; this one publishes no relations.
+    line, = [record.getMessage() for record in caplog.records if "Library publication files=" in record.getMessage()]
+    assert re.fullmatch(
+        r"Library publication files=0 albums=1 lock_wait_ms=\d+ lock_held_ms=\d+ "
+        r"facts_ms=0 entries_ms=0 search_tables_ms=0 gallery_ms=0", line), line
     assert events == [
         "album_inventory",
         "scan_snapshot",
@@ -5915,3 +5931,31 @@ def test_cover_selection_drops_a_stale_track_cover_size_unless_it_writes_the_new
     # The cover planner trusts a stored size only beside the cover it measured.
     assert "'local_cover_width'" in removed and "'local_cover_height'" in removed
     assert ("%(local_cover_width)s::integer" in file_entry_update) is include_local_dimensions
+
+
+def test_a_full_scans_publication_does_not_step_aside_for_a_save_that_waits_for_its_lock(monkeypatch):
+    """Covers saved meanwhile make it build the albums again, under the lock: it paused there for the requests in
+    flight, and one of them can be the save that waits for this lock."""
+    from music_app.services import foreground_requests, scan_cache_persistence
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    waits, revisions = [], iter((1, 2))
+    monkeypatch.setattr(scan_cache_persistence, "Jsonb", None)
+    monkeypatch.setattr(scan_cache_persistence, "_load_cover_mutation_revision", lambda _connection: next(revisions, 2))
+    monkeypatch.setattr(scan_cache_persistence, "_with_newer_cover_selections", lambda entries, _newer: dict(entries))
+    monkeypatch.setattr(foreground_requests, "busy", lambda: True)
+    monkeypatch.setattr(foreground_requests, "wait_until_idle", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(foreground_requests, "monotonic", iter(range(10_000)).__next__)
+
+    def build_albums(_file_cache, _selected_artists):
+        waits.append(foreground_requests.step_aside())
+        return []
+
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: FakeConnection(), build_albums=build_albums,
+    )
+    adapter.save_snapshot({}, "root-identity", 5.0)
+
+    assert waits[0] > 0, "before the lock it steps aside"
+    assert len(waits) > 1 and set(waits[1:]) == {0.0}

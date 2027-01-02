@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import cmath
 import math
+import statistics
 import struct
 import subprocess
 import sys
@@ -48,10 +49,18 @@ MAX_SHIFT = 240
 # Fewer numbers in common than this (about 20 seconds) prove nothing.
 MIN_OVERLAP = 160
 MIN_DISTINCT = 80
-# Measured on a real library: copies of one recording 0.94 to 0.99, a remix 0.83, an
-# orchestral version 0.68, unrelated songs about 0.50. Between the two limits nothing is decided.
+# Measured on 15,000 pairs of a real library: copies of one recording 0.88 to 1.0, a remix or the song without its
+# singer 0.78 to 0.92, unrelated songs about 0.55.
 SAME_RECORDING_LIKENESS = 0.92
 OTHER_RECORDING_LIKENESS = 0.86
+# Below the first limit the songs are compared in sections of about 15 seconds, each where it fits best nearby. A
+# transfer that runs a little faster is alike in every section; without its singer, a song is alike only in some.
+SECTION = 120
+SECTION_SHIFT = 16
+SAME_SECTIONS_LIKENESS = 0.90
+SAME_WORST_SECTION_LIKENESS = 0.88
+# Less alike than this as a whole, no two songs were one recording in sections.
+_SECTIONS_FROM = 0.70
 
 
 class FingerprintUnavailable(RuntimeError):
@@ -212,23 +221,55 @@ def likeness(first: bytes, second: bytes) -> float | None:
     """The part of two fingerprints' bits that agree where they line up best: 1.0 for the same sound, about a half
     for unrelated songs. None when there is too little to compare. The nearest starts are tried first, and the first
     that shows one recording ends the search."""
+    return _lined_up(first, second)[0]
+
+
+def _lined_up(first: bytes, second: bytes) -> tuple[float | None, int]:
+    """The likeness, and how many numbers later the first song starts where they line up best."""
     (a, a_count), (b, b_count) = _sounding(first), _sounding(second)
-    best = None
+    best, best_shift = None, 0
     for shift in sorted(range(-MAX_SHIFT, MAX_SHIFT + 1), key=abs):
         a_from, b_from = max(0, shift), max(0, -shift)
         shared = min(a_count - a_from, b_count - b_from)
         if shared < MIN_OVERLAP:
             continue
-        differing = ((a >> 32 * a_from ^ b >> 32 * b_from) & (1 << 32 * shared) - 1).bit_count()
-        best = max(best or 0.0, 1 - differing / (32 * shared))
+        alike = _alike(a, a_from, b, b_from, shared)
+        if best is None or alike > best:
+            best, best_shift = alike, shift
         if best >= SAME_RECORDING_LIKENESS:
             break
-    return best
+    return best, best_shift
+
+
+def _alike(a: int, a_from: int, b: int, b_from: int, count: int) -> float:
+    differing = ((a >> 32 * a_from ^ b >> 32 * b_from) & (1 << 32 * count) - 1).bit_count()
+    return 1 - differing / (32 * count)
+
+
+def _sections(first: bytes, second: bytes, shift: int) -> list[float]:
+    """How alike each section of the first song is to the second one, near where the whole songs line up."""
+    (a, a_count), (b, b_count) = _sounding(first), _sounding(second)
+    found = []
+    for start in range(max(0, shift), a_count - SECTION + 1, SECTION):
+        nearby = [_alike(a, start, b, other, SECTION)
+                  for other in range(start - shift - SECTION_SHIFT, start - shift + SECTION_SHIFT + 1)
+                  if 0 <= other <= b_count - SECTION]
+        if nearby:
+            found.append(max(nearby))
+    return found
 
 
 def same_recording(first: bytes, second: bytes) -> bool | None:
     """Whether two fingerprints are of one recording; None when they do not tell."""
-    alike = likeness(first, second) if first and second else None
-    if alike is None or OTHER_RECORDING_LIKENESS < alike < SAME_RECORDING_LIKENESS:
+    alike, shift = _lined_up(first, second) if first and second else (None, 0)
+    if alike is None:
         return None
-    return alike >= SAME_RECORDING_LIKENESS
+    if alike >= SAME_RECORDING_LIKENESS:
+        return True
+    if alike < _SECTIONS_FROM:
+        return False
+    sections = _sections(first, second, shift) or [alike]
+    middle = statistics.median(sections)
+    if middle >= SAME_SECTIONS_LIKENESS and min(sections) >= SAME_WORST_SECTION_LIKENESS:
+        return True
+    return False if middle <= OTHER_RECORDING_LIKENESS else None

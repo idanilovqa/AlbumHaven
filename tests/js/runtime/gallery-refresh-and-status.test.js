@@ -2749,6 +2749,9 @@ async function selectedStartupWithPendingRootTree() {
   context.scheduleBrowserTimeout = (callback) => { scheduled.push(callback); return scheduled.length; };
   const timers = [];
   context.setTimeout = (callback) => { timers.push(callback); return timers.length; };
+  const buildApiUrl = context.buildApiUrl;
+  context.buildApiUrl = (view, options = {}) => (options.payloadTier
+    ? `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier}` : buildApiUrl(view, options));
   context.state.view.selected_artist = 'Broadcast';
   const request = context.fetchAndRender('/view-data?artist=Broadcast', false, {
     startupRefresh: true,
@@ -2785,10 +2788,11 @@ test('the sidebar followup of a selected startup waits for its scope\'s publicat
   context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
   await flushMicrotasks();
   assert.equal(pendingRequests.length, 3);
-  assert.equal(pendingRequests[2].url, '/view-data?payload_tier=sidebar');
+  assert.equal(pendingRequests[2].url, '/view-data?artist=&payload_tier=artist_tree', 'the library\'s own tree read');
   const tree = [{ artist: 'Alpha', count: 2 }, { artist: 'Broadcast', count: 1 }];
-  pendingRequests[2].resolveWith({ artists_sidebar: tree, payload_tier: 'sidebar' });
-  await followups[1];
+  pendingRequests[2].resolveWith({ artists_sidebar: tree, payload_tier: 'artist_tree' });
+  for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks();
+  assert.equal(followups.length, 1, 'the start-up read itself is not repeated');
   assert.equal(context.startupMetrics.completed, 1);
   assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Alpha', 'Broadcast']);
   assert.equal(context.state.view.selected_artist, 'Broadcast');
@@ -2798,14 +2802,22 @@ test('the sidebar followup of a selected startup waits for its scope\'s publicat
   assert.equal(pendingRequests.length, 3, 'a tree that arrived waits for nothing');
 });
 
-test('a waiting root tree is not asked again for a view the user has since left', async () => {
-  // FTC-GALLERY-STARTUP-005Q: the tree of a view no longer shown would bring its selection back.
-  const { context, pendingRequests } = await selectedStartupWithPendingRootTree();
+test('the tree a start-up waited for never brings back an artist the user has since left', async () => {
+  // FTC-GALLERY-STARTUP-005Q: the start-up read of a view no longer shown is not repeated, as it would bring that
+  // view's selection back; the library's tree arrives under the view now shown.
+  const { context, pendingRequests, followups } = await selectedStartupWithPendingRootTree();
   context.state.ui.viewStateRevision = Number(context.state.ui.viewStateRevision || 0) + 1;
+  context.state.view = { ...context.state.view, selected_artist: 'Alpha' };
 
   context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
   await flushMicrotasks();
-  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests.length, 3);
+  assert.equal(pendingRequests[2].url, '/view-data?artist=&payload_tier=artist_tree');
+  pendingRequests[2].resolveWith({ artists_sidebar: [{ artist: 'Alpha' }, { artist: 'Broadcast' }] });
+  for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks();
+  assert.equal(followups.length, 1);
+  assert.equal(context.state.view.selected_artist, 'Alpha');
+  assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Alpha', 'Broadcast']);
 });
 
 test('fetchAndRender completes startup refresh after sidebar hydration when no followup endpoint is present', async () => {
@@ -9484,57 +9496,73 @@ test('request capture: the artist tree reads again only when its own revision mo
 // Owner 2026-12-16 ("All recs"): a root tree whose scope is not yet published waits for its publication, carried
 // by the status poll it already runs: one tree request per publication, none per poll, no retry and no timer.
 test('request capture: a pending root tree asks again once per publication, never per poll', async () => {
-  const id = 'js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree';
-  const pending = (revision) => jsonResponse(
-    { ok: false, code: 'gallery_projection_pending', publication_revision: String(revision) }, { status: 503 });
-  const waitForPublication = async (session) => {
-    const { context } = session.gallery;
-    context.state.ui.rootArtistTreeDeferred = true;
-    session.answer = () => pending(session.publication);
-    await context.loadDeferredRootArtistTree();
-    await settleRequests();
-    assert.equal(context.artistTreeAwaitsPublication('deferred-root'), true);
-  };
-  const poll = async (session) => {
-    const { context } = session.gallery;
-    context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: String(session.publication) });
-    await context.loadDeferredRootArtistTree();
-    await settleRequests();
-  };
-  await measureInteractionContract(id, {
-    setup(artists) {
-      const tree = Array.from({ length: artists }, (_, index) => ({ artist: `Artist ${index}` }));
-      const session = { publication: 3, tree };
-      session.gallery = capturedGallery((url) => session.answer(url));
-      session.gallery.context.state.view = { surface_request: 'albums', query: '', selected_artist: '', artists_sidebar: [] };
-      return session;
-    },
-    async act(session) {
-      const { gallery } = session;
-      const { context } = gallery;
-      const pass = await capturedPass(gallery, async () => {
+  // The two ways a page comes to wait for the tree: the library's own page, and an artist's page, whose start-up read
+  // once waited beside the library's (two reads before the publication and two at it).
+  for (const artistPage of [false, true]) {
+    const id = 'js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree';
+    const pending = (revision) => jsonResponse(
+      { ok: false, code: 'gallery_projection_pending', publication_revision: String(revision) }, { status: 503 });
+    const waitForPublication = async (session) => {
+      const { context } = session.gallery;
+      session.answer = () => pending(session.publication);
+      if (artistPage) {
+        context.state.view = { ...context.state.view, selected_artist: 'Artist 0' };
+        await context.fetchAndRender('/view-data?surface=albums&payload_tier=sidebar', false, {
+          startupRefresh: true, preserveScroll: true, startupHydrationTier: 'sidebar',
+          retainMountedSelectedViewState: { ...context.state.view }, skipPendingViewTransition: true,
+        });
+      } else {
+        context.state.ui.rootArtistTreeDeferred = true;
+        await context.loadDeferredRootArtistTree();
+      }
+      await settleRequests();
+      assert.equal(context.artistTreeAwaitsPublication('deferred-root'), true);
+    };
+    const poll = async (session) => {
+      const { context } = session.gallery;
+      context.state.status = { ...context.state.status, artist_tree_revision: String(session.publication) };
+      context.state.ui.pendingArtistTreeRefresh = true;
+      context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: String(session.publication) });
+      await context.loadDeferredRootArtistTree();
+      await context.refreshArtistTreeAfterInventoryMutation(session.publication);
+      await settleRequests();
+    };
+    await measureInteractionContract(id, {
+      setup(artists) {
+        const tree = Array.from({ length: artists }, (_, index) => ({ artist: `Artist ${index}` }));
+        const session = { publication: 3, tree };
+        session.gallery = capturedGallery((url) => session.answer(url));
+        session.gallery.context.state.view = { surface_request: 'albums', query: '', selected_artist: '', artists_sidebar: [] };
+        return session;
+      },
+      async act(session) {
+        const { gallery } = session;
+        const { context } = gallery;
+        const pass = await capturedPass(gallery, async () => {
+          await waitForPublication(session);
+          await poll(session);
+          session.answer = () => jsonResponse({ artists_sidebar: session.tree, artist_count: session.tree.length });
+          session.publication += 1;
+          await poll(session);
+        });
+        assert.deepEqual(pass.requests.map(url => new URL(url, 'http://localhost').searchParams.get('payload_tier')),
+          [artistPage ? 'sidebar' : 'artist_tree', 'artist_tree'],
+          'the miss, then one read for the publication; nothing for the poll before it');
+        assert.equal(context.state.view.artists_sidebar.length, session.tree.length);
+        assert.equal(gallery.timers.length, 0, 'no retry or give-up timer');
+        return pass;
+      },
+      // Polls report the same publication while the scope is still unpublished: the waiting tree asks nothing.
+      async unrelatedChange(session, polls) {
+        const { gallery } = session;
         await waitForPublication(session);
-        await poll(session);
-        session.answer = () => jsonResponse({ artists_sidebar: session.tree, artist_count: session.tree.length });
-        session.publication += 1;
-        await poll(session);
-      });
-      assert.deepEqual(pass.requests.map(url => new URL(url, 'http://localhost').searchParams.get('payload_tier')),
-        ['artist_tree', 'artist_tree'], 'the miss, then one read for the publication; nothing for the poll before it');
-      assert.equal(context.state.view.artists_sidebar.length, session.tree.length);
-      assert.equal(gallery.timers.length, 0, 'no retry or give-up timer');
-      return pass;
-    },
-    // Polls report the same publication while the scope is still unpublished: the waiting tree asks nothing.
-    async unrelatedChange(session, polls) {
-      const { gallery } = session;
-      await waitForPublication(session);
-      const before = gallery.capture.requests.length;
-      for (let move = 1; move <= polls; move += 1) await poll(session);
-      assert.equal(gallery.context.artistTreeAwaitsPublication('deferred-root'), true);
-      return { requests: gallery.capture.urls().slice(before) };
-    },
-  });
+        const before = gallery.capture.requests.length;
+        for (let move = 1; move <= polls; move += 1) await poll(session);
+        assert.equal(gallery.context.artistTreeAwaitsPublication('deferred-root'), true);
+        return { requests: gallery.capture.urls().slice(before) };
+      },
+    });
+  }
 });
 
 // Owner 2026-12-19 (question 13): the start-up tree read of a scope not yet published is the library view's own
@@ -9588,6 +9616,128 @@ test('a pending start-up tree waits for its publication across a navigation, the
   // The published tree replaces the preview rows the click kept, which the sidebar lists before the view's own.
   assert.deepEqual(context.state.gallery.sidebarArtistsOverride.map(item => item.artist), ['Northlight', 'Other']);
   assert.equal(context.state.view.selected_artist, 'Northlight');
+});
+
+// A page opened on an artist reads the library's tree after its gallery, keeping what it shows. While that tree is not
+// yet published it is the library's own wait too: one owner, so one read before the publication and one at it, and that
+// owner does all the start-up read did (FTC-GALLERY-PUBLICATION-001: a wait of its own beside it asked for the tree twice).
+const pendingTree = revision => ({ status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: revision });
+const publishedTree = {
+  artists_sidebar: [{ artist: 'Northlight' }, { artist: 'Other' }], artists_sidebar_start: 0, artist_count: 2,
+  show_all_artists_sidebar_link: true, inventory_mutation_revision: 12,
+};
+async function artistPageWaitingForTheTree() {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => 1;
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  context.state.view = {
+    ...context.state.view, query: '', selected_artist: 'Northlight', artists_sidebar: [{ artist: 'Northlight' }],
+    show_all_artists_sidebar_link: false,
+  };
+  context.state.status = { ...context.state.status, artist_tree_revision: '6', inventory_mutation_revision: 11 };
+  context.state.ui.appliedArtistTreeRevision = '6';
+  const load = context.fetchAndRender('/view-data?surface=albums&payload_tier=sidebar', false, {
+    startupRefresh: true,
+    preserveScroll: true,
+    startupHydrationTier: 'sidebar',
+    retainMountedSelectedViewState: { ...context.state.view },
+    skipPendingViewTransition: true,
+  });
+  pendingRequests[0].resolveWith(pendingTree('0'));
+  assert.equal(await load, false);
+  const settle = async () => { for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks(); };
+  return {
+    context, calls, pendingRequests, settle,
+    urls: () => calls.fetchRequests.map(request => request.url),
+    // What a status poll asks of the tree, in its order; `between` is the gallery's own refresh.
+    async poll(revision, between = () => {}) {
+      if (revision !== '0') context.state.status = { ...context.state.status, artist_tree_revision: '7' };
+      context.state.ui.pendingArtistTreeRefresh = context.state.ui.appliedArtistTreeRevision !== context.state.status.artist_tree_revision;
+      context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: revision });
+      await between();
+      void context.loadDeferredRootArtistTree().catch(() => {});
+      if (context.state.ui.pendingArtistTreeRefresh) void context.refreshArtistTreeAfterInventoryMutation(12);
+      await settle();
+    },
+  };
+}
+
+test('an artist page whose tree is not yet published reads it once before the publication and once at it', async () => {
+  const page = await artistPageWaitingForTheTree();
+  const { context, pendingRequests } = page;
+  for (let poll = 0; poll < 3; poll += 1) await page.poll('0');
+  assert.deepEqual(page.urls(), ['/view-data?surface=albums&payload_tier=sidebar'], 'polls before the publication ask nothing');
+  assert.equal(context.startupMetrics.completed, 0);
+
+  // The poll that reports the publication asks before its own gallery refresh, so the start-up does not end after it.
+  await page.poll('1', () => assert.equal(pendingRequests.length, 2, 'asked at once'));
+  assert.deepEqual(page.urls().slice(1), ['/view-data?artist=&payload_tier=artist_tree']);
+  pendingRequests[1].resolveWith(publishedTree);
+  await page.settle();
+  await page.poll('1');
+  assert.equal(pendingRequests.length, 2, 'the tree just read is not read again for the library change that came with it');
+
+  assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['Northlight', 'Other']);
+  assert.equal(context.state.view.selected_artist, 'Northlight');
+  assert.equal(context.state.view.show_all_artists_sidebar_link, true);
+  assert.equal(context.state.ui.appliedArtistTreeRevision, '7');
+  assert.equal(context.state.ui.appliedArtistTreeInventoryMutationRevision, 12);
+  assert.equal(context.startupMetrics.completed, 1, 'the tree ends the start-up');
+});
+
+test('a publication that fails, and one that comes later still, leave an artist page one read each', async () => {
+  const page = await artistPageWaitingForTheTree();
+  const { context, pendingRequests } = page;
+  await page.poll('1');
+  pendingRequests[1].resolveWith({ status: 500, responseOk: false, ok: false, error: 'broken' });
+  await page.settle();
+  assert.equal(context.startupMetrics.completed, 0);
+  await page.poll('1');
+  assert.equal(pendingRequests.length, 3, 'the next poll asks again after an error');
+  pendingRequests[2].resolveWith(pendingTree('1'));
+  await page.settle();
+  await page.poll('1');
+  assert.equal(pendingRequests.length, 3, 'still being prepared: no read until a later publication');
+  await page.poll('2', () => assert.equal(pendingRequests.length, 4, 'asked at once again'));
+  pendingRequests[3].resolveWith(publishedTree);
+  await page.settle();
+  assert.equal(pendingRequests.length, 4);
+  assert.equal(context.startupMetrics.completed, 1);
+});
+
+for (const [name, view] of [
+  ['another artist', { selected_artist: 'Other' }],
+  ['Home', { selected_artist: '' }],
+  ['a search', { selected_artist: '', query: 'north' }],
+]) {
+  test(`${name} opened while an artist page waits for its tree keeps the wait: one read, and the start-up ends`, async () => {
+    const page = await artistPageWaitingForTheTree();
+    const { context, pendingRequests } = page;
+    if (view.query) context.state.ui.preSearchView = { ...context.state.view };
+    context.state.ui.viewStateRevision = Number(context.state.ui.viewStateRevision || 0) + 1;
+    context.state.view = { ...context.state.view, ...view };
+    await page.poll('1');
+    assert.deepEqual(page.urls().slice(1), ['/view-data?artist=&payload_tier=artist_tree']);
+    pendingRequests[1].resolveWith(publishedTree);
+    await page.settle();
+    const listed = view.query ? context.state.ui.preSearchView : context.state.view;
+    assert.deepEqual(listed.artists_sidebar.map(item => item.artist), ['Northlight', 'Other']);
+    assert.equal(context.state.view.selected_artist, view.selected_artist);
+    assert.equal(context.startupMetrics.completed, 1);
+    assert.equal(pendingRequests.length, 2);
+  });
+}
+
+test('new Sources chosen while an artist page waits for its tree add no second read at the publication', async () => {
+  const page = await artistPageWaitingForTheTree();
+  const { context, pendingRequests } = page;
+  const change = context.fetchAndRender('/view-data?surface=albums&payload_tier=sidebar&category=hoard', false, {
+    preserveScroll: true, retainMountedSelectedViewState: { ...context.state.view }, skipPendingViewTransition: true,
+  });
+  pendingRequests[1].resolveWith(pendingTree('0'));
+  await change;
+  await page.poll('1');
+  assert.deepEqual(page.urls().slice(2), ['/view-data?artist=&payload_tier=artist_tree'], 'the library wait reads it for the Sources now chosen');
 });
 
 // The published root tree arrives as its first window (0374): rows an artist opened meanwhile kept are dropped, not
@@ -9901,4 +10051,393 @@ test('request capture: an exact search outside the held window reads the window 
       return { requests };
     },
   });
+});
+
+// A saved cover's named event: the gallery holds `size` albums, one of them saved.
+function coverSaveGallery(size, { open = false } = {}) {
+  const { context } = createContext();
+  const albums = Array.from({ length: size }, (_unused, index) => ({ key: `album-${index}`, album_id: index + 1 }));
+  const calls = { reads: [], batches: [], viewReloads: 0, shown: [], polls: 0, dropped: [] };
+  context.state.view.artist_groups = [{ artist: 'Artist', albums }];
+  context.state.utility.loaded = false;
+  context.state.ui.pendingInventoryMutationViewRefresh = false;
+  context.state.modalReleases = open ? [albums[0]] : [];
+  context.state.modalReleaseIndex = 0;
+  Object.assign(context, {
+    scheduleBrowserTimeout: () => { calls.polls += 1; return calls.polls; },
+    getAlbumRequestKey: (album) => String(album?.key || ''),
+    getTrackModalElements: () => ({ overlay: { hidden: !open } }),
+    listHeldAlbums: () => new Set(context.state.view.artist_groups.flatMap((group) => group.albums)),
+    albumRequiresHydration: () => false,
+    hasPendingTagEditViewMutations: () => false,
+    albumDetailsAnswerIsComplete: (album) => album?.tracks?.length > 0,
+    invalidateAllHydratedTrackModalAlbumDetails: (revision, keys = []) => { calls.dropped.push([revision, [...keys]]); },
+    loadTrackModalAlbumDetails: async (key, options) => {
+      calls.reads.push([key, options.albumId, options.canonicalRefresh]);
+      return { key, cover_ref: 'new', tracks: [{}] };
+    },
+    showSavedAlbumCovers: (covers) => calls.shown.push(...[...covers].map(([key, album]) => [key, album.cover_ref])),
+    fetch: async (url) => {
+      calls.batches.push(url);
+      const ids = url.split('?ids=')[1].split(',').map(Number);
+      return { ok: true, json: async () => ({ ok: true, covers: ids.map((id) => ({ album_id: id, cover_ref: `new-${id}` })) }) };
+    },
+  });
+  const reloads = () => context.state.ui.pendingInventoryMutationViewRefresh === true;
+  return { context, calls, reloads };
+}
+
+test('a saved cover costs one album read whatever the gallery holds, open or not', async () => {
+  for (const size of [3, 30000]) {
+    for (const open of [false, true]) {
+      const { context, calls, reloads } = coverSaveGallery(size, { open });
+      await context.refreshAlbumsAfterCoverSave(['album-0']);
+      assert.deepEqual(calls.reads, [['album-0', 1, true]], `${size} albums, open=${open}`);
+      assert.deepEqual(calls.shown, [['album-0', 'new']]);
+      assert.deepEqual(calls.dropped, [[0, ['album-0', 'album-0']]], 'other albums keep their loaded details');
+      assert.equal(calls.polls, 1, 'Problematic Files still follows with the status');
+      assert.equal(reloads(), false);
+    }
+  }
+});
+
+test('a saved cover of an album the page does not hold reads nothing, and its kept details go', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  await context.refreshAlbumsAfterCoverSave(['elsewhere']);
+  assert.deepEqual([calls.reads, calls.dropped, reloads()], [[], [[0, ['elsewhere']]], false]);
+});
+
+for (const [name, arrange, keys = ['album-0']] of [
+  ['a scan', (context) => { context.state.status = { scan_in_progress: true }; }],
+  ['a scan during a cover run', (context) => { context.state.status = { scan_in_progress: true, covers_in_progress: true }; }],
+  ['a view still loading', (context) => { context.state.busy = true; }],
+  ['a tag edit still saving', (context) => { context.hasPendingTagEditViewMutations = () => true; }],
+  ['a custom collection', (context) => { context.state.ui.nonAlbumCollectionName = 'Night'; }],
+  ['an artist about to open', (context) => { context.state.ui.pendingSidebarSelectedArtist = 'Other'; }],
+]) {
+  test(`${name}: a saved cover loads the whole view as before`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    arrange(context);
+    await context.refreshAlbumsAfterCoverSave(keys);
+    assert.deepEqual([calls.reads, calls.shown, reloads()], [[], [], true]);
+  });
+}
+
+for (const size of [3, 30000]) {
+  test(`covers of several of ${size} albums cost one request, and no view`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(size);
+    await context.refreshAlbumsAfterCoverSave(['album-0', 'elsewhere', 'album-2']);
+    assert.deepEqual(calls.batches, ['/album-covers?ids=1,3']);
+    assert.deepEqual([calls.reads, calls.shown, reloads()], [[], [['album-0', 'new-1'], ['album-2', 'new-3']], false]);
+  });
+}
+
+test('the open album among several changed ones is read with its details, the others in one request', async () => {
+  const { context, calls, reloads } = coverSaveGallery(5, { open: true });
+  await context.refreshAlbumsAfterCoverSave(['album-0', 'album-1', 'album-2']);
+  assert.deepEqual([calls.batches, calls.reads], [['/album-covers?ids=2,3'], [['album-0', 1, true]]]);
+  assert.deepEqual([calls.shown, reloads()], [[['album-1', 'new-2'], ['album-2', 'new-3'], ['album-0', 'new']], false]);
+});
+
+test('one request names a hundred albums; one more loads the whole view', async () => {
+  for (const [changed, requests, whole] of [[100, 1, false], [101, 0, true]]) {
+    const { context, calls, reloads } = coverSaveGallery(200);
+    await context.refreshAlbumsAfterCoverSave(Array.from({ length: changed }, (_unused, index) => `album-${index}`));
+    assert.deepEqual([calls.batches.length, reloads()], [requests, whole], `${changed} changed albums`);
+  }
+});
+
+for (const [name, answer] of [
+  ['fails', { ok: false, json: async () => ({ ok: false }) }],
+  ['is an older server\'s', { ok: false, json: async () => { throw new Error('not JSON'); } }],
+  ['leaves an album out', { ok: true, json: async () => ({ ok: true, covers: [{ album_id: 1, cover_ref: 'new-1' }] }) }],
+]) {
+  test(`several changed covers whose answer ${name} load the whole view and draw nothing`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    context.fetch = async () => answer;
+    await context.refreshAlbumsAfterCoverSave(['album-0', 'album-1']);
+    assert.deepEqual([calls.shown, reloads()], [[], true]);
+  });
+}
+
+test('several changed covers of which the page holds one without an id load the whole view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  delete context.state.view.artist_groups[0].albums[1].album_id;
+  await context.refreshAlbumsAfterCoverSave(['album-0', 'album-1']);
+  assert.deepEqual([calls.batches, reloads()], [[], true]);
+});
+
+// Status answers of one page around a cover run; the live stream counts `live.changes`.
+function coverRunPage(size, { liveStream = true } = {}) {
+  const page = coverSaveGallery(size);
+  const { context, calls } = page;
+  const live = { changes: 0 };
+  const answerCovers = context.fetch;
+  context.state.view.selected_artist = 'Artist';
+  context.state.status = {};
+  context.renderLibraryLoader = () => {};
+  Object.assign(context, {
+    liveCoverChangesSeen: () => (liveStream ? live.changes : null),
+    refreshCurrentViewAfterBackgroundCompletion: async () => { calls.viewReloads += 1; return true; },
+  });
+  let revision = 1;
+  async function status(running, { changed = false } = {}) {
+    if (changed) revision += 1;
+    const answer = { covers_in_progress: running, covers_outcome: running ? 'running' : 'completed',
+      covers_change_revision: revision, scan_in_progress: false, relations_in_progress: false, live_events_head: 1 };
+    context.fetch = async (url) => (String(url).startsWith('/album-covers')
+      ? answerCovers(url) : { ok: true, json: async () => answer });
+    await context.pollStatus();
+    await flushMicrotasks();
+  }
+  async function named(keys) {
+    live.changes += 1;
+    await context.refreshAlbumsAfterCoverSave(keys);
+  }
+  return { ...page, status, named };
+}
+
+for (const size of [3, 30000]) {
+  test(`a cover run over ${size} albums reads the changed ones once, at its end, and never the view`, async () => {
+    const { calls, reloads, status, named } = coverRunPage(size);
+    await status(false);
+    await status(true);
+    await named(['album-0']);
+    await named(['album-2', 'elsewhere']);
+    await status(true);
+    assert.deepEqual([calls.batches, calls.shown], [[], []], 'nothing is read while the run is on');
+    await status(false, { changed: true });
+    await status(false);
+    assert.deepEqual(calls.batches, ['/album-covers?ids=1,3']);
+    assert.deepEqual(calls.shown, [['album-0', 'new-1'], ['album-2', 'new-3']]);
+    assert.deepEqual([calls.viewReloads, reloads()], [0, false]);
+  });
+}
+
+// FTC-COVERS-076: a scan's second commit reaches the page after the reload that followed the scan, while its cover
+// search runs. The reload it asks for must not wait for the search's end: until then it refused every named cover.
+test('an inventory change during a cover run is shown at once, and the covers named later cost one request', async () => {
+  const { context, calls, reloads, status, named } = coverRunPage(3);
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+  await status(false);
+  await status(true);
+  context.requestLibraryChangeViewRefresh(6);
+  await status(true);
+  assert.deepEqual([calls.viewReloads, reloads()], [1, false], 'the change waits for the cover run');
+  await named(['album-0']);
+  await named(['album-1']);
+  await status(true);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual(calls.batches, ['/album-covers?ids=1,2']);
+  assert.deepEqual([calls.reads, calls.viewReloads, reloads()], [[], 1, false]);
+});
+
+// Every other reload of the page after a change goes through this one call, so what it keeps, a reload during a cover
+// run keeps too: the scroll offset ('preserveScroll root window refresh asks the gallery to hold its scroll offset',
+// 'same-query preserve-scroll response retains mounted children for scroll deferral'), an open menu ('fetchAndRender
+// keeps an open gallery options menu through a background reconciliation'), typed text ('renderView preserves the
+// local draft query instead of overwriting it from the committed view') and the open album (asserted here).
+test('a reload during a cover run is the very reload an idle page makes', async () => {
+  const seen = [];
+  for (const running of [false, true]) {
+    const { context, status } = coverRunPage(3);
+    const reload = { options: [], openAlbumReads: 0 };
+    context.refreshCurrentViewAfterBackgroundCompletion = async (options) => { reload.options.push({ ...options }); return true; };
+    context.refreshOpenTrackModalAfterInventoryMutation = async () => { reload.openAlbumReads += 1; return true; };
+    await status(false);
+    await status(running);
+    context.requestLibraryChangeViewRefresh(6);
+    await status(running);
+    seen.push(reload);
+  }
+  assert.deepEqual(seen[0], { options: [{ preserveScroll: true, restartIfSameUrl: true }], openAlbumReads: 1 });
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+// What the page shows or does must not turn the covers a search finds into view loads, one after another.
+for (const [name, during, atEnd, end] of [
+  ['at rest', () => {}, () => {}, { batches: 1, views: 0 }],
+  ['still loading a view', (context) => { context.state.busy = true; }, (context) => { context.state.busy = false; },
+    { batches: 1, views: 0 }],
+  ['saving a tag edit', (context) => { context.hasPendingTagEditViewMutations = () => true; },
+    (context) => { context.hasPendingTagEditViewMutations = () => false; }, { batches: 1, views: 0 }],
+  ['showing a custom collection', (context) => { context.state.ui.nonAlbumCollectionName = 'Night'; }, () => {},
+    { batches: 0, views: 1 }],
+]) {
+  for (const size of [100, 30000]) {
+    test(`100 covers found one by one among ${size} albums on a page ${name}: no view load during the search`, async () => {
+      const { context, calls, status, named } = coverRunPage(size);
+      context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+      await status(false);
+      await status(true);
+      during(context);
+      for (let found = 0; found < 100; found += 1) {
+        await named([`album-${found}`]);
+        await status(true);
+      }
+      assert.deepEqual([calls.batches.length, calls.reads.length, calls.viewReloads], [0, 0, 0], 'during the search');
+      atEnd(context);
+      await status(false, { changed: true });
+      await status(false);
+      await status(false);
+      assert.deepEqual({ batches: calls.batches.length, views: calls.viewReloads }, end);
+      assert.equal(calls.reads.length, 0);
+    });
+  }
+}
+
+test('other changes during a cover run load the view once each, and the covers found meanwhile none', async () => {
+  const { context, calls, status, named } = coverRunPage(30000);
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+  await status(false);
+  await status(true);
+  for (let found = 0; found < 60; found += 1) {
+    if (found % 20 === 10) context.requestLibraryChangeViewRefresh(found);
+    await named([`album-${found}`]);
+    await status(true);
+  }
+  assert.deepEqual([calls.batches.length, calls.viewReloads], [0, 3]);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual([calls.batches.length, calls.reads.length, calls.viewReloads], [1, 0, 3]);
+});
+
+test('a cover run that changed only albums this page does not hold reads nothing', async () => {
+  const { calls, reloads, status, named } = coverRunPage(3);
+  await status(true);
+  await named(['elsewhere']);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual([calls.batches, calls.reads, calls.viewReloads, reloads()], [[], [], 0, false]);
+});
+
+test('a cover run whose change arrives after its end is not answered with the whole view', async () => {
+  const { calls, status, named } = coverRunPage(3);
+  await status(true);
+  await status(false, { changed: true });
+  await named(['album-0', 'album-1']);
+  await status(false);
+  assert.deepEqual([calls.batches, calls.viewReloads], [['/album-covers?ids=1,2'], 0]);
+});
+
+test('a run\'s last album, named while the others are read, is read beside them without the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(4);
+  const answerCovers = context.fetch;
+  let answer;
+  context.fetch = (url) => new Promise((resolve) => { answer = () => resolve(answerCovers(url)); });
+  const run = context.refreshAlbumsAfterCoverSave(['album-0', 'album-1']);
+  await context.refreshAlbumsAfterCoverSave(['album-3']);
+  answer();
+  await run;
+  assert.deepEqual([calls.shown, reloads()], [[['album-3', 'new'], ['album-0', 'new-1'], ['album-1', 'new-2']], false]);
+});
+
+test('a cover run that changed covers and named none loads the whole view once, one status answer later', async () => {
+  const { calls, status } = coverRunPage(3);
+  await status(false);
+  await status(true);
+  await status(false, { changed: true });
+  assert.equal(calls.viewReloads, 0);
+  await status(false);
+  await status(false);
+  assert.equal(calls.viewReloads, 1);
+});
+
+test('without a live stream a cover run that changed covers loads the whole view at its end', async () => {
+  const { calls, status } = coverRunPage(3, { liveStream: false });
+  await status(false);
+  await status(true);
+  await status(false, { changed: true });
+  await status(false);
+  assert.equal(calls.viewReloads, 1);
+});
+
+for (const [name, answer] of [
+  ['fails', async () => { throw new Error('unreachable'); }],
+  ['comes from the device copy', async (key) => ({ key, tracks: [{}], fromDeviceCopy: true })],
+  ['holds no tracks yet', async (key) => ({ key, tracks: [] })],
+]) {
+  test(`a saved cover whose album read ${name} loads the whole view as before`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    context.loadTrackModalAlbumDetails = answer;
+    await context.refreshAlbumsAfterCoverSave(['album-0']);
+    assert.deepEqual([calls.shown, reloads()], [[], true]);
+  });
+}
+
+test('an album whose page key carries its year is found by its stored key, and its siblings load the view', async () => {
+  const one = coverSaveGallery(3);
+  one.context.state.view.artist_groups[0].albums[0].key = 'album-0::year::1999';
+  await one.context.refreshAlbumsAfterCoverSave(['album-0']);
+  assert.deepEqual([one.calls.shown, one.reloads()], [[['album-0::year::1999', 'new']], false]);
+
+  const two = coverSaveGallery(3);
+  two.context.state.view.artist_groups[0].albums[0].key = 'album-0::year::1999';
+  two.context.state.view.artist_groups[0].albums[1].key = 'album-0::year::2004';
+  await two.context.refreshAlbumsAfterCoverSave(['album-0']);
+  assert.deepEqual([two.calls.reads, two.reloads()], [[], true]);
+});
+
+// Holds each album read until the test answers it.
+function heldAlbumReads(context) {
+  const answers = [];
+  context.loadTrackModalAlbumDetails = (key) => new Promise((resolve) => {
+    answers.push((cover) => resolve({ key, cover_ref: cover, tracks: [{}] }));
+  });
+  return answers;
+}
+
+test('an album read that a later one overtook never shows its older cover: the view is loaded', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const first = context.refreshAlbumsAfterCoverSave(['album-0']);
+  const second = context.refreshAlbumsAfterCoverSave(['album-0']);
+  answers[1]('newer');
+  await second;
+  answers[0]('older');
+  await first;
+  assert.deepEqual(calls.shown, [['album-0', 'newer']]);
+  assert.equal(reloads(), true);
+});
+
+test('a cover drawn on this page during the read is asked for once more, without loading the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const refresh = context.refreshAlbumsAfterCoverSave(['album-0']);
+  context.state.ui.albumCoverMutationRevision = 1;
+  answers[0]('older');
+  await flushMicrotasks();
+  assert.deepEqual(calls.shown, []);
+  answers[1]('newer');
+  await refresh;
+  assert.deepEqual([calls.shown, answers.length, reloads()], [[['album-0', 'newer']], 2, false]);
+});
+
+test('a save of an album this page does not hold leaves another album\'s read alone', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const refresh = context.refreshAlbumsAfterCoverSave(['album-0']);
+  await context.refreshAlbumsAfterCoverSave(['elsewhere']);
+  answers[0]('new');
+  await refresh;
+  assert.deepEqual([calls.shown, reloads()], [[['album-0', 'new']], false]);
+});
+
+test('a release held under exactly the named key is read alone, beside its sibling of another year', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const { albums } = context.state.view.artist_groups[0];
+  albums[0].key = 'split::year::1999';
+  albums[1].key = 'split::year::2004';
+  await context.refreshAlbumsAfterCoverSave(['split::year::2004']);
+  assert.deepEqual([calls.shown, reloads()], [[['split::year::2004', 'new']], false]);
+});
+
+test('an album named without a year and held with and without one loads the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const { albums } = context.state.view.artist_groups[0];
+  albums[0].key = 'split';
+  albums[1].key = 'split::year::2004';
+  await context.refreshAlbumsAfterCoverSave(['split']);
+  assert.deepEqual([calls.shown, reloads()], [[], true]);
 });

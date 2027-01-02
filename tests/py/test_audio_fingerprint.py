@@ -58,6 +58,18 @@ def test_only_a_clear_likeness_decides(turned, same):
     assert sound.same_recording(song, _with_flips(song, turned)) is same
 
 
+def test_a_transfer_that_runs_faster_is_the_same_recording_and_one_without_its_singer_is_not():
+    song = _made_up(1, 900)
+    # One number is missing half way: as one piece the songs drift apart, section by section they agree.
+    faster = song[:4 * 480] + song[4 * 481:]
+    assert sound.likeness(song, faster) < sound.SAME_RECORDING_LIKENESS
+    assert sound.same_recording(song, faster) is True
+    # The same playing, with something else on top in a third of it.
+    other = song[:4 * 480] + _with_flips(song[4 * 480:4 * 780], 0.25) + song[4 * 780:]
+    assert sound.OTHER_RECORDING_LIKENESS < sound.likeness(song, other) < sound.SAME_RECORDING_LIKENESS
+    assert sound.same_recording(song, other) is None
+
+
 @pytest.mark.parametrize("other", [b"", _made_up(1, 100), bytes(4 * 400), sound._SILENT_NUMBER.to_bytes(4, "little") * 400])
 def test_too_little_sound_decides_nothing(other):
     # None, a few seconds, one steady hum and silence.

@@ -4,9 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class UpdaterTest {
+    @get:Rule
+    val temporary = TemporaryFolder()
 
     private class MemoryStore : UpdateStore {
         override var lastCheckedAtMs: Long? = null
@@ -47,7 +52,7 @@ class UpdaterTest {
         override fun cancelDownload() {
             cancelled++
         }
-        override fun inspect(done: (DownloadInspection) -> Unit) {
+        override fun inspect(manifest: UpdateManifest, done: (DownloadInspection) -> Unit) {
             inspectDone = done
         }
         override fun hasVerifiedApk() = verifiedApk
@@ -348,6 +353,36 @@ class UpdaterTest {
         ports.stageDone!!(StageResult.Staged(9))
         prepared!!()
         assertEquals(listOf(9), ports.committed)
+    }
+
+    /** One press of Update whose download left [files] in the app's folder, read as the app reads them. */
+    private fun updaterAfterDownloading(apk: ByteArray, vararg files: Pair<String, ByteArray>): Updater {
+        val updater = updater()
+        updater.check(1..1)
+        ports.fetch!!(FetchResult.Body(manifestJson("sha256" to sha256Hex(apk))))
+        updater.download { }
+        val folder = temporary.newFolder("updates")
+        files.forEach { (name, bytes) -> File(folder, name).writeBytes(bytes) }
+        ports.downloadDone!!(DownloadResult.Completed)
+        val manifest = (updater.state as UpdateState.Verifying).manifest
+        val (size, sha256) = takeDownloadedApk(folder, "update.apk", manifest, File(temporary.root, "taken.apk"), 1L shl 20)
+        ports.inspectDone!!(inspection(size, sha256))
+        return updater
+    }
+
+    @Test
+    fun `an incomplete file beside the complete download goes on to the install`() {
+        val apk = ByteArray(4096) { it.toByte() }
+        val updater = updaterAfterDownloading(apk, "update.apk" to apk.copyOf(1024).copyOf(4096), "update-1.apk" to apk)
+        assertEquals("installing", updater.state.wireName)
+    }
+
+    @Test
+    fun `a download that left only wrong files fails as one wrong file does`() {
+        val apk = ByteArray(4096) { it.toByte() }
+        val updater = updaterAfterDownloading(apk, "update.apk" to ByteArray(4096), "update-1.apk" to apk.reversedArray())
+        val failed = updater.state as UpdateState.Failed
+        assertEquals(UpdateError.VERIFICATION_FAILED to "hash_mismatch", failed.error to failed.reason)
     }
 
     @Test

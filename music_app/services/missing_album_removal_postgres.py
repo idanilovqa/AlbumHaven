@@ -68,7 +68,7 @@ class PostgresMissingAlbumRemovalService:
                 # resolve ownership after publication is locked, then publish the
                 # removal's relation journal before commit, so the gallery baseline
                 # never trails a removed album.
-                connection.execute(inventory_publication_advisory_lock_sql())
+                connection.execute(inventory_publication_advisory_lock_sql(caller="missing_album_removal"))
                 connection.execute(relation_projection_advisory_lock_sql())
                 gallery_context_before = gallery_projection_context(connection)
                 root_ids: list[str] = []

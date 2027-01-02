@@ -92,6 +92,9 @@ function allCardsShownAtMs(samples, { includeRemote }) {
 }
 
 test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
+  // It checks the candidate's and the saved picture; the gallery's covers would be read along with them for nothing.
+  test.use({ readsCoverBytes: 'when asked' });
+
   test('opens, renders a candidate, selects it, and accepts Save within the interaction budgets', async ({
     coverLookupActions,
     coverLookupLocalReport,

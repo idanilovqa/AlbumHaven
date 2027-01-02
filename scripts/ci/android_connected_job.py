@@ -9,7 +9,8 @@ fails the leg, and so does a test that ran without being selected.
 
     coverage                          every test carries an annotation some leg runs
     run --job ID --reports DIR        a leg's Gradle runs, its results kept under DIR, then verify
-    verify --job ID --results M=DIR   a leg whose runs ran elsewhere (the real-server script)
+    verify --job ID --results M=DIR   a leg whose runs ran elsewhere (the real-server script);
+                                      --class NAME: only that class of it was run
 """
 
 from __future__ import annotations
@@ -85,7 +86,9 @@ def discover(config: dict, module: str) -> list[tuple[str, set[str]]]:
 def selected(config: dict, run: dict) -> set[str]:
     tests = discover(config, run["module"])
     annotation = run.get("annotation")
-    return {name for name, annotations in tests if annotation is None or annotation in annotations}
+    chosen = {name for name, annotations in tests if annotation is None or annotation in annotations}
+    only = run.get("class")
+    return {name for name in chosen if name.partition("#")[0].rpartition(".")[2] == only} if only else chosen
 
 
 def results(directories: list[Path]) -> dict[str | None, dict[str, str]]:
@@ -278,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     verify = commands.add_parser("verify")
     verify.add_argument("--job", required=True)
     verify.add_argument("--results", required=True, action="append", help="module=DIR, repeatable")
+    verify.add_argument("--class", dest="only", help="the one test class that was run")
     args = parser.parse_args(argv)
     config = load_config()
     if args.command == "coverage":
@@ -289,7 +293,8 @@ def main(argv: list[str] | None = None) -> int:
         module, _, directory = value.partition("=")
         directories.setdefault(module, []).append(Path(directory))
     entry = job(config, args.job)
-    errors = [error for run in entry["runs"] for error in verify_run(config, run, directories.get(run["module"], []))]
+    runs = [{**run, "class": args.only} if args.only else run for run in entry["runs"]]
+    errors = [error for run in runs for error in verify_run(config, run, directories.get(run["module"], []))]
     return report(errors)
 
 

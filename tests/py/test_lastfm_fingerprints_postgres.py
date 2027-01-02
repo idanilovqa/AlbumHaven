@@ -197,3 +197,43 @@ def test_the_work_is_found_by_its_index(songs):
             "explain select track_file_id, attempts, due_at from integration.lastfm_track_fingerprints "
             "where due_at <= now() order by due_at, track_file_id limit 25").fetchall())
     assert "lastfm_track_fingerprints_due_idx" in plan and "Sort" not in plan
+
+
+def test_copies_of_one_file_are_one_recording_before_any_fingerprint_is_made(songs, monkeypatch):
+    first, second = _path(songs, songs.first[0]), _path(songs, songs.second[0])
+    digests = {first: b"one sound", second: b"one sound"}
+    monkeypatch.setattr(fingerprints, "audio_digest", digests.__getitem__)
+    # No fingerprint can be made: ffmpeg is not there.
+    monkeypatch.setattr("music_app.services.ffmpeg_runtime.resolve_ffmpeg_executable", lambda: None)
+    _ask(songs)
+    assert _run(songs) < fingerprints.IDLE_SECONDS
+    assert _recordings(songs) == 1 and _changed_artists(songs) == 1
+
+    # A changed file is read again, and until then says nothing.
+    digests[second] = b"another sound"
+    with songs.owner_connect() as connection:
+        connection.execute("update library.local_track_files set file_size_bytes = 2000 where private_path = %s", (second,))
+        connection.commit()
+    assert _recordings(songs) == 2
+    _run(songs)
+    assert _recordings(songs) == 2
+    assert {bytes(row["sound_hash"]) for row in _rows(songs).values()} == {b"one sound", b"another sound"}
+
+
+def test_a_drive_that_is_away_does_not_hold_up_the_other_files(songs, monkeypatch):
+    away, here = _path(songs, songs.first[0]), _path(songs, songs.second[0])
+
+    def digest(path):
+        if path == away:
+            raise FileNotFoundError(path)
+        return b"a sound"
+
+    monkeypatch.setattr(fingerprints, "audio_digest", digest)
+    monkeypatch.setattr(fingerprints, "DIGEST_FILES", 1)
+    monkeypatch.setattr("music_app.services.ffmpeg_runtime.resolve_ffmpeg_executable", lambda: None)
+    _ask(songs)
+    _run(songs)
+    _run(songs)
+    rows = _rows(songs)
+    assert rows[songs.first[0]]["sound_hash"] is None
+    assert bytes(rows[songs.second[0]]["sound_hash"]) == b"a sound"

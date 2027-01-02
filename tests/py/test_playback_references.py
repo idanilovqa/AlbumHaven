@@ -108,7 +108,7 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
                     "track_id": params[1], "program_id": params[2],
                     "media_source_id": params[3], "private_path": str(media),
                     "root_path": str(root), "sample_rate": resolved_sample_rate[0],
-                    "revision_sha256": "a" * 64,
+                    "revision_sha256": "a" * 64, "album_artist": "Band",
                 })
             return super().execute(sql, params)
 
@@ -134,14 +134,18 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
         "sample_rate": 44100,
         "revision_sha256": "a" * 64,
         "track_id": 41,
+        "album_artist": "Band",
     }
     assert service.resolve_listen_identity(actor, playback_ref) == {
         "library_track_id": "41",
+        "album_artist": "Band",
     }
     assert service.resolve(actor, playback_ref) == media
     # A player restored after a reload names its CUE track by its key alone, and gets the same segment.
     resolved_sample_rate[0] = 44_100
-    assert service.resolve_cue_track_segment(actor, "cue:logical") == service.resolve_segment(actor, playback_ref)
+    segment = service.resolve_segment(actor, playback_ref)
+    del segment["album_artist"]
+    assert service.resolve_cue_track_segment(actor, "cue:logical") == segment
     with pytest.raises(PlaybackContractError):
         service.resolve_cue_track_segment(actor, str(media))
 

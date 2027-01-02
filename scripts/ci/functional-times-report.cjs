@@ -14,6 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const ciTimes = require('./ci-times.cjs');
 const { cpuModel } = require('./cpu-sample.cjs');
 const { readShardBlobs } = require('./playwright-blob-timings.cjs');
 
@@ -61,12 +62,14 @@ function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes, memor
     laneCases.push({ tests, invocations: invocations.length });
   }
   const invocationSetup = median(invocationSetups);
+  // Two lanes side by side slow each other's setups, so a job of one lane keeps its own samples (ciTimes.setupSeconds).
+  const setupKey = (kind) => ciTimes.functionalSetupKey(kind, planned.lanes.length === 1);
   const longest = Math.max(0, ...laneCases.map((lane) => lane.tests + lane.invocations * (invocationSetup ?? 0)));
   return {
     run: String(run ?? ''), attempt: String(attempt ?? ''), job: `functional:${job}`, imageCase: 'usual', seconds: Math.round(seconds), units: [...units.values()],
     setups: {
-      ...(invocationSetup === null ? {} : { 'functional:invocation': Math.round(invocationSetup * 10) / 10 }),
-      'functional:job': Math.max(0, Math.round(seconds - longest)),
+      ...(invocationSetup === null ? {} : { [setupKey('invocation')]: Math.round(invocationSetup * 10) / 10 }),
+      [setupKey('job')]: Math.max(0, Math.round(seconds - longest)),
     },
     ...(memory ? { memory } : {}),
     ...(cpu ? { cpu } : {}),
@@ -81,7 +84,7 @@ function formatSummaryRow(plan, report) {
   const minutes = (seconds) => `${(seconds / 60).toFixed(1)} min`;
   const megabytes = (value) => (Number.isFinite(value) ? `${Math.round(value)} MB` : 'not sampled');
   return `| ${job} | ${planned.lanes.map((lane) => lane.name).join(', ')} | ${minutes(planned.predicted.usual)} | ${minutes(report.seconds)} `
-    + `| ${minutes(report.setups['functional:job'])} | ${megabytes(report.memory?.peakCommittedMb)} | ${megabytes(report.memory?.minAvailableMb)} |\n`;
+    + `| ${minutes(report.setups[ciTimes.functionalSetupKey('job', planned.lanes.length === 1)])} | ${megabytes(report.memory?.peakCommittedMb)} | ${megabytes(report.memory?.minAvailableMb)} |\n`;
 }
 
 // A local run's proof (plan-ci.cjs local-verify): each planned case of the lanes it ran (or only the named cases of a

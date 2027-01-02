@@ -11,9 +11,11 @@ function load({ owner = true, allowed = true, respond = async () => ({ ok: true,
   const requests = [];
   const toasts = [];
   const context = {
+    LASTFM_MARK_HTML: '<i></i>',
     console,
     URLSearchParams,
     escapeHtml: String,
+    hoverNoteAttributes: (note) => ` data-hover-note="${note}"`,
     window: { AlbumHavenCapabilities: { allows: () => allowed, isCurrentLibraryOwner: () => owner } },
     document: { querySelectorAll: () => [] },
     state: { modalReleases: [] },
@@ -47,6 +49,18 @@ test('love goes Off, Loved, Obsessed, Off and keeps the stars', async () => {
     ['/track-preferences', { track_ref: 'a.flac', track_preference: { rating: 4, love_tier: 'obsessed' } }],
     ['/track-preferences', { track_ref: 'a.flac', track_preference: { rating: 4, love_tier: 'off' } }],
   ]);
+});
+
+test('a page read that answers after a save with the value from before does not put it back', async () => {
+  const { context, plain, requests } = load();
+  context.noteTrackPreference('a.flac', { track_preference: { rating: null, love_tier: 'loved' } });
+  await context.cycleTrackLove({ dataset: { loveTrack: 'a.flac', loveTier: 'loved' } });
+  await context.cycleTrackLove({ dataset: { loveTrack: 'a.flac', loveTier: 'obsessed' } });
+  // The read began before the saves: it still says Loved.
+  const late = { track_preference: { rating: null, love_tier: 'loved' } };
+  assert.equal(context.noteTrackPreference('a.flac', late).love_tier, 'off');
+  await context.cycleTrackLove({ dataset: { loveTrack: 'a.flac', loveTier: 'off' } });
+  assert.equal(plain(requests).at(-1)[1].track_preference.love_tier, 'loved');
 });
 
 test('picks made during a save send only the last one, with both the stars and love', async () => {
@@ -120,6 +134,7 @@ function loadListens({ answer = {}, shown = true } = {}) {
   Object.assign(loaded.context, {
     getLocalStorageItem: () => (shown ? null : 'off'),
     setTimeout: (run) => timers.push(run),
+    clearTimeout: (id) => { if (id) timers[id - 1] = () => {}; },
   });
   return { ...loaded, timers };
 }
@@ -145,7 +160,7 @@ test('request capture: the cards and headers drawn together ask for their listen
         assert.equal(query.getAll('album').length, 40);
         assert.deepEqual(query.getAll('artist'), ['AC/DC: Live & Loud']);
       }
-      assert.match(context.galleryListensText('album', '900000'), />~1\.25M<span class="gallery-listens__word"> listens</);
+      assert.match(context.galleryListensText('album', '900000'), /<i><\/i>~1\.25M<span class="gallery-listens__word"> listens</);
       return { requests: requests.slice(before).map(([url]) => url) };
     },
   });
@@ -158,6 +173,18 @@ test('more places than one request may name are asked for in parts', async () =>
   await timers[1]();
   assert.deepEqual(requests.map(([url]) => url.match(/album=/g).length), [100, 30]);
   assert.equal(timers.length, 2);
+});
+
+test('an artist\'s listens lead to its page on Last.fm, or to the list of its pages', () => {
+  const { context } = loadListens();
+  Object.assign(context, { LASTFM_MARK_HTML: '<i></i>' });
+  vm.runInContext(`galleryListens.known.set('artist:One + Two', { plays: 1200, pages: ['One + Two/Three'] });
+    galleryListens.known.set('artist:Several', { plays: 1200, pages: ['Several', 'Several & Friends'] });
+    galleryListens.known.set('album:7', { plays: 1200, pages: ['Never'] });`, context);
+  assert.match(context.galleryListensText('artist', 'One + Two'),
+    /^<a class="gallery-listens__link" href="https:\/\/www\.last\.fm\/music\/One\+%2B\+Two%2FThree" target="_blank" rel="noopener noreferrer"/);
+  assert.match(context.galleryListensText('artist', 'Several'), /^<button type="button" class="gallery-listens__link" data-lastfm-pages="Several"/);
+  assert.match(context.galleryListensText('album', '7'), /^<span class="gallery-listens__number" data-hover-note="1,200 listens by everyone on Last\.fm"/);
 });
 
 test('listens switched off on the device, or a server without Last.fm, ask for nothing', async () => {
@@ -195,4 +222,72 @@ test('new numbers are asked for again for what is on screen, and complete the op
 
   context.refreshLastfmNumbers(['a::one']);
   assert.equal(refreshed.at(-1), 'open album');
+});
+
+test('opening an artist or album asks once for its Last.fm numbers, drawing it again does not', () => {
+  const { context, requests, plain, timers } = loadListens();
+  const later = () => timers.splice(0).forEach((run) => run());
+  context.noteLastfmVisit('artist', 'Band');
+  context.noteLastfmVisit('artist', 'Band');
+  assert.equal(requests.length, 0, 'not while the place is being opened');
+  later();
+  context.noteLastfmVisit('album_id', 7);
+  later();
+  context.noteLastfmVisit('album_id', 0);
+  context.noteLastfmVisit('album_id', 7);
+  later();
+  // Opened and left at once: no visit.
+  context.noteLastfmVisit('album_id', 8);
+  context.noteLastfmVisit('album_id', 0);
+  context.noteLastfmVisit('artist', '');
+  later();
+
+  const visit = '/lastfm-listens/visit';
+  assert.deepEqual(plain(requests), [[visit, { artist: 'Band' }], [visit, { album_id: 7 }], [visit, { album_id: 7 }]]);
+});
+
+test('opening the app, or looking at it again, asks for your new plays and loves; a hidden app asks for nothing', () => {
+  const { context, requests, plain } = load();
+  context.document.visibilityState = 'hidden';
+  context.noteAppOpened();
+  assert.equal(requests.length, 0);
+  context.document.visibilityState = 'visible';
+  context.noteAppOpened();
+  assert.deepEqual(plain(requests), [['/lastfm-listens/visit', { app: true }]]);
+});
+
+test('the app asks a few seconds after it opens or comes back, and not at all when it was left meanwhile', () => {
+  const { context, requests, timers } = loadListens();
+  context.clearTimeout = () => {};
+  context.document.visibilityState = 'visible';
+  context.noteAppOpenedSoon();
+  assert.equal(requests.length, 0, 'the return itself asks for nothing');
+  context.document.visibilityState = 'hidden';
+  timers.pop()();
+  assert.equal(requests.length, 0);
+  context.document.visibilityState = 'visible';
+  context.noteAppOpenedSoon();
+  timers.pop()();
+  assert.equal(requests.length, 1);
+});
+
+test('after a reconnect every number is read again, later and once; the two hearts of one song read it once', async () => {
+  const { context, requests, timers } = loadListens();
+  context.refreshLastfmNumbersSoon();
+  context.refreshLastfmNumbersSoon();
+  vm.runInContext("galleryListens.known.set('album:7', { plays: 1 })", context);
+  timers.splice(0).forEach((run) => run());
+  assert.equal(vm.runInContext('galleryListens.known.size', context), 0);
+
+  await Promise.all([context.loadTrackPreference('a.flac'), context.loadTrackPreference('a.flac')]);
+  assert.equal(requests.length, 1);
+});
+
+test('with Last.fm listens hidden, opening an artist asks for nothing and an album still for its loves', () => {
+  const { context, requests, plain, timers } = loadListens({ shown: false });
+  context.noteLastfmVisit('artist', 'Band');
+  assert.equal(timers.length, 0);
+  context.noteLastfmVisit('album_id', 7);
+  timers.splice(0).forEach((run) => run());
+  assert.deepEqual(plain(requests), [['/lastfm-listens/visit', { album_id: 7 }]]);
 });

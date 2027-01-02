@@ -128,7 +128,9 @@ def test_the_supervisor_never_signals_a_pid_that_is_no_longer_its_worker(tmp_pat
     caplog.set_level(logging.ERROR)
     try:
         assert _wait(lambda: "not its worker" in caplog.text, timeout=10)
-        assert supervisor.starts == 1 and len(_pids(pids)) == 1 and supervisor.pid == _pids(pids)[0]
+        # The refusal can come before the stand-in has started far enough to write its pid.
+        assert _wait(lambda: _pids(pids) == [supervisor.pid], timeout=10)
+        assert supervisor.starts == 1
     finally:
         supervisor.stop(timeout_seconds=10)
 

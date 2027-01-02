@@ -31,6 +31,8 @@ class _HmacConfig(dict[str, Any]):
     def __repr__(self) -> str:
         safe = dict(self)
         safe["secret"] = "<redacted>"
+        if "previous" in safe:
+            safe["previous"] = "<redacted>"
         return repr(safe)
 
 
@@ -102,12 +104,16 @@ def _auth_hmac_config(env: Mapping[str, str]) -> _HmacConfig:
     secret = env.get(key)
     if secret is None or len(secret.encode("utf-8")) < 32:
         raise ValueError(f"{key} must contain at least 32 UTF-8 bytes")
-    return _HmacConfig(
-        secret=secret,
-        key_version=_integer(
-            env, "ALBUM_HAVEN_AUTH_HMAC_KEY_VERSION", 1, minimum=1
-        ),
-    )
+    version_key = "ALBUM_HAVEN_AUTH_HMAC_KEY_VERSION"
+    config = _HmacConfig(secret=secret, key_version=_integer(env, version_key, 1, minimum=1))
+    previous_key = "ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET"
+    if previous := env.get(previous_key):
+        if len(previous.encode("utf-8")) < 32:
+            raise ValueError(f"{previous_key} must contain at least 32 UTF-8 bytes")
+        if previous == secret or config["key_version"] < 2:
+            raise ValueError(f"{previous_key} needs a new secret and {version_key} raised by one")
+        config["previous"] = {"secret": previous, "key_version": config["key_version"] - 1}
+    return config
 
 
 def _trusted_proxies(env: Mapping[str, str]) -> tuple[str, ...]:

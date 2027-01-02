@@ -2,6 +2,7 @@
 the library and not with its square. Judged by rows read, through the app's own save on real Postgres."""
 from concurrent.futures import ThreadPoolExecutor
 import logging
+import re
 
 import pytest
 
@@ -14,6 +15,9 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 FUNCTION = "library.analyze_bulk_scan_save_tables()"
 TABLES = ("local_artists", "local_albums", "local_album_featured_artists", "local_tracks", "local_track_files",
           "local_relation_dirty_albums", "musicbrainz_artist_attention")
+# What the save compares and writes a page at a time; no save refreshes their statistics.
+PAGED_TABLES = ("local_relation_album_facts", "local_relation_projection_entries", "local_relation_compatibility_entries",
+                "gallery_membership_entries", "gallery_membership_artists")
 # After the artists, the first 300 and all albums, the first 300 and all credits, and the first batch of tracks and of
 # files: the save writes those in batches of _PIPELINE_BATCH_SIZE, so "the first batch" is the first 1,000 rows.
 MOST_REFRESHES = 7
@@ -36,7 +40,7 @@ def _run(fixture, *statements):
 
 
 def _on_tables(fixture, change):
-    _run(fixture, *(f"alter table library.{table} {change}" for table in TABLES))
+    _run(fixture, *(f"alter table library.{table} {change}" for table in (*TABLES, *PAGED_TABLES)))
 
 
 def _analyzes(fixture):
@@ -166,6 +170,42 @@ def test_live_a_rescan_before_the_servers_analyze_reads_a_fixed_number_of_rows_p
     # Measured (run 51551783736): 161,517 rows after a refreshing first save, 150,509 after one that could not.
     assert rows <= 178 * 1_000
     assert refreshes == ({0} if first_save == "refreshed" else {MOST_REFRESHES})
+
+
+def test_live_a_rescan_with_statistics_older_than_the_rows_reads_a_fixed_number_of_rows_per_album(
+        still_library, record_property):
+    """The server may analyze a table while it holds a row or two and not again before the next scan: the planner
+    then takes it for tiny. The stored album facts were read whole for every album: 1,003,002 rows."""
+    _know_one_album(still_library, "analyzed at one album")
+    _save(still_library, _entries(still_library, 1_000))
+    edits._finish_live_reconciliation(still_library.config)
+
+    rows = _save(still_library, _entries(still_library, 1_000, "New Title"))
+
+    print(f"rescan, every table analyzed at one album: {rows} rows read at 1,000 albums")
+    record_property("rows_read_at_1000_albums", str(rows))
+    assert rows <= 178 * 1_000
+
+
+def test_live_a_rescan_reads_as_many_rows_per_album_in_a_larger_library(still_library, record_property, caplog):
+    """A page compared by a join read the whole stored table again without statistics: with twice the pages and twice
+    the table, four times the rows. One library size cannot show that."""
+    read = {}
+    for albums in (1_000, 4_000):
+        _start_over(still_library)
+        _save(still_library, _entries(still_library, albums))
+        edits._finish_live_reconciliation(still_library.config)
+        with caplog.at_level("INFO", logger="music_app.services.scan_cache_persistence"):
+            read[albums] = _save(still_library, _entries(still_library, albums, "New Title"))
+    print(f"rescan, never analyzed: {read} rows read by albums")
+    record_property("rows_read_at_1000_and_4000_albums", f"{read[1_000]} {read[4_000]}")
+    assert read[4_000] <= 4 * read[1_000] * 1.1, read
+    # The publication's own line says how long it held the lock, and for what.
+    line = [record.getMessage() for record in caplog.records if "Library publication files=" in record.getMessage()][-1]
+    print(line)
+    times = {name: int(ms) for name, ms in re.findall(r"(\w+)_ms=(\d+)", line)}
+    parts = [times[name] for name in ("facts", "entries", "search_tables", "gallery")]
+    assert all(parts[:3]) and sum(parts) <= times["lock_held"], line
 
 
 @pytest.mark.parametrize("albums, refreshed", [(497, False), (498, True)])

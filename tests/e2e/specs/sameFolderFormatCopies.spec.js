@@ -6,6 +6,7 @@ import {
   createSameFolderCopiesFixture, removeSameFolderCopiesFixture,
 } from '../helpers/sameFolderCopiesFixture.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 // Owner, 2026-12-01 (FEAT-DUP-004 option A): FLAC and MP3 copies of one album in one folder are duplicate
 // copies, each its own "Copy N · FORMAT" tab with one row per track and its own total.
@@ -35,12 +36,9 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
     if (ownedFixture) await removeSameFolderCopiesFixture(ownedFixture);
   } finally {
     ownedFixture = null;
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  await rescanForNextCase({ galleryActions, appBarActions });
 });
 
 test('FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks shows one card with the Duplicate files marker, Files 1 · FLAC and Files 2 · MP3 tabs of one row per track each totalled once, and a Problematic Files entry', { tag: '@area:album-details' }, async ({

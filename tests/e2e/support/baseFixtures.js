@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
+import { observeDocumentWaits, reportLongDocumentWaits, takeDocumentWaits } from '../helpers/firstDocumentGap.js';
 import { expect, test as base } from '@playwright/test';
 import invocationMarks from '../../../scripts/ci/invocation-marks.cjs';
 import {
@@ -65,6 +66,7 @@ import { createWorkerAuthentication } from '../../../scripts/playwright-worker-a
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
 import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
+import { isLastCaseOnThisLibrary } from '../helpers/libraryForNextCase.js';
 import { openWorkerAccountReset } from '../helpers/workerAccountReset.js';
 
 export const PHONE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
@@ -411,6 +413,7 @@ async function queueLongTasks(collector, observer, name) {
 
 function observePageRuntimeLogs(page, configuredOrigin = '', longTaskEvidence = false) {
   const longTasks = longTaskEvidence ? observeLongTasks(page) : null;
+  const stopDocumentWaits = observeDocumentWaits(page);
   const entries = [];
   // Every same-origin response to a request that is not a read, successful ones too: a second start of an action
   // answers 200 and is in no error log. A ring of its own, so console lines cannot push a request out.
@@ -488,6 +491,7 @@ function observePageRuntimeLogs(page, configuredOrigin = '', longTaskEvidence = 
     },
     stop() {
       longTasks?.stop();
+      stopDocumentWaits();
       page.off('console', onConsole);
       page.off('pageerror', onPageError);
       page.off('requestfailed', onRequestFailed);
@@ -639,6 +643,7 @@ export const test = base.extend({
   initialArtistTreeFolded: [null, { option: true }],
   // A failing attempt keeps each tab's long main-thread tasks (observeLongTasks). Off wherever time is measured.
   longTaskEvidence: [true, { option: true }],
+  readsCoverBytes: [true, { option: true }],
 
   workerAuthentication: [async ({ browser }, use, workerInfo) => {
     await use(createWorkerAuthentication({
@@ -668,6 +673,7 @@ export const test = base.extend({
     storageState,
     initialArtistTreeFolded,
     longTaskEvidence,
+    readsCoverBytes,
   }, use, testInfo) => {
     const sessions = [];
     const fixtureBrowser = browser;
@@ -708,7 +714,7 @@ export const test = base.extend({
               restoreInterceptionGuard,
               galleryActions: new GalleryActions(new GalleryPage(page, testInfo)),
               artistPageSettingsActions: new ArtistPageSettingsActions(new ArtistPageSettings(page, testInfo)),
-              coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo)),
+              coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo), { readsCoverBytes }),
               searchToolbarActions: new SearchToolbarActions(new SearchToolbar(page, testInfo)),
               tagEditorActions: new TagEditorActions(new TagEditor(page, testInfo)),
               trackModalActions: new TrackModalActions(new TrackModal(page, testInfo)),
@@ -950,8 +956,8 @@ export const test = base.extend({
     await use(new AppBarActions(new AppBar(page, testInfo)));
   },
 
-  coverLookupActions: async ({ page }, use, testInfo) => {
-    const actions = new CoverLookupActions(new CoverLookup(page, testInfo));
+  coverLookupActions: async ({ page, readsCoverBytes }, use, testInfo) => {
+    const actions = new CoverLookupActions(new CoverLookup(page, testInfo), { readsCoverBytes });
     try {
       await use(actions);
     } finally {
@@ -961,10 +967,13 @@ export const test = base.extend({
       } catch (error) {
         cleanupErrors.push({ stage: 'release', error });
       }
-      try {
-        await actions.resetProviderFixture();
-      } catch (error) {
-        cleanupErrors.push({ stage: 'reset', error });
+      // The provider runs in the case's app: an only case has no next one to reset it for, and has stopped it already.
+      if (!isLastCaseOnThisLibrary()) {
+        try {
+          await actions.resetProviderFixture();
+        } catch (error) {
+          cleanupErrors.push({ stage: 'reset', error });
+        }
       }
       if (cleanupErrors.length) {
         const stagedErrors = cleanupErrors.map(({ stage, error }) => {
@@ -1085,6 +1094,8 @@ export const test = base.extend({
   // pull request or an issue.
   testArtifacts: [async ({ context, page, longTaskEvidence }, use, testInfo) => {
     const collector = createAttachmentCollector(testInfo);
+    // Documents of an earlier test's pages that ended late belong to no test.
+    takeDocumentWaits();
     const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
     const configuredOrigin = configuredBaseUrl ? new URL(configuredBaseUrl).origin : '';
     const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin, longTaskEvidence);
@@ -1125,6 +1136,8 @@ export const test = base.extend({
 
     runtimeLogObserver.stop();
     otherTabs.stop();
+    // A document whose first byte took long says where the time went, passed or failed (firstDocumentGap.js).
+    await reportLongDocumentWaits(testInfo);
 
     if (didTestFail(testInfo)) {
       const stepLoggerState = collector.getStepLoggerState();

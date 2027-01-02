@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { expect } = require('@playwright/test');
+const { CHROME_LAUNCH_ARGS } = require('../../scripts/playwright-runtime-flags.cjs');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
 const { launchOwnedChrome } = require('../e2e/helpers/ownedChromeLaunch.cjs');
 
@@ -23,7 +24,7 @@ async function mountMobileRowMenu(page, { above, dark }) {
         </div>
       </div></section>
     </div></main></body></html>`);
-  for (const name of ['admin-members.css', 'gallery-main.css', 'runtime/trigger-anchor.css', 'button-component.css']) {
+  for (const name of ['runtime/alert-components.css', 'admin-members.css', 'gallery-main.css', 'runtime/trigger-anchor.css', 'button-component.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', name) });
   }
   // Component inputs: fractional coordinates and a viewport-clamped menu recreate
@@ -34,8 +35,7 @@ async function mountMobileRowMenu(page, { above, dark }) {
       --trigger-anchor-cap: #008060; --appearance-selected-accent: #008060; --appearance-accent: #008060;
       --appearance-interaction-outline: #008060; --appearance-play: #008060;
       --panel: ${dark ? '#18232f' : '#fff7e5'}; --border: #aaa; }
-    /* Exclude the browser-only transient tap tint from component paint evidence. */
-    body { margin: 0; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; }
     .settings-outlet { position: absolute; left: 6px; top: 30.296875px;
       width: 400px; height: 680px; padding: 18px; background: ${dark ? '#293441' : '#e8e1ce'}; }
     .member-actions { width: 173.296875px; margin-top: ${above ? '600' : '240'}px; }
@@ -88,7 +88,7 @@ async function assertMobileRowMenuContinuity(browser, deviceScaleFactor) {
   const { browser: nativeBrowser, close } = await launchOwnedChrome(browser.browserType(), {
     headless: true,
     ...(executablePath ? { executablePath } : { channel: 'chrome' }),
-    args: [`--force-device-scale-factor=${deviceScaleFactor}`],
+    args: [...CHROME_LAUNCH_ARGS, `--force-device-scale-factor=${deviceScaleFactor}`],
   });
   try {
     const context = await nativeBrowser.newContext({ viewport: { width: 412, height: 830 },

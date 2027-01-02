@@ -913,8 +913,8 @@ class _CommitSuppressingConnection:
         self._connection.execute('release savepoint structural_edit_contract')
         return False
 
-    def execute(self, sql, params=None):
-        return self._connection.cursor(row_factory=dict_row).execute(sql, params)
+    def execute(self, sql, params=None, **options):
+        return self._connection.cursor(row_factory=dict_row).execute(sql, params, **options)
 
     def transaction(self):
         # A nested transaction is a savepoint: it never commits the wrapped connection.

@@ -24,6 +24,7 @@ from music_app.services.cover_provider_deadline import (
     extend_automatic_cover_deadline,
     remaining_automatic_cover_seconds,
 )
+from music_app.services.public_http import open_public_url
 
 try:
     import certifi
@@ -33,6 +34,7 @@ except ImportError:
 _HTTP_TRACE_LOCAL = threading.local()
 _HTTP_SSL_CONTEXT: ssl.SSLContext | None = None
 _HTTP_SSL_CONTEXT_LOCK = threading.Lock()
+_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Shortest gap between two requests to one provider, shared by every album the
 # cover lookup searches at once. Apple's search has answered ~22 requests a minute
 # without refusing; Deezer allows 50 requests every 5 seconds; Bandcamp answered
@@ -200,9 +202,11 @@ def _http_get_bytes(
     _wait_for_service_slot(service, context)
     request_timeout = remaining_automatic_cover_seconds(15.0)
     try:
-        with urllib.request.urlopen(request, timeout=request_timeout, context=ssl_context) as response:
+        with open_public_url(request, timeout=request_timeout, context=ssl_context) as response:
             _HTTP_TRACE_LOCAL.last_url = str(getattr(response, "url", url) or url)
-            payload = response.read()
+            payload = response.read(_MAX_RESPONSE_BYTES + 1)
+            if len(payload) > _MAX_RESPONSE_BYTES:
+                raise urllib.error.URLError("The response is too large.")
             elapsed_ms = (time.perf_counter() - started_at) * 1000
             if service == "apple":
                 append_trace(

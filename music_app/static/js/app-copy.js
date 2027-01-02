@@ -274,7 +274,9 @@
     if (startedFromCopy && inBrowser) {
       setReadOnly(true);
       if (navigator.onLine === false || unanswered) showNotice(true);
-    }
+    // The Android app opens every page from its copy, so writes work from here, before the account answers.
+    // Until now the page itself refused them (inline/app-copy-offline-line.js).
+    } else if (startedFromCopy) capabilities()?.setReadOnly?.(false);
     if (startedFromCopy) void confirmAccount();
 
     // The covers under [references] were saved anew: the pictures kept of them are the old ones.

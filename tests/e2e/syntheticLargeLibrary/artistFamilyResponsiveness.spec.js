@@ -890,6 +890,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       cosmicPrimaryOnlyChipMs,
       cosmicAlbumDetailsOpenMs,
       cosmicAlbumDetailsCloseMs,
+      numericArtistFamilyGalleryReadyMs: numericArtistSelectionMs,
       treeNealSelectionMs,
       treeNealGalleryReadyMs,
       nealFirstAlbumOpenMs: firstAlbumOpenMs,

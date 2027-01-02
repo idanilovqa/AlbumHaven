@@ -479,6 +479,201 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "phone: a song without a public count says its artist, place and length in one line under its title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone: a song without a public count says its artist, place and length in one line under its title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "phone: the songs open in the row, the choice stays readable and undoing it in the choices closes them",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone: the songs open in the row, the choice stays readable and undoing it in the choices closes them"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › two entries open the lists; a section reads its first page once it is open and only rows near the screen are mounted",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › two entries open the lists; a section reads its first page once it is open and only rows near the screen are mounted"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › scrolling reads the later pages, keeps rows of different heights in place and the next heading near its own",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › scrolling reads the later pages, keeps rows of different heights in place and the next heading near its own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › one window: another song loads where it stands, and the same row closes it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › one window: another song loads where it stands, and the same row closes it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › a choice shows at once in the row and the numbers, can be changed, and pressing it again takes it back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › a choice shows at once in the row and the numbers, can be changed, and pressing it again takes it back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › Undo stands beside the choice alone and gives the name back to the matching",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › Undo stands beside the choice alone and gives the name back to the matching"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › a refused choice is undone on screen and says why",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › a refused choice is undone on screen and says why"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › a late reply for other words is dropped",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › a late reply for other words is dropped"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › the filter reads the lists again and a list that cannot be read offers another try",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › the filter reads the lists again and a list that cannot be read offers another try"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › without the permission the lists have no looking glass and no choice",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › without the permission the lists have no looking glass and no choice"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › the songs without a public count stand in their own entry, by reason, and can be filtered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › the songs without a public count stand in their own entry, by reason, and can be filtered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/lastfmMatches.spec.js",
+    "case": "PC › the missing albums, and leaving for an album entry closes what was open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PC › the missing albums, and leaving for an album entry closes what was open"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/loginKeyboard.spec.js",
     "case": "sign-in keeps its full mark when no keyboard is open",
     "profile": null,
@@ -36254,7 +36449,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playerOverlaySpaceShortcut.spec.js",
-    "case": "FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings",
+    "case": "FTC-PLAYER-014 Space controls background playback across Album Details, notifications, and Settings",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -39430,6 +39625,30 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/galleryBehindOverlays.spec.js",
+    "case": "FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "gallery-search:gallery-behind-overlays"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-behind-an-overlay-is-not-scrolled",
+      "gallery-keeps-place-and-width-through-overlays",
+      "gallery-lock-holds-until-the-last-overlay-closes"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-behind-overlays"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
     "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
     "profile": "functional-core",
@@ -42526,6 +42745,33 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:saved-cover-second-tab"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:saved-cover-second-tab"
+    ],
+    "expectedContracts": [
+      "saved-cover-shows-in-second-tab",
+      "saved-cover-loads-no-whole-view",
+      "saved-cover-costs-one-album-read-per-tab"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:saved-cover-second-tab",
+      "filesystemCopy": "media/cases/saved-cover-second-tab"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -46035,7 +46281,7 @@
       "job": "utility-problematic-files",
       "target": "utility-problematic-files",
       "profile": "utility-problematic-files",
-      "coldWarm": "cold = the first Problematic Files summary request after the target's own app start with utility projection prewarm disabled (ALBUM_HAVEN_UTILITY_PROJECTION_PREWARM_ENABLED=0, scripts/run-performance-playwright.cjs:288-305), asserted to read the persisted index (utilitiesResponsiveness.spec.js:53-86); then search/filter and cached re-entry timings",
+      "coldWarm": "first open = the page's first Problematic Files summary request once the app's start-up warm-up has ended (the server is warm, the page is not), asserted to read the persisted index; then search/filter and cached re-entry timings; cold = the last step: the case restarts its app and opens Problematic Files before the warm-up has ended (duringStartupProblematicApiMs, recorded and not judged yet)",
       "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
       "writes": {
         "database": [
@@ -46066,10 +46312,10 @@
         "evidence": "no server-side state changes; utility-problematic-files is followed by problematic-files-focused in its own app without restore, which is correct for this case"
       },
       "integrity": "case asserts indexed persisted reads, compact payloads and timing budgets (utilitiesResponsiveness.spec.js:53-120)",
-      "processGroup": "config:playwright.utility-problematic-files.config.cjs own app per target; first PF read after app start is the measured cold read",
+      "processGroup": "config:playwright.utility-problematic-files.config.cjs own app per target; its last step calls managedAppLifecycle.restart()",
       "boundary": {
         "kind": "cold-start",
-        "reason": "the benchmark names its first PF summary request cold and disables prewarm so it is the first PF read of a freshly started app process; data itself is read-only"
+        "reason": "the benchmark measures the first PF read of a page on a freshly started app, and in its last step the first PF read during a start; data itself is read-only"
       },
       "evidence": [
         "tests/e2e/utilityProblematicFiles/utilitiesResponsiveness.spec.js:32-120,380-420",
@@ -51203,6 +51449,20 @@
             "derived": false
           },
           {
+            "table": "app.track_preferences",
+            "key": {
+              "account_id": "<worker account rendref>",
+              "track": "the first song of Signed Scrobble Journey"
+            },
+            "keyNote": "the docked player's heart goes loved, obsessed and back to off; the row stays with no love",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
             "table": "app.playback_claims",
             "key": {
               "account_id": "<worker account rendref>",
@@ -53174,6 +53434,141 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "main-palette-previews-across-five-editors-and-the-app-while-cancel-and-save-retain-account-ownership"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Space plays or pauses while a button or checkbox has the focus, and leaves the control alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "space-plays-or-pauses-while-a-button-or-checkbox-has-the-focus-and-leaves-the-control-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Space held on a button toggles once and never activates the button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "space-held-on-a-button-toggles-once-and-never-activates-the-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Space types in a text field, and activates a button while no song is loaded",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "space-types-in-a-text-field-and-activates-a-button-while-no-song-is-loaded"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "a click on the player's art opens the album and leaves no highlight, also after a key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-on-the-player-s-art-opens-the-album-and-leaves-no-highlight-also-after-a-key"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Enter on the player's art opens the album and keeps the keyboard's place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "enter-on-the-player-s-art-opens-the-album-and-keeps-the-keyboard-s-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "a click on the player's album link opens the album and leaves no highlight, also after a key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-on-the-player-s-album-link-opens-the-album-and-leaves-no-highlight-also-after-a-key"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Enter on the player's album link opens the album and keeps the keyboard's place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "enter-on-the-player-s-album-link-opens-the-album-and-keeps-the-keyboard-s-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "a click on the player's compact art opens the album and leaves no highlight, also after a key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-on-the-player-s-compact-art-opens-the-album-and-leaves-no-highlight-also-after-a-key"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Enter on the player's compact art opens the album and keeps the keyboard's place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "enter-on-the-player-s-compact-art-opens-the-album-and-keeps-the-keyboard-s-place"
     ],
     "ownerApproval": "approved"
   },
@@ -56519,6 +56914,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "mobile library drawer expands only the selected mode (collections)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tapHighlight.spec.js",
+    "case": "no control of any page flashes the browser's tap colour",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "no control of any page flashes the browser's tap colour"
     ],
     "ownerApproval": "approved"
   },
@@ -72077,6 +72487,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a repaired album leaves a list at its end without moving it, its save accepted while the refresh still loads",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a repaired album leaves a list at its end without moving it, its save accepted while the refresh still loads"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a repaired album leaves a list at its end without moving it, its save accepted before the refresh answers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a repaired album leaves a list at its end without moving it, its save accepted before the refresh answers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/problemExclusionRuleOrder.spec.js",
     "case": "a queued and then saved Ignore shows each rule at its reload position",
     "profile": null,
@@ -74393,6 +74833,34 @@
         "process": "restart"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumSourceOwnership.spec.js",
+    "case": "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-source-ownership",
+    "databaseScenarios": [
+      "album-membership:owned-generated-sources"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-album-source-artwork"
+    ],
+    "expectedContracts": [
+      "automatic-covers-reach-an-open-page",
+      "changed-covers-read-without-the-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-covers-076",
+      "filesystemCopy": "media/cases/ftc-covers-076"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -85461,6 +85929,291 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name, without Artist Info, and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-without-info-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line, without Artist Info, and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-without-info-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name, without Artist Info, and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-without-info-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line, without Artist Info, and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-without-info-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name, without Artist Info, and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-without-info-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line, without Artist Info, and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-without-info-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "every screen with a phone header has a case here",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-every-screen-covered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 768px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-768"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the menu icon and the arrow stand level with the title on every screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-icons-level-with-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text never moves in any frame while the screens change, forth and back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-still-in-every-frame"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/editTagsFinishingOverlay.spec.js",
@@ -87085,6 +87838,55 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:gallery-sidebar-catch-up"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/quietLibraryPage.functional.spec.js",
+    "case": "FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "live-events:change-log-emptied-after-a-quiet-day"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "quiet-library-page-loads-its-view-once",
+      "keepalive-at-rest-asks-for-no-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:quiet-library-page"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+    "case": "FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:whole-library-scope-unpublished"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "library-and-artist-pages-read-the-tree-once-per-publication",
+      "search-page-asks-for-no-tree",
+      "cleared-search-shows-the-published-tree"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-pages-publication-wait"
     },
     "ownerApproval": "approved"
   },
@@ -117577,6 +118379,96 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W29: offline, a copy whose request for app-copy.js fails is read-only and says Offline",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W29: offline, a copy whose request for app-copy.js fails is read-only and says Offline"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W30: offline, a copy runs its app-copy.js once without asking for it, and recovers when the server answers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W30: offline, a copy runs its app-copy.js once without asking for it, and recovers when the server answers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line, and writes work before the account is confirmed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line, and writes work before the account is confirmed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line, and writes work before the account is confirmed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line, and writes work before the account is confirmed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-011: in the Android app, a copy whose request for app-copy.js fails refuses writes and says Offline",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-011: in the Android app, a copy whose request for app-copy.js fails refuses writes and says Offline"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsFrontCover.spec.js",
     "case": "the front cover of a 3-cover stack shows on first open, after reopening and after shuffling",
     "profile": null,
@@ -117871,6 +118763,156 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the-buttons-follow-a-switch-between-the-phone-editorial-canvas-layout-and-the-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a save that renames the album keeps the header buttons on the desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-save-that-renames-the-album-keeps-the-header-buttons-on-the-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a save that renames the album keeps the header buttons on the desktop in the stacked layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-save-that-renames-the-album-keeps-the-header-buttons-on-the-desktop-in-the-stacked-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a save that renames the album keeps the header buttons on the desktop in the centered layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-save-that-renames-the-album-keeps-the-header-buttons-on-the-desktop-in-the-centered-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a save that renames the album keeps the header buttons in the phone classic layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-save-that-renames-the-album-keeps-the-header-buttons-in-the-phone-classic-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a save that renames the album keeps the header buttons in the phone compact layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-save-that-renames-the-album-keeps-the-header-buttons-in-the-phone-compact-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a save that renames the album keeps the header buttons in the phone centered layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-save-that-renames-the-album-keeps-the-header-buttons-in-the-phone-centered-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press on Close held across a save closes the album",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-on-close-held-across-a-save-closes-the-album"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "keyboard focus on a header button survives a save, and Edit and Folder then act on the renamed album",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "keyboard-focus-on-a-header-button-survives-a-save-and-edit-and-folder-then-act-on-the-renamed-album"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses Edit and Folder and gets them back, and Close stays usable",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-edit-and-folder-and-gets-them-back-and-close-stays-usable"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album opened again after closing shows its title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-opened-again-after-closing-shows-its-title"
     ],
     "ownerApproval": "approved"
   },
@@ -118736,6 +119778,34 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:restored-cue-track-play",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "reloaded-paused-track-offers-play",
+      "reloaded-paused-track-plays-from-its-place",
+      "late-give-back-does-not-end-the-new-claim"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:reload-after-pause-play",
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
     "ownerApproval": "approved"
@@ -119807,6 +120877,66 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "listens under a composer's name are marked with a dot and told apart on hover",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "listens-under-a-composer-s-name-are-marked-with-a-dot-and-told-apart-on-hover"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "every count explains itself in the app's own label, never the browser's",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-count-explains-itself-in-the-app-s-own-label-never-the-browser-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Last.fm listens are a phone table's column, say when they are an estimate, and go when the device hides them",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "last-fm-listens-are-a-phone-table-s-column-say-when-they-are-an-estimate-and-go-when-the-device-hides-them"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Love and Length always fit beside the title at 1600px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "love-and-length-always-fit-beside-the-title-at-1600px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
     "case": "Love and Length always fit beside the title at 1280px",
     "profile": null,
     "setupScope": "suite",
@@ -119822,14 +120952,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "Love and Length always fit beside the title at 820px",
+    "case": "Love and Length always fit beside the title at 1000px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "love-and-length-always-fit-beside-the-title-at-820px"
+      "love-and-length-always-fit-beside-the-title-at-1000px"
     ],
     "ownerApproval": "approved"
   },
@@ -119867,6 +120997,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the field shown beside the title is picked above the 390px table and remembered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-field-shown-beside-the-title-is-picked-above-the-390px-table-and-remembered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
     "case": "an album opened from its gallery card gets its plays, listens and album listens when its details answer",
     "profile": null,
     "setupScope": "suite",
@@ -119877,74 +121022,49 @@
       "an-album-opened-from-its-gallery-card-gets-its-plays-listens-and-album-listens-when-its-details-answer"
     ],
     "ownerApproval": "approved"
-  },  {
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "the docked mini player has the heart beside Play, and the smaller ones do not",
+    "case": "the 1600px table's symbols and numbers share their lines, and the heart stands by the length",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "the-docked-mini-player-has-the-heart-beside-play-and-the-smaller-ones-do-not"
+      "the-1600px-table-s-symbols-and-numbers-share-their-lines-and-the-heart-stands-by-the-length"
     ],
     "ownerApproval": "approved"
-  },  {
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "a love Last.fm shares between recordings of one title says so and is removed here for that song only",
+    "case": "the 1280px table's symbols and numbers share their lines, and the heart stands by the length",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "a-love-last-fm-shares-between-recordings-of-one-title-says-so-and-is-removed-here-for-that-song-only"
+      "the-1280px-table-s-symbols-and-numbers-share-their-lines-and-the-heart-stands-by-the-length"
     ],
     "ownerApproval": "approved"
-  },  {
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "the popularity score can be picked for the track table and goes with the listens switch",
+    "case": "the 390px table's symbols and numbers share their lines, and the heart stands by the length",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "the-popularity-score-can-be-picked-for-the-track-table-and-goes-with-the-listens-switch"
-    ],
-    "ownerApproval": "approved"
-  },  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "album cards and artist headers fill in everyone's listens at 1280px without moving",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "album-cards-and-artist-headers-fill-in-everyone-s-listens-at-1280px-without-moving"
-    ],
-    "ownerApproval": "approved"
-  },  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "album cards and artist headers fill in everyone's listens at 390px without moving",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "album-cards-and-artist-headers-fill-in-everyone-s-listens-at-390px-without-moving"
+      "the-390px-table-s-symbols-and-numbers-share-their-lines-and-the-heart-stands-by-the-length"
     ],
     "ownerApproval": "approved"
   },
@@ -119975,126 +121095,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the-heart-and-the-stars-work-from-the-keyboard"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "a refused save returns the old stars and says why",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-refused-save-returns-the-old-stars-and-says-why"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "a phone rates an album on ten stars a finger can hit",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-phone-rates-an-album-on-ten-stars-a-finger-can-hit"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "a viewer who may not rate sees the values and no controls",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-viewer-who-may-not-rate-sees-the-values-and-no-controls"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "the dark table without its outer edge keeps its rows, Play button and playing row",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-dark-table-without-its-outer-edge-keeps-its-rows-play-button-and-playing-row"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "the light table without its outer edge keeps its rows, Play button and playing row",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-light-table-without-its-outer-edge-keeps-its-rows-play-button-and-playing-row"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "Back closes the phone rating panel and keeps the album open",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "back-closes-the-phone-rating-panel-and-keeps-the-album-open"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "the field shown beside the title is picked above the 1280px table and remembered",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-field-shown-beside-the-title-is-picked-above-the-1280px-table-and-remembered"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "the field shown beside the title is picked above the 390px table and remembered",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-field-shown-beside-the-title-is-picked-above-the-390px-table-and-remembered"
     ],
     "ownerApproval": "approved"
   },
@@ -120147,6 +121147,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a pointer that only passes over the half heart opens nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-pointer-that-only-passes-over-the-half-heart-opens-nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
     "case": "the half heart's choices are reached and left with the keyboard",
     "profile": null,
     "setupScope": "suite",
@@ -120162,14 +121177,194 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
-    "case": "Last.fm listens show when picked on a phone, say when they are an estimate, and go when the device hides them",
+    "case": "a refused save returns the old stars and says why",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "last-fm-listens-show-when-picked-on-a-phone-say-when-they-are-an-estimate-and-go-when-the-device-hides-them"
+      "a-refused-save-returns-the-old-stars-and-says-why"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a phone rates an album on ten stars a finger can hit",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-phone-rates-an-album-on-ten-stars-a-finger-can-hit"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Back closes the phone rating panel and keeps the album open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "back-closes-the-phone-rating-panel-and-keeps-the-album-open"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a viewer who may not rate sees the values and no controls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-viewer-who-may-not-rate-sees-the-values-and-no-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the dark table without its outer edge keeps its rows, Play button and playing row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-dark-table-without-its-outer-edge-keeps-its-rows-play-button-and-playing-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the light table without its outer edge keeps its rows, Play button and playing row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-light-table-without-its-outer-edge-keeps-its-rows-play-button-and-playing-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a love Last.fm shares between recordings of one title says so and is removed here for that song only",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-love-last-fm-shares-between-recordings-of-one-title-says-so-and-is-removed-here-for-that-song-only"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the popularity score can be picked for the track table and goes with the listens switch",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-popularity-score-can-be-picked-for-the-track-table-and-goes-with-the-listens-switch"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "album cards and artist headers fill in everyone's listens at 1280px without moving",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-cards-and-artist-headers-fill-in-everyone-s-listens-at-1280px-without-moving"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "album cards and artist headers fill in everyone's listens at 390px without moving",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-cards-and-artist-headers-fill-in-everyone-s-listens-at-390px-without-moving"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the docked mini player has the heart beside Play, and the smaller ones do not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-docked-mini-player-has-the-heart-beside-play-and-the-smaller-ones-do-not"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "drawn at four times the size › the 1600px table's Last.fm mark stands on the middle of the letters beside it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "drawn-at-four-times-the-size-the-1600px-table-s-last-fm-mark-stands-on-the-middle-of-the-letters-beside-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "drawn at four times the size › the 390px table's Last.fm mark stands on the middle of the letters beside it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "drawn-at-four-times-the-size-the-390px-table-s-last-fm-mark-stands-on-the-middle-of-the-letters-beside-it"
     ],
     "ownerApproval": "approved"
   }

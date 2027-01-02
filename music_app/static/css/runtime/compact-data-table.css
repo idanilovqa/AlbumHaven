@@ -87,6 +87,34 @@
   border-top: 1px solid color-mix(in srgb, var(--cdt-divider, rgba(148, 163, 184, 0.18)) 65%, transparent);
 }
 
+/* What a row opened, inside the row and as wide as the table: the table's own lines around it turn accent. */
+.compact-data-table [role="cell"][data-cdt-row-panel] {
+  position: relative;
+  grid-column: 1 / -1;
+  margin: 9px -10px -5px;
+  padding: 12px 10px;
+}
+
+.compact-data-table [data-cdt-row-panel]::after {
+  --cdt-panel-line: var(--appearance-accent, var(--accent, #4199c3));
+  content: "";
+  position: absolute;
+  inset: 0 -1px -1px;
+  border: 1px solid var(--cdt-panel-line);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--cdt-panel-line) 45%, transparent), 0 0 20px color-mix(in srgb, var(--cdt-panel-line) 26%, transparent);
+  pointer-events: none;
+}
+
+.compact-data-table:has([data-cdt-row-panel]) {
+  overflow: visible;
+}
+
+/* Over the row below, which would otherwise paint across the panel's bottom line. */
+.compact-data-table-row:has([data-cdt-row-panel]) {
+  position: relative;
+  z-index: 1;
+}
+
 .compact-data-table [data-cdt-action] {
   width: var(--cdt-action-track, auto);
   justify-self: end;
@@ -163,6 +191,19 @@
     position: relative;
     grid-template-columns: minmax(0, 1fr) var(--cdt-action-track, auto);
     align-items: start;
+  }
+
+  /* Rows of several lines each: more room and a plainer line between one row and the next. */
+  .compact-data-table[data-cdt-mobile-rows="spaced"] .compact-data-table-row {
+    padding-bottom: 14px;
+  }
+
+  .compact-data-table[data-cdt-mobile-rows="spaced"] .compact-data-table-row + .compact-data-table-row {
+    border-top-color: var(--border);
+  }
+
+  .compact-data-table[data-cdt-mobile-rows="spaced"] [data-cdt-row-panel] {
+    margin-bottom: -14px;
   }
 
   .compact-data-table[data-cdt-mobile="stack"] [data-cdt-column="reason"] {

@@ -9,6 +9,12 @@ const modules = JSON.parse(fs.readFileSync(path.join(staticRoot, 'js/component-m
   .filter((file) => file !== 'js/runtime/bootstrap-init.js');
 const template = expandTemplate('index.html');
 const styles = [...template.matchAll(/filename='(css\/[^']+\.css)'/g)].map((match) => match[1]);
+// Every stylesheet the page links, in its order: also those of its shared includes, which `styles` leaves out.
+const allStyles = [...new Set([...template.matchAll(/(?:filename='|\/static\/)(css\/[^'"?]+\.css)/g)].map((match) => match[1]))];
+// The search field scripts draw, from its own macro.
+const searchMacro = expandTemplate('partials/search-input.html');
+const searchField = searchMacro.slice(searchMacro.indexOf('<div class="search-input-wrap'), searchMacro.lastIndexOf('{%- endmacro %}'))
+  .replace(/{% if (?:caller|suggestions_id)[^%]*%}[^]*?{% endif %}/g, '').replace('{{ button_type }}', 'button');
 const between = (start, end) => template.slice(template.indexOf(start), template.indexOf(end, template.indexOf(start)));
 const plain = (markup) => markup.replace(/{%[^]*?%}|{{[^]*?}}|{#[^]*?#}/g, '');
 const markup = plain(`
@@ -20,30 +26,32 @@ const markup = plain(`
   <button type="button" id="cover-lookup-drawer-button" data-toggle-cover-lookup-drawer="1">Cover art lookups<span id="cover-lookup-drawer-badge" hidden></span></button>
   ${between('<aside class="cover-lookup-drawer', '</aside>')}</aside>
   <script id="navigation-tree-item-template" type="text/plain">${expandTemplate('components/navigation-tree-item.html')}</script>
-  ${expandTemplate('partials/primary-modals.html')}
+  ${expandTemplate('partials/primary-modals.html').replace(/{{ search_input\('search-input-from-template'[^}]*}}/, searchField)}
   <div class="toast-layer" id="toast-layer"></div>`);
 
 /**
  * The library page's own markup, styles, modules and click handlers. `answer({ path, method, body })` stands in
- * for the server; the page's clock stands still, so only `page.clock.runFor` lets a wait or a poll come due.
+ * for the server (a promise answers late, `httpStatus` is the reply's status); the page's clock stands still, so
+ * only `page.clock.runFor` lets a wait or a poll come due.
+ * `everyStyle`: the page's shared stylesheets too, for a test that looks at where things stand.
  */
-async function mountPageRuntime(page, answer) {
+async function mountPageRuntime(page, answer, { everyStyle = false, viewport = { width: 1280, height: 800 } } = {}) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.route(`${ORIGIN}/**`, (route) => {
+  await page.setViewportSize(viewport);
+  await page.route(`${ORIGIN}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.pathname === '/') {
       return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html data-appearance-mode="dark"><body>${markup}</body></html>` });
     }
-    const body = request.method() === 'POST' ? request.postDataJSON() : null;
-    return route.fulfill({ contentType: 'application/json',
-      body: JSON.stringify(answer({ path: url.pathname, query: url.searchParams, method: request.method(), body }) || { ok: true }) });
+    const body = ['POST', 'PUT'].includes(request.method()) ? request.postDataJSON() : null;
+    const { httpStatus = 200, ...data } = await answer({ path: url.pathname, query: url.searchParams, method: request.method(), body }) || { ok: true };
+    return route.fulfill({ status: httpStatus, contentType: 'application/json', body: JSON.stringify(data) });
   });
   await page.clock.install({ time: new Date('2026-01-05T10:00:00Z') });
   await page.goto(`${ORIGIN}/`);
-  for (const file of styles) {
+  for (const file of everyStyle ? allStyles : styles) {
     // Inlined, a stylesheet's byte order mark would become part of its first selector and drop that rule.
     await page.addStyleTag({ content: fs.readFileSync(path.join(staticRoot, file), 'utf8').replace(/^\uFEFF/, '') });
   }

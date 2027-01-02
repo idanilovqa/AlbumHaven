@@ -1547,6 +1547,13 @@ test('buildScanStatusSamplesEnv uses a cross-process nonce for identical attempt
   }
 });
 
+test('the search target during a scan gets a copy of the app log, other synthetic targets none', () => {
+  const { PERFORMANCE_TARGETS } = performanceRunner;
+  const env = _private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-during-scan'], 4174, 1);
+  assert.match(env.ALBUM_HAVEN_SCAN_APP_LOG_PATH, /search-during-scan-port-4174-attempt-1-.*\.app\.log$/);
+  assert.deepEqual(_private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-browse'], 4174, 1), {});
+});
+
 test('scan status sample file is removed when the Playwright attempt throws', (t) => {
   const originalSpawnSync = childProcess.spawnSync;
   let samplesPath = '';

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from music_app.services import library_browse_postgres as browse
+from tests.py.fake_server_cursor import NamedCursors
 from tests.py.test_root_gallery_pagination import (
     LONG_ARTIST_THEN_SHORT_ONES, long_artist_then_short_rows, walk_from_anchor,
 )
@@ -43,8 +44,9 @@ def test_background_gallery_snapshot_steps_aside_for_requests_and_request_snapsh
     background_snapshot = browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {}, cooperative=True)
 
     assert background_snapshot == request_snapshot
-    # Each whole-library loop (membership rows, composite owners, occurrences) counts its rows from 1.
-    assert pauses == [*range(1, 1001)] * 3
+    # Each whole-library loop (membership rows, composite owners, names, occurrences, order, revision) counts its
+    # rows from 1.
+    assert pauses == [*range(1, 1001)] * 6
     pauses.clear()
     browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {})
     assert pauses == []
@@ -1095,7 +1097,7 @@ def test_full_relation_publication_reads_missing_albums_once_for_every_header(mo
     headers = [{"scope_key": key, "view_state": {"scope": key}, "source_generation": 3} for key in ("a", "b", "c")]
     loads, patched = [], []
 
-    class Connection:
+    class Connection(NamedCursors):
         def execute(self, sql, params=None):
             text = " ".join(str(sql).split())
             rows = []

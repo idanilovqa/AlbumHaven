@@ -123,6 +123,22 @@ class PostgresTagEditIntentRepository:
                     intent_id,
                 )
 
+    def settle_failed_save(self, intent_id: str, *, left_alone: Mapping[str, str]) -> None:
+        """A failed save has put its files back, all but [left_alone] (path to reason): what the record held to tell
+        which writes had begun says nothing any more."""
+        self._update_changes(_settle_failed_save_sql(), intent_id, left_alone)
+
+    def leave_files_alone(self, intent_id: str, reasons: Mapping[str, str]) -> None:
+        """Keep the record open with only the files that were left alone, and why."""
+        self._update_changes(_leave_files_alone_sql(), intent_id, reasons)
+
+    def _update_changes(self, sql: str, intent_id: str, reasons: Mapping[str, str]) -> None:
+        with self._connect_to_database() as connection:
+            with _transaction(connection):
+                _require_updated_intent(
+                    connection.execute(sql, {"intent_id": str(intent_id), "reasons": _jsonb(dict(reasons))}), intent_id,
+                )
+
     def mark_files_verified(self, intent_id: str) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
@@ -294,6 +310,28 @@ class PostgresTagEditIntentRepository:
             )
         return [_intent_from_row(row) for row in rows]
 
+    def files_known_at(self, numbers: Mapping[str, str], *, also_missed: bool) -> set[str]:
+        """The paths where the library still holds exactly this file (path to file number), and with [also_missed]
+        those it found deleted there since."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(_files_known_at_sql(), {
+                "paths": sorted(numbers), "numbers": _jsonb(dict(numbers)), "also_missed": also_missed}).fetchall()
+        return {str(_row_mapping(row)["private_path"]) for row in rows}
+
+    def files_saved_since(self, intent_id: str) -> dict[str, bool]:
+        """The record's files that a later save took up, and whether one of those wrote the file whole. A save that
+        ended with its files put back does not count."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(_files_saved_since_sql(), {"intent_id": str(intent_id)}).fetchall()
+        return {str(row["path"]): bool(row["written_whole"]) for row in map(_row_mapping, rows)}
+
+    def exceptions_set_since(self, intent_id: str) -> dict[str, dict[str, object]]:
+        """The exception overrides of the record's files that were written after the record, by path."""
+        with self._connect_to_database() as connection:
+            rows = [_row_mapping(row) for row in connection.execute(
+                _exceptions_set_since_sql(), {"intent_id": str(intent_id)}).fetchall()]
+        return {str(row["path"]): dict(row["override_payload"] or {}) for row in rows}
+
     def _connect_to_database(self) -> Any:
         return self._connect(self._required_database_url())
 
@@ -449,6 +487,12 @@ def _validate_changes(changes: list[dict[str, object]]) -> list[dict[str, object
             "old_values": dict(old_values),
             "requested_values": dict(requested_values),
         }
+        if raw_change.get("file_before"):
+            change["file_before"] = list(raw_change["file_before"])
+        if raw_change.get("file_number") is not None:
+            change["file_number"] = str(raw_change["file_number"])
+        if isinstance(raw_change.get("held_tags"), Mapping):
+            change["held_tags"] = dict(raw_change["held_tags"])
         if isinstance(raw_change.get("text_correction_write"), Mapping):
             change["text_correction_write"] = dict(raw_change["text_correction_write"])
         normalized.append(change)
@@ -502,6 +546,41 @@ def _narrow_changes_sql() -> str:
     """
 
 
+# A file left alone carries its reason, every other change stays; no file keeps its size and time from before the save.
+_SETTLED_CHANGE_SQL = """(change - 'file_before') || case when %(reasons)s::jsonb -> (change ->> 'path') is null
+                then '{}'::jsonb
+                else jsonb_build_object('left_alone', %(reasons)s::jsonb -> (change ->> 'path')) end"""
+
+
+def _settle_failed_save_sql() -> str:
+    return f"""
+        update library.tag_edit_intents
+        set updated_at = now(), changes = (
+              select jsonb_agg({_SETTLED_CHANGE_SQL} order by position)
+              from jsonb_array_elements(changes) with ordinality as recorded(change, position)
+            )
+        where id = %(intent_id)s::uuid
+          and status in ('prepared', 'files_verified', 'recovery_failed')
+        returning id::text as id
+    """
+
+
+def _leave_files_alone_sql() -> str:
+    return f"""
+        update library.tag_edit_intents
+        set status = 'recovery_failed', updated_at = now(),
+            last_error = 'A file whose tag write broke off, or may have, is left alone.',
+            changes = (
+              select jsonb_agg({_SETTLED_CHANGE_SQL} order by position)
+              from jsonb_array_elements(changes) with ordinality as recorded(change, position)
+              where %(reasons)s::jsonb -> (change ->> 'path') is not null
+            )
+        where id = %(intent_id)s::uuid
+          and status in ('prepared', 'files_verified', 'recovery_failed')
+        returning id::text as id
+    """
+
+
 def _mark_files_verified_sql() -> str:
     return """
         update library.tag_edit_intents
@@ -540,9 +619,13 @@ def _mark_terminal_sql() -> str:
 
 
 def _mark_recovery_failed_sql() -> str:
+    # Verified files were written whole. The status says so no longer, so their record must not raise the question.
+    narrowed = _NARROWED_CHANGES_SQL.replace(
+        "jsonb_agg(change ", "jsonb_agg(case when status = 'files_verified' then change - 'file_before' else change end ",
+    )
     return f"""
         update library.tag_edit_intents
-        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s,{_NARROWED_CHANGES_SQL}
+        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s,{narrowed}
         where id = %(intent_id)s::uuid
           and status in ('prepared', 'files_verified', 'recovery_failed')
         returning id::text as id
@@ -563,6 +646,48 @@ def _load_unfinished_sql() -> str:
         where status in ('prepared', 'files_verified', 'recovery_failed')
           and library_root_identity = %(library_root_identity)s
         order by created_at, id
+    """
+
+
+def _files_known_at_sql() -> str:
+    return """
+        select files.private_path from library.local_track_files files
+        where files.private_path = any(%(paths)s::text[])
+          and files.file_volume_id || ':' || files.file_object_id = %(numbers)s::jsonb ->> files.private_path
+          and (%(also_missed)s or files.scan_cache_stale is false)
+    """
+
+
+def _files_saved_since_sql() -> str:
+    return """
+        select change ->> 'path' as path, bool_or(later.status in ('completed', 'files_verified')) as written_whole
+        from library.tag_edit_intents record
+        cross join lateral jsonb_array_elements(record.changes) change
+        cross join lateral (
+          select status from library.tag_edit_intents
+          where changes @> jsonb_build_array(jsonb_build_object('path', change ->> 'path'))
+            and created_at > record.created_at and id <> record.id and status <> 'rolled_back'
+        ) later
+        where record.id = %(intent_id)s::uuid
+        group by 1
+    """
+
+
+def _exceptions_set_since_sql() -> str:
+    return """
+        select change ->> 'path' as path, overrides.override_payload
+        from library.tag_edit_intents record
+        cross join lateral jsonb_array_elements(record.changes) change
+        join library.exception_overrides overrides
+          on overrides.track_key = change ->> 'path' and overrides.updated_at > record.created_at
+        join library.libraries
+          on library.libraries.id = overrides.library_id
+         and library.libraries.name = 'Local Library'
+         and library.libraries.library_kind = 'local'
+        join app.bootstrap_owners
+          on app.bootstrap_owners.account_id = library.libraries.owner_account_id
+         and app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+        where record.id = %(intent_id)s::uuid
     """
 
 

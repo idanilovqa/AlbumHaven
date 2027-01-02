@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31"
+    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075, FTC-GALLERY-PUBLICATION-003"
   },
   "units": {
     "performance:album-title-search": [
@@ -833,6 +833,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search": [
       122.5
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again": [
+      102.0
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed\u2014choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser": [
       35.0
     ],
@@ -1028,6 +1031,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-012 fake-album fast cover search appears in the drawer and can be canceled and cleared": [
       15.1
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view": [
+      20.9
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended": [
       13.2
     ],
@@ -1163,6 +1169,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editTagsLayoutVisibility.spec.js|FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it": [
       4.8
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/galleryBehindOverlays.spec.js|FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed": [
+      78.6
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/galleryCoverStability.spec.js|FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions": [
       9.4
     ],
@@ -1192,6 +1201,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js|FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes": [
       203.8
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js|FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each": [
+      117.0
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/gallerySoundtrackDuration.spec.js|FTC-GALLERY-030 counts each Mulan soundtrack track once across artist credits": [
       10.6
@@ -1625,6 +1637,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place": [
       59.2
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place": [
+      59.2
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling": [
       69.0
     ],
@@ -1730,7 +1745,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/playerArtworkSearchContext.spec.js|FTC-PLAYER-015 player artwork reopens the playing album after selecting an unrelated search result": [
       5.7
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/playerOverlaySpaceShortcut.spec.js|FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/playerOverlaySpaceShortcut.spec.js|FTC-PLAYER-014 Space controls background playback across Album Details, notifications, and Settings": [
       6.5
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/playerViewModes.spec.js|FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state": [
@@ -1774,6 +1789,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problemExclusionHeldPublication.spec.js|FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies": [
       10.0
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/quietLibraryPage.functional.spec.js|FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest": [
+      60.0
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/relatedArtistCopies.spec.js|FTC-DUPES-005 one release copied under a band and under a member's solo name, the two linked in Artist Family, shows the Duplicate files marker on both albums, lists Album artist does not match track artist only for the band album whose tracks name the member, and Delete this copy removes the band copy": [
       76.2

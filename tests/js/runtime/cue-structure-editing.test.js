@@ -248,3 +248,80 @@ test('a CUE album name edited on one track shows on the card, the tree and Album
   assert.deepEqual(calls.map(([name]) => name), ['claim', 'build', 'tree', 'view', 'details', 'render']);
   assert.equal(editor.album, shown[0], 'the open editor edits the renamed album from now on');
 });
+
+function rateCueAlbum({ typed, answer = () => ({ ok: true }) }) {
+  const { context } = loadEditor();
+  vm.runInContext(read('view-value-helpers.js'), context);
+  vm.runInContext(read('utility-list-builders.js'), context);
+  context.state.view = {};
+  // As the album's details name each track: with its album and album artist, and no path.
+  const named = { album: 'Four Tone', album_artist: 'Tone Maker' };
+  const album = { name: 'Four Tone', album_artist: 'Tone Maker', key: 'tone maker::four tone', album_preference: { rating: 6 }, tracks: [
+    { ...named, cue_segment_ref: 'cue:1', title: 'Thin Low Sine' },
+    { ...named, cue_segment_ref: 'cue:2', title: 'Warm Harmonic Stack' },
+  ] };
+  const editor = context.state.tagEditor;
+  editor.album = album;
+  editor.cueBaseRevision = 'a'.repeat(64);
+  editor.values = Object.fromEntries(editor.tracks.map((track) => {
+    const reference = track.cue_segment_ref;
+    return [reference, { ...context.getTrackTagInitialValues(track, album), ...typed[reference] }];
+  }));
+  const posted = [];
+  context.fetch = async (url, options) => {
+    if (options?.method !== 'POST') return { ok: true, json: async () => ({ ok: true, tracks: editor.tracks }) };
+    posted.push({ url, ...JSON.parse(options.body) });
+    const body = answer(posted.length);
+    return { ok: body.ok, json: async () => body };
+  };
+  const shown = [];
+  context.claimTagEditViewMutation = () => 'claim';
+  context.applyTagEditToArtistTree = () => {};
+  context.applyUpdatedAlbumsToCurrentView = (albums) => { shown.push(...albums); return albums; };
+  context.updateOpenTrackModalAfterTagEdit = () => {};
+  context.renderView = () => {};
+  return { context, editor, posted, shown };
+}
+
+test("an Album Rating typed for a CUE album is saved once and shows on the card and in the editor at once", async () => {
+  const { context, editor, posted, shown } = rateCueAlbum({
+    typed: { 'cue:1': { album_rating: '4' }, 'cue:2': { album_rating: '4' } },
+  });
+
+  assert.equal(await context.applyCueMetadataDrafts(), true);
+
+  assert.deepEqual(posted.map(item => [item.url, item.cue_segment_ref, item.album_rating, item.fields]),
+    [['/utilities/cue-corrections', 'cue:1', '4', {}]], 'the album is rated once, and no track field is sent');
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].album_preference.rating, 4, 'the card and Album Details show the rating');
+  assert.equal(editor.values['cue:2'].album_rating, '4', 'the open editor holds it as saved');
+  assert.deepEqual(Object.keys(context.buildChangedTagEditorUpdates(editor.album, editor.tracks, editor.values)), []);
+});
+
+test('one Apply saves the titles and the rating of a CUE album, a cleared rating too', async () => {
+  const { context, posted, shown } = rateCueAlbum({
+    typed: { 'cue:1': { title: 'New One', album_rating: '' }, 'cue:2': { title: 'New Two', album_rating: '' } },
+  });
+
+  assert.equal(await context.applyCueMetadataDrafts(), true);
+
+  assert.deepEqual(posted.map(item => [item.cue_segment_ref, item.fields, item.album_rating, item.write_source]), [
+    ['cue:1', { title: 'New One' }, '', false],
+    ['cue:2', { title: 'New Two' }, undefined, true],
+  ]);
+  assert.equal(shown[0].album_preference.rating, null);
+});
+
+test('a rating the server refuses is never shown as saved', async () => {
+  const { context, editor, posted, shown } = rateCueAlbum({
+    typed: { 'cue:1': { title: 'New One', album_rating: '11' }, 'cue:2': { title: 'New Two' } },
+    answer: () => ({ ok: false, error: 'Invalid CUE metadata correction.' }),
+  });
+
+  await assert.rejects(context.applyCueMetadataDrafts(), /Invalid CUE metadata correction/);
+
+  assert.equal(posted.length, 1, 'nothing after the refused rating is sent');
+  assert.deepEqual(shown, []);
+  assert.equal(editor.album.album_preference.rating, 6);
+  assert.equal(editor.values['cue:1'].album_rating, '11', 'the typed value stays in the field as unsaved');
+});

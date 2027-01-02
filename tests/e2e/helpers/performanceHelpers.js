@@ -165,7 +165,12 @@ export async function observeInteractionBreakdown(
       startedAtEpochMs: performance.timeOrigin + performance.now(),
     };
   }, { watchedSelector: hiddenSelector, controlSelector, sidebarSelectors, cleanedSelector: cleanupSelector });
+  let clockStartedAt = null;
   return {
+    // Called as the timed action begins: the timeline then says how long after it the press was sent to the page.
+    noteClockStart() {
+      clockStartedAt = Date.now();
+    },
     // `cleanupFrames`: how many more frames to give a clean-up that has not ended yet, before reading.
     async stop({ cleanupFrames = 0 } = {}) {
       page.off('requestfinished', onFinished);
@@ -225,7 +230,12 @@ export async function observeInteractionBreakdown(
               .map((mark) => ({ name: mark.name, atMs: since(mark.startTime) })),
           };
         }, cleanupFrames);
-        return { ...timeline, requests: requests.sort((a, b) => a.startMs - b.startMs) };
+        const press = timeline.pointerEvents.find(({ type }) => type === 'mousedown');
+        return {
+          ...timeline,
+          ...(clockStartedAt !== null && press ? { pressAfterClockStartMs: timeline.startedAtEpochMs + press.sentMs - clockStartedAt } : {}),
+          requests: requests.sort((a, b) => a.startMs - b.startMs),
+        };
       } finally {
         await browser.dispose();
       }

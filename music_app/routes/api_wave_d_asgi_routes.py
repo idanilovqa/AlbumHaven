@@ -6,7 +6,8 @@ from music_app.services.log_history import HistoryScope, history_scope_for_reque
 import asyncio
 import base64
 import binascii
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
@@ -41,6 +42,7 @@ from music_app.services.cache import (
     run_cover_mutation_for_config, persist_ordered_cover_selection_for_config,
     load_cover_selections_for_config,
 )
+from music_app.services.edit_tag_timings import collect_persistence_stages, persistence_lap
 from music_app.services.cover_mutation import CoverMutationFinalizationError, CoverMutationCommitUncertainError
 from music_app.services import artbox_same_picture
 from music_app.services import user_cover_choice
@@ -102,8 +104,6 @@ from music_app.services.cover_workflow import (
     _atomic_replace_file_bytes,
     begin_local_image_promotion,
     begin_prepared_remote_cover_promotion,
-    find_matching_local_cover,
-    encoded_like,
     cover_revision_for_path,
     prepare_pasted_cover_bytes,
     prepare_remote_cover_bytes_for_authoritative_write,
@@ -132,7 +132,7 @@ from music_app.services.cover_provider_candidates import (
 from music_app.services.custom_collection_artwork_postgres import (
     CustomCollectionArtworkRepository,
 )
-from music_app.services.covers import image_dimensions, score_image
+from music_app.services.covers import image_dimensions, is_squareish_cover, score_image
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.ordered_cover_selection import InvalidOrderedCoverSelection, current_cover_token, validate_save_request
 from music_app.services.policy import ResourceScope
@@ -143,6 +143,7 @@ from music_app.services.save_tasks import (
     latest_structural_tag_edit_destination,
     structural_tag_edit_resource_keys,
 )
+from music_app.services.user_cover_save import plan_user_cover_file, save_user_cover_file
 
 
 router = APIRouter()
@@ -738,12 +739,6 @@ def _clean_string_list(value: object) -> list[str]:
     return [str(item or "").strip() for item in value if str(item or "").strip()]
 
 
-def _is_squareish_cover(width: int, height: int) -> bool:
-    if width <= 0 or height <= 0:
-        return False
-    return abs(width - height) / max(width, height) <= 0.18
-
-
 # Owner (2026-11-18): a folder the index had never listed answered "not listed yet", and the page asked again a
 # second later. The request waits briefly for the worker's foreground listing instead; it never reads the folder.
 # A folder being re-indexed still answers at once with its previous listing. The worker wakes the request when it
@@ -855,7 +850,7 @@ async def _serialize_cover_gallery_from_asgi(
         file_cache=file_cache,
         image_extensions=set(config["IMAGE_EXTENSIONS"]),
         image_dimensions=image_dimensions,
-        is_squareish_cover=_is_squareish_cover,
+        is_squareish_cover=is_squareish_cover,
         task_payload=serialized_task_payload,
         candidate_snapshot=candidate_snapshot,
         include_local=include_local,
@@ -1901,6 +1896,7 @@ async def albums_selected_covers_save(request: Request, album_ref: str) -> JSONR
                 persist_ordered_cover_selection_for_config, config,
                 track_paths=track_paths, album_root=album_root, expected_album_id=album_id,
                 **payload, commit_guard=commit_and_publish, downloads=downloads.paths,
+                settle_written=downloads.settle_written,
             )
         except (CoverMutationCommitUncertainError, CoverMutationFinalizationError):
             raise  # The selection may name these downloads: keep them.
@@ -1923,7 +1919,7 @@ async def albums_selected_covers_save(request: Request, album_ref: str) -> JSONR
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except HTTPException:
         raise
-    except OrderedCoverSelectionConflict:
+    except (OrderedCoverSelectionConflict, user_cover_choice.ChosenImageChanged):
         return JSONResponse({"ok": False, "error": "The album or cover selection changed. Reload before saving again."}, status_code=409)
     except InvalidOrderedCoverSelection:
         return JSONResponse({"ok": False, "error": "Select up to three distinct cover references."}, status_code=422)
@@ -2093,6 +2089,22 @@ class _OnlineCoverDownloads:
     provenance: dict[str, dict[str, str]] = field(default_factory=dict)
     promotions: list = field(default_factory=list)
     files: list[Path] = field(default_factory=list)
+    # The promoted cover.jpg's bytes, as the Save expects them when it commits.
+    expected: list[user_cover_choice.ChosenImage] = field(default_factory=list)
+
+    @property
+    def settle_written(self):
+        return ([image.path for image in self.expected], self._settle) if self.expected else None
+
+    def _settle(self, connection) -> None:
+        """Under the Save's locks: an automatic write that replaced cover.jpg since the download is undone, and it
+        is what the folder returns to when the Save fails."""
+        for promotion, image in zip(self.promotions, self.expected):
+            replaced = user_cover_choice.replaced_by_automatic_write(connection, image)
+            if replaced is not None:
+                promotion.prior_cover_existed, promotion.prior_cover_bytes = True, replaced
+                promotion.prior_cover_atime_ns = promotion.prior_cover_mtime_ns = None
+                _atomic_replace_file_bytes(image.path, image.raw_bytes)
 
     def undo(self) -> None:
         for promotion in self.promotions:
@@ -2154,6 +2166,7 @@ def _download_online_cover_choices(config, *, album_id: int, album_root: Path | 
                 if promotion is None:
                     raise OnlineCoverDownloadFailed("The online cover is not a readable image.")
                 downloads.promotions.append(promotion)
+                downloads.expected.append(user_cover_choice.expected_cover_file(promotion.cover_path, prepared))
                 path = promotion.cover_path
             else:
                 path = write_new_cover_file(album_root, prepared, f"cover-{index + 1}.jpg")
@@ -2303,7 +2316,7 @@ def _delete_local_cover_and_repoint(config, logger, library_state, album, album_
     try:
         candidates = ranked_local_cover_candidates(
             album_context.album_root, image_extensions=set(config["IMAGE_EXTENSIONS"]),
-            image_dimensions=prepare_candidate, is_squareish_cover=_is_squareish_cover,
+            image_dimensions=prepare_candidate, is_squareish_cover=is_squareish_cover,
             score_image=score_image,
         )
     except OrderedCoverSelectionConflict as exc:
@@ -2421,7 +2434,7 @@ def _delete_selected_image_and_its_copy(
             chosen_next=chosen_next,
             image_extensions=set(config["IMAGE_EXTENSIONS"]),
             image_dimensions=image_dimensions,
-            is_squareish_cover=_is_squareish_cover,
+            is_squareish_cover=is_squareish_cover,
             score_image=score_image,
         )
         if deleted.next_cover is not None:
@@ -2926,8 +2939,24 @@ def _accept_cover_save(config: Mapping[str, object]) -> int:
     """A user's cover save is accepted when its request arrives, before any download or lock (0322)."""
     from music_app.services.postgres_connections import leased_connection
 
+    lap = persistence_lap()
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
-        return user_cover_choice.accept_cover_save(connection)
+        lap("connection_wait")
+        accepted_order = user_cover_choice.accept_cover_save(connection)
+        lap("statements")
+    lap("commit")
+    return accepted_order
+
+
+@contextmanager
+def _cover_save_step(phase_ms: dict[str, float], name: str) -> Iterator[None]:
+    """One write of an accepted cover save: its database steps, and the rest (a worker thread's wait, Python)."""
+    started_at = perf_counter()
+    with collect_persistence_stages() as stages:
+        yield
+    elapsed_ms = (perf_counter() - started_at) * 1000
+    phase_ms.update({f"{name}.{stage}": round(stage_ms, 2) for stage, stage_ms in stages.items()})
+    phase_ms[f"{name}.rest"] = round(elapsed_ms - sum(stages.values()), 2)
 
 
 def _invalidate_local_cover_inventory(config: dict[str, object], track_paths) -> None:
@@ -2969,7 +2998,7 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen_imag
     write_backs: list[user_cover_choice.WriteBack] = []
 
     def prepare(connection) -> None:
-        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(inventory_publication_advisory_lock_sql(caller="cover_write"))
         guard(connection)
         write_backs.extend(
             write_back for image in chosen_images
@@ -2977,7 +3006,11 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen_imag
         )
         if write_backs:
             connection.execute(_increment_cover_mutation_revision_sql())  # a prepared scan holds the replaced revision
-            record_album_cover_changes(connection, {album_id for write_back in write_backs for album_id in write_back.album_ids})
+            # The second artbox's own album is not among the albums whose files are put back.
+            record_album_cover_changes(
+                connection, {album_id for write_back in write_backs for album_id in write_back.album_ids},
+                names_every_change=False,
+            )
 
     def commit(commit_action) -> object:
         # Each written-back file is replaced before the commit and put back if anything after it fails.
@@ -3396,53 +3429,22 @@ def _save_pasted_cover(
         prepared_bytes = prepare_pasted_cover_bytes(data_url)
     except ValueError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 400))
-    # Owner 2026-12-06: a paste of art the album already has selects that file, replacing it only with a larger copy.
-    local_match = find_matching_local_cover(album_context.album_root, prepared_bytes)
-    saved_cover_path = local_match[0] if local_match else album_context.album_root / "cover.jpg"
-    final_bytes = (
-        saved_cover_path.read_bytes() if local_match and not local_match[1]
-        else encoded_like(saved_cover_path, prepared_bytes) if local_match
-        else prepared_bytes
-    )
-    # The revision of the exact bytes the cover file holds after the save (cover_revision_for_path after it).
-    cover_revision = hashlib.sha256(final_bytes).hexdigest()
-    decoded = decode_image_bytes(final_bytes)
-    dimensions = decoded[1:] if decoded is not None else (None, None)
-    if decoded is not None:
-        decoded[0].close()
-    written: dict[str, object] = {}
-
-    def write_then_commit(commit) -> None:
-        promotion = begin_prepared_remote_cover_promotion(
-            album_context.album_root, prepared_bytes, local_match=local_match,
-        )
-        if promotion is None:
-            raise ValueError("Clipboard image could not be processed.")
-        try:
-            commit()
-        except BaseException:
-            rollback_local_image_promotion(promotion)
-            raise
-        complete_local_image_promotion(promotion)
-        written["promotion"] = promotion
-
     try:
-        persist_cover_selection_for_tracks(
+        file = plan_user_cover_file(album_context.album_root, prepared_bytes)
+        saved_cover_path, cover_revision = file.path, file.revision
+        persist = partial(
+            persist_cover_selection_for_tracks,
             album_context.track_paths,
-            saved_cover_path,
             config=config,
             logger=logger,
-            cover_revision=cover_revision,
             selected_local_cover_source_path=saved_cover_path,
             cover_selection_origin="user",
             explicit_selection=True,
             accepted_order="now",  # nothing makes this save wait between its request and its commit
-            # Written in this transaction, before it commits; an existing file of the same artwork is only selected.
-            cover_file_written=not (local_match and not local_match[1]),
-            local_cover_dimensions=dimensions,
-            commit_guard=write_then_commit,
         )
-    except user_cover_choice.NewerCoverSaveApplied as exc:
+        promotion = run_serialized_cover_selection(
+            album_context.album_root, partial(save_user_cover_file, file, persist, library_state=cover_state))
+    except user_cover_choice.ChosenImageChanged as exc:
         return _chosen_image_changed_response(exc)
     except OrderedCoverSelectionConflict:
         # The album was saved through the ordered selection: refused before cover.jpg was written.
@@ -3450,7 +3452,6 @@ def _save_pasted_cover(
     except Exception:
         LOGGER.exception("Pasted cover art could not be saved.")
         return _json_response(({"ok": False, "error": _PASTED_COVER_SAVE_FAILED}, 500))
-    promotion = written.get("promotion")
     if promotion is None:
         # The writer's own guards (another album's or a newer choice) left the album as it was.
         return _chosen_image_changed_response()
@@ -3479,6 +3480,8 @@ def _save_pasted_cover(
 
 @router.post("/utilities/cover-lookup/save-remote")
 async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
+    started_at = perf_counter()
+    phase_ms: dict[str, float] = {}
     # Owner 2026-11-17: covers are never edited on TV, provider covers included.
     if client_surface_from_request(request) == "tv":
         return _json_response(({"ok": False, "error": "Cover changes are unavailable on TV."}, 403))
@@ -3681,40 +3684,42 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             in DISPLAY_ONLY_REMOTE_SOURCES,
         }
     save_generation = uuid4().hex
-    accepted_order = await run_in_threadpool(_accept_cover_save, config)  # before the download makes it wait
-    await run_in_threadpool(
-        update_cover_lookup_task,
-        task_id,
-        config=config,
-        **{
-            **dict(task_payload),
-            "status": "running",
-            "progress": 92,
-            "progress_label": "Saving selected cover art...",
-            "selected_candidate_id": candidate_id,
-            "save_generation": save_generation,
-            "result_kind": "",
-            "finished_at": None,
-            "updated_albums": [],
-            "updated_problematic_album": None,
-            "notification_completed_at": str(
-                task_payload.get("notification_completed_at")
-                or task_payload.get("finished_at")
-                or ""
-            ).strip(),
-            "message": "Saving selected cover art...",
-            "job_contract": build_cover_lookup_job_contract("save_remote_selection"),
-        },
-    )
+    phase_ms["read"] = round((perf_counter() - started_at) * 1000, 2)
+    with _cover_save_step(phase_ms, "order"):
+        accepted_order = await run_in_threadpool(_accept_cover_save, config)  # before the download makes it wait
+    with _cover_save_step(phase_ms, "task"):
+        await run_in_threadpool(
+            update_cover_lookup_task,
+            task_id,
+            config=config,
+            **{
+                **dict(task_payload),
+                "status": "running",
+                "progress": 92,
+                "progress_label": "Saving selected cover art...",
+                "selected_candidate_id": candidate_id,
+                "save_generation": save_generation,
+                "result_kind": "",
+                "finished_at": None,
+                "updated_albums": [],
+                "updated_problematic_album": None,
+                "notification_completed_at": str(
+                    task_payload.get("notification_completed_at")
+                    or task_payload.get("finished_at")
+                    or ""
+                ).strip(),
+                "message": "Saving selected cover art...",
+                "job_contract": build_cover_lookup_job_contract("save_remote_selection"),
+            },
+        )
     response_task_payload = serialize_cover_lookup_task_payload(
         cover_lookup_result(task_id)
     )
-    def persist_authoritative_cover_selection(track_paths, cover_path, **changes):
+    def persist_authoritative_cover_selection(track_paths, cover_path, *, commit_guard=None, **changes):
         def commit_cover_selection(commit_action):
-            return state_service.run_authoritative_cover_commit_for_state(
-                library_state,
-                commit_action,
-            )
+            commit = partial(state_service.run_authoritative_cover_commit_for_state, library_state, commit_action)
+            # A file write belongs before the runtime lock, inside the save's transaction.
+            return commit() if commit_guard is None else commit_guard(commit)
 
         return persist_cover_selection_for_tracks(
             track_paths,
@@ -3724,23 +3729,28 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             accepted_order=accepted_order,
         )
 
-    await run_in_threadpool(
-        queue_cover_lookup_save_remote_task,
-        task_id,
-        album_context.album_root,
-        album_context.track_paths,
-        candidate_id,
-        selected_match,
-        config=config,
-        logger=logger,
-        library_state=library_state,
-        user_agent=str(config["MUSICBRAINZ_USER_AGENT"]),
-        save_generation=save_generation,
-        cover_selection_origin="user",
-        notification_action_taken=notification_action_taken,
-        apply_cover_selection_for_tracks=apply_cover_path_for_tracks,
-        persist_cover_selection_for_tracks=persist_authoritative_cover_selection,
-    )
+    with _cover_save_step(phase_ms, "queue"):
+        await run_in_threadpool(
+            queue_cover_lookup_save_remote_task,
+            task_id,
+            album_context.album_root,
+            album_context.track_paths,
+            candidate_id,
+            selected_match,
+            config=config,
+            logger=logger,
+            library_state=library_state,
+            user_agent=str(config["MUSICBRAINZ_USER_AGENT"]),
+            save_generation=save_generation,
+            cover_selection_origin="user",
+            notification_action_taken=notification_action_taken,
+            apply_cover_selection_for_tracks=apply_cover_path_for_tracks,
+            persist_cover_selection_for_tracks=persist_authoritative_cover_selection,
+            accepted_order=accepted_order,
+        )
+    LOGGER.info("Cover save accepted %s", json.dumps({
+        "elapsed_ms": round((perf_counter() - started_at) * 1000, 2), "phase_ms": phase_ms,
+    }))
     return JSONResponse(
         {
             "ok": True,
@@ -3889,7 +3899,11 @@ async def utilities_cover_lookup_remote_image(request: Request) -> Response:
                 remember_remote_cover_image(image_url, payload, mime_type)
     if payload is None:
         return _json_response(({"ok": False, "error": "Failed to load remote image"}, 502))
-    return Response(payload, media_type=mime_type, headers={"Cache-Control": "private, max-age=3600"})
+    return Response(payload, media_type=mime_type, headers={
+        "Cache-Control": "private, max-age=3600",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/utilities/fetch-cover")

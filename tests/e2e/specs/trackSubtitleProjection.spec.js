@@ -5,6 +5,7 @@ import {
   createTrackSubtitleProjectionFixture,
   removeTrackSubtitleProjectionFixture,
 } from '../helpers/trackSubtitleProjectionFixture.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 let ownedFixture;
 
@@ -25,14 +26,11 @@ test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) =>
   try {
     if (ownedFixture) await removeTrackSubtitleProjectionFixture(ownedFixture);
     ownedFixture = null;
-    await galleryActions.goto();
-    await galleryActions.waitForGalleryReady();
-    await appBarActions.triggerFullRescanAndWait();
-    await appBarActions.waitForScanAndCoverRefreshIdle();
+    await rescanForNextCase({ galleryActions, appBarActions });
   } finally {
     ownedFixture = null;
     await managedAppLifecycle.stop();
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });
 

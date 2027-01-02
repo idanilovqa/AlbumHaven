@@ -126,6 +126,24 @@ test('unavailable-root scenario acknowledges the visible watcher warning using i
   assert.deepEqual(calls, ['visible', 'click', 'hidden']);
 });
 
+for (const [width, expected] of [[390, ['section button', 'Library in the menu']], [900, ['section button', 'Library in the menu']], [901, ['Library in the list']]]) {
+  test(`a Settings subsection opens by the ${width} px layout, also before that layout is drawn`, async () => {
+    const calls = [];
+    // Nothing is visible yet: a helper that asks the page instead of the width takes the wrong way here.
+    const control = name => ({ isVisible: async () => false, click: async () => calls.push(name) });
+    const Pom = loadPom('settingsIntegrations.js', 'SettingsIntegrations', {
+      expect: () => ({ async toBeVisible() {}, async toBeHidden() {} }),
+    });
+    const ui = Object.create(Pom.prototype);
+    ui.page = { viewportSize: () => ({ width, height: 844 }) };
+    ui.mobileSubsectionButton = control('section button');
+    ui.mobileSubsectionMenu = { getByRole: (role, { name }) => control(`${name} in the menu`) };
+    ui.navigation = label => control(`${label} in the list`);
+    await ui.openNavigationSection('Library');
+    assert.deepEqual(calls, expected);
+  });
+}
+
 test('library root values use locator primitives supported by the pinned Playwright version', async () => {
   const Pom = loadPom('settingsIntegrations.js', 'SettingsIntegrations', {
     BasePage: class {},
@@ -221,81 +239,70 @@ test('active Problems row exposes independent title and artist/year metadata', a
 });
 
 for (const entry of [
-  ['trackModalActions.js', 'TrackModalActions', 'trackModal', 'pressSpaceOnFocusedCloseControl', 'closeButton', 'waitForLoadedSummary', 'waitForClosed'],
-  ['settingsModalAppBarActions.js', 'SettingsModalAppBarActions', 'settingsModalAppBar', 'pressSpaceOnFocusedSettingsClose', 'closeButton', 'waitForOpen', 'waitForClosed'],
+  ['trackModalActions.js', 'TrackModalActions', 'trackModal', 'pressSpaceOnFocusedCloseControl', 'closeButton', 'waitForLoadedSummary'],
+  ['settingsModalAppBarActions.js', 'SettingsModalAppBarActions', 'settingsModalAppBar', 'pressSpaceOnFocusedSettingsClose', 'closeButton', 'waitForOpen'],
 ]) {
-  test(`${entry[3]} verifies native close before inspecting playback`, async () => {
-    const [file, name, field, method, controlName, open, closed] = entry;
+  test(`${entry[3]} checks playback first, then that Space left the surface open`, async () => {
+    const [file, name, field, method, controlName, open] = entry;
     const calls = [];
     const control = { focus: async () => calls.push('focus'), press: async key => { assert.equal(key, 'Space'); calls.push('space'); } };
     const Actions = loadActions(file, name, actual => ({ async toBeFocused() { assert.equal(actual, control); calls.push('focused'); } }));
     const owner = Object.create(Actions.prototype);
     owner[field] = { [controlName]: control };
     owner[open] = async () => calls.push('open');
-    owner[closed] = async () => calls.push('closed');
     await owner[method]({ afterSpace: async () => calls.push('playback') });
-    assert.deepEqual(calls, ['open', 'focus', 'focused', 'space', 'closed', 'playback']);
+    assert.deepEqual(calls, ['open', 'focus', 'focused', 'space', 'playback', 'open', 'focused']);
   });
 }
 
-test('native lightbox Space closes the cover before playback is checked', async () => {
+test('lightbox Space reaches playback and leaves the cover open', async () => {
   const calls = [];
   const lightbox = {};
   const button = { focus: async () => calls.push('focus'), press: async key => { assert.equal(key, 'Space'); calls.push('space'); } };
   const Actions = loadActions('trackModalActions.js', 'TrackModalActions', actual => ({
     async toBeVisible() { assert.equal(actual, lightbox); calls.push('visible'); },
     async toBeFocused() { assert.equal(actual, button); calls.push('focused'); },
-    async toBeHidden() { assert.equal(actual, lightbox); calls.push('hidden'); },
   }));
   const owner = Object.create(Actions.prototype);
   owner.trackModal = { lightbox, lightboxCloseButton: button };
   await owner.pressSpaceOnFocusedLightboxClose({ afterSpace: async () => calls.push('playback') });
-  assert.deepEqual(calls, ['visible', 'focus', 'focused', 'space', 'hidden', 'playback']);
+  assert.deepEqual(calls, ['visible', 'focus', 'focused', 'space', 'playback', 'visible', 'focused']);
 });
 
 for (const [method, setup, name, expectedOpen] of [
-  ['pressSpaceOnFocusedDrawerOpener', 'closeDrawer', 'drawerButton', true],
-  ['pressSpaceOnFocusedDrawerClose', 'openDrawer', 'drawerCloseButton', false],
+  ['pressSpaceOnFocusedDrawerOpener', 'closeDrawer', 'drawerButton', false],
+  ['pressSpaceOnFocusedDrawerClose', 'openDrawer', 'drawerCloseButton', true],
 ]) {
-  test(`${method} checks the changed drawer state produced by native activation`, async () => {
+  test(`${method} checks playback first, then that Space left the drawer as it was`, async () => {
     const calls = [];
     const button = { focus: async () => calls.push('focus'), press: async key => { assert.equal(key, 'Space'); calls.push('space'); } };
-    const drawerCloseButton = name === 'drawerCloseButton' ? button : {};
     const Actions = loadActions('coverLookupActions.js', 'CoverLookupActions', actual => ({
-      async toBeFocused() {
-        assert.ok(actual === button || actual === drawerCloseButton);
-        calls.push(actual === button ? 'focused' : 'close-focused');
-      },
+      async toBeFocused() { assert.equal(actual, button); calls.push('focused'); },
     }));
     const owner = Object.create(Actions.prototype);
     owner[setup] = async () => calls.push('setup');
     owner.coverLookup = {
       [name]: button,
-      drawerCloseButton,
       async waitForDrawerState(open) { assert.equal(open, expectedOpen); calls.push('state'); },
     };
     await owner[method]({ afterSpace: async () => calls.push('playback') });
-    // FTC-PLAYER-014 (owner-approved 2026-11-29): a keyboard open moves focus to the drawer's Close.
-    assert.deepEqual(calls, ['setup', 'focus', 'focused', 'space', 'state', 'playback', ...(expectedOpen ? ['close-focused'] : [])]);
+    assert.deepEqual(calls, ['setup', 'focus', 'focused', 'space', 'playback', 'state', 'focused']);
   });
 }
 
-test('native Settings Space navigates the visible account menu rather than toggling background playback', async () => {
+test('Settings opener Space toggles background playback and leaves the account menu closed', async () => {
   const calls = [];
   const button = { focus: async () => calls.push('focus'), press: async key => { assert.equal(key, 'Space'); calls.push('gear-space'); } };
-  const item = { press: async key => { assert.equal(key, 'Space'); calls.push('item-space'); } };
   const menu = {};
   const Actions = loadActions('settingsModalAppBarActions.js', 'SettingsModalAppBarActions', actual => ({
-    async toBeFocused() { calls.push(actual === button ? 'gear-focused' : 'item-focused'); assert.ok(actual === button || actual === item); },
-    async toBeVisible() { assert.equal(actual, menu); calls.push('menu-visible'); },
+    async toBeFocused() { assert.equal(actual, button); calls.push('gear-focused'); },
     async toBeHidden() { assert.equal(actual, menu); calls.push('menu-hidden'); },
   }));
   const owner = Object.create(Actions.prototype);
-  owner.settingsModalAppBar = { settingsButton: button, settingsMenuItem: item, accountMenu: menu };
+  owner.settingsModalAppBar = { settingsButton: button, accountMenu: menu };
   owner.waitForClosed = async () => calls.push('closed');
-  owner.waitForOpen = async () => calls.push('open');
   await owner.pressSpaceOnFocusedSettingsOpener({ afterSpace: async () => calls.push('playback') });
-  assert.deepEqual(calls, ['closed', 'focus', 'gear-focused', 'gear-space', 'menu-visible', 'item-focused', 'item-space', 'open', 'menu-hidden', 'playback']);
+  assert.deepEqual(calls, ['closed', 'focus', 'gear-focused', 'gear-space', 'playback', 'menu-hidden', 'gear-focused']);
 });
 
 test('playback Space focuses the actual range control rather than inheriting a native button target', async () => {

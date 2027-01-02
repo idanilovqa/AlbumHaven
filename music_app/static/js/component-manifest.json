@@ -23,6 +23,7 @@
       "js/runtime/notification-ui-helpers.js",
       "js/runtime/render-markup-helpers.js",
       "js/runtime/alert-components.js",
+      "js/runtime/hover-label.js",
       "js/runtime/offline-notice.js",
       "js/runtime/album-artbox.js",
       "js/runtime/album-additional-artbox.js",
@@ -72,6 +73,8 @@
       "js/runtime/cover-lookup-notification-helpers.js",
       "js/runtime/appearance-backgrounds-bridge.js",
       "js/runtime/problematic-files-virtual-list.js",
+      "js/runtime/floating-window.js",
+      "js/runtime/lastfm-matches.js",
       "js/runtime/android-settings.js",
       "js/runtime/utility-renderers-and-actions.js",
       "js/runtime/utility-loop-playback.js",
@@ -231,6 +234,19 @@
       ],
       "reads": []
     },
+    "HoverLabel": {
+      "templates": [],
+      "modules": [
+        "js/runtime/hover-label.js"
+      ],
+      "selectors": [
+        "hover-label"
+      ],
+      "css": [
+        "css/runtime/hover-label.css"
+      ],
+      "reads": []
+    },
     "SearchInput": {
       "templates": [
         "partials/search-input.html"
@@ -322,6 +338,7 @@
         "css/appearance-backgrounds.css",
         "css/mobile-layout.css",
         "css/navigation-tree.css",
+        "css/runtime/lastfm-matches.css",
         "css/runtime/trigger-anchor.css",
         "css/runtime/utilities.css"
       ],
@@ -548,6 +565,7 @@
         "love-button"
       ],
       "css": [
+        "css/runtime/album-track-table.css",
         "css/runtime/non-album-and-player.css"
       ],
       "reads": [
@@ -788,6 +806,12 @@
       ],
       "hostReads": []
     },
+    "js/runtime/hover-label.js": {
+      "requires": [
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/offline-notice.js": {
       "requires": [
         "js/runtime/markup-format-helpers.js"
@@ -842,9 +866,14 @@
     "js/runtime/ratings-and-love.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-track-table.js",
         "js/runtime/browser-storage-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/floating-window.js",
         "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/hover-label.js",
+        "js/runtime/lastfm-matches.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/notification-ui-helpers.js",
@@ -1141,6 +1170,7 @@
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/pending-tag-edits.js",
         "js/runtime/player-loop-playback.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1185,6 +1215,7 @@
         "js/runtime/album-artbox.js",
         "js/runtime/appearance-backgrounds-bridge.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/lastfm-matches.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/playback-engine.js",
@@ -1201,6 +1232,7 @@
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/library-live-events.js",
@@ -1212,6 +1244,7 @@
         "js/runtime/optimistic-artist-tree.js",
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/player-waveform-peaks.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/save-fold-decisions.js",
         "js/runtime/search-input.js",
@@ -1296,6 +1329,8 @@
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/compact-data-table.js",
         "js/runtime/gallery-main-components.js",
+        "js/runtime/hover-label.js",
+        "js/runtime/lastfm-matches.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/player-loop-playback.js",
@@ -1327,6 +1362,7 @@
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/hover-label.js",
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
@@ -1413,6 +1449,36 @@
       "requires": [],
       "hostReads": []
     },
+    "js/runtime/floating-window.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/lastfm-matches.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/compact-data-table.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/floating-window.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/problematic-files-virtual-list.js",
+        "js/runtime/search-input.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/android-settings.js": {
       "requires": [
         "js/button-component.js",
@@ -1436,6 +1502,7 @@
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/lastfm-matches.js",
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
@@ -1491,6 +1558,7 @@
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/in-page-tabs.js",
+        "js/runtime/lastfm-matches.js",
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
@@ -1501,6 +1569,7 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/problem-exclusion-mutations.js",
         "js/runtime/problematic-album-helpers.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
@@ -1537,6 +1606,7 @@
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/preview-move-attention.js",
+        "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/track-modal-lightbox-helpers.js",
@@ -1794,13 +1864,13 @@
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/lastfm-matches.js",
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
-        "js/runtime/ratings-and-love.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/tag-editor-reorder.js",
@@ -1926,6 +1996,7 @@
         "js/editor-page.js",
         "js/runtime/account-menu.js",
         "js/runtime/album-additional-artbox.js",
+        "js/runtime/android-bridge-client.js",
         "js/runtime/android-settings.js",
         "js/runtime/bootstrap-gallery-event-handlers.js",
         "js/runtime/bootstrap-state.js",

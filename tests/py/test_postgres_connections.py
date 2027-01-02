@@ -5,7 +5,7 @@ import psycopg
 import pytest
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row, tuple_row
-from psycopg_pool import PoolTimeout
+from psycopg_pool import PoolClosed, PoolTimeout
 from psycopg_pool.base import AttemptWithBackoff
 
 from music_app.services import postgres_connections
@@ -1072,3 +1072,155 @@ def test_the_loose_tracks_build_and_the_journal_replay_are_the_maintenance_pools
     assert postgres_connections._pool_max_size(postgres_connections.MAINTENANCE_WORKLOAD, 0) == 6
     assert postgres_connections._pool_max_size(postgres_connections.MAINTENANCE_WORKLOAD, 1) == 4
     assert postgres_connections._warm_minimum(postgres_connections.MAINTENANCE_WORKLOAD, 0) == 0
+
+
+def _borrow_in_a_thread(lease):
+    outcome = []
+
+    def borrow():
+        try:
+            with lease() as connection:
+                outcome.append(connection)
+        except Exception as error:
+            outcome.append(error)
+
+    borrower = threading.Thread(target=borrow, daemon=True)
+    borrower.start()
+    return borrower, outcome
+
+
+def test_a_borrower_on_its_way_to_a_pool_that_closes_is_told_at_once(driver):
+    # A closed pool still counts the connection it is asked for, but nothing is left to open it.
+    checkout = postgres_connections.pooled_connection(_URL)
+    postgres_connections.close_pools()
+
+    borrower, outcome = _borrow_in_a_thread(lambda: checkout)
+    borrower.join(5)
+
+    assert not borrower.is_alive(), "it waits the pool's 30 seconds for a connection nobody opens"
+    assert isinstance(outcome[0], PoolClosed)
+    assert driver.attempts == 0
+
+
+def test_closing_the_pools_ends_a_wait_for_a_first_connection(driver, monkeypatch):
+    connecting, answer = threading.Event(), threading.Event()
+    connect = driver.connect
+
+    def slow_connect(*args, **kwargs):
+        connecting.set()
+        answer.wait(20)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "connect", slow_connect)
+    borrower, outcome = _borrow_in_a_thread(lambda: postgres_connections.pooled_connection(_URL))
+    assert connecting.wait(5)
+    closing = threading.Thread(target=postgres_connections.close_pools)
+    closing.start()
+    borrower.join(3)
+    waited = borrower.is_alive()
+    answer.set()
+    closing.join(10)
+
+    assert not waited
+    assert isinstance(outcome[0], PoolClosed)
+
+
+def _background_lease_of_the_pools_only_connection():
+    """A first lease may make the pool open a spare beside it; held to one connection meanwhile, it cannot."""
+    checkout = postgres_connections.pooled_connection(_URL, workload="background")
+    pool = postgres_connections._pools[(_URL, "background")]
+    room = pool.max_size
+    pool.resize(0, 1)
+    connection = checkout.__enter__()
+    pool.resize(0, room)
+    return checkout, connection, pool
+
+
+def test_a_dead_connection_still_lent_leaves_the_next_borrower_a_fresh_one(driver):
+    # This pool keeps no connection open and counts the lent one, which nobody can use any more.
+    held, _connection, pool = _background_lease_of_the_pools_only_connection()
+    driver.connections[0].closed = True
+    assert pool.get_stats()["pool_size"] == 1
+
+    borrower, outcome = _borrow_in_a_thread(
+        lambda: postgres_connections.pooled_connection(_URL, workload="background"))
+    borrower.join(5)
+    waited = borrower.is_alive()
+    held.__exit__(None, None, None)
+
+    assert not waited, "it waits for the holder although the pool has room"
+    assert outcome[0] in driver.connections[1:]
+
+
+def test_a_lease_that_replaces_its_ended_connection_asks_for_one(driver, monkeypatch):
+    held, connection, pool = _background_lease_of_the_pools_only_connection()
+    minimums = []
+    resize = pool.resize
+    monkeypatch.setattr(pool, "resize", lambda low, high: (minimums.append(low), resize(low, high)))
+    driver.connections[0].ended_by_server = True
+
+    connection.execute("select 1")
+    held.__exit__(None, None, None)
+
+    assert max(minimums, default=1) == 1, "its own ended connection went back before it asked"
+
+
+@pytest.mark.parametrize("dead", [1, 4])
+def test_borrowers_beside_dead_connections_stay_within_the_maximum_and_a_returned_dead_one_is_discarded(
+    driver, monkeypatch, dead,
+):
+    give_back, finish = threading.Event(), threading.Event()
+    lent, served, seen = [], [], []
+
+    def borrow(into, until):
+        with postgres_connections.pooled_connection(_URL, workload="background") as connection:
+            into.append(connection._connection)
+            until.wait(20)
+
+    def start(number, into, until):
+        threads = [threading.Thread(target=borrow, args=(into, until), daemon=True) for _ in range(number)]
+        for thread in threads:
+            thread.start()
+        return threads
+
+    def wait_for(connections, number):
+        deadline = time.monotonic() + 10
+        while len(connections) < number and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.2)  # long enough for one too many
+        assert len(connections) == number
+
+    postgres_connections.pooled_connection(_URL, workload="background")  # makes the pool
+    pool = postgres_connections._pools[(_URL, "background")]
+    maximum = pool.max_size
+    assert maximum == 4
+    pool.resize(0, dead)  # no spare beside the lent ones
+    threads = start(dead, lent, give_back)
+    wait_for(lent, dead)
+    pool.resize(0, maximum)
+    for connection in lent:
+        connection.closed = True
+    connect = driver.connect
+
+    def counted_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        seen.append((pool.get_stats()["pool_size"], sum(not each.closed for each in driver.connections)))
+        return connection
+
+    monkeypatch.setattr(driver, "connect", counted_connect)
+    driver.delay = 0.05  # so that their attempts overlap
+
+    threads += start(6, served, finish)
+    wait_for(served, maximum - dead)
+    give_back.set()
+    wait_for(served, maximum)
+    returned_dead = pool.get_stats().get("returns_bad", 0)
+    finish.set()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(served) == 6
+    assert not any(connection in lent for connection in served)
+    assert returned_dead == dead, "a dead connection was put back"
+    assert max(size for size, _live in seen) <= maximum
+    assert max(live for _size, live in seen) <= maximum

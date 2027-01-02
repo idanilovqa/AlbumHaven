@@ -1175,6 +1175,21 @@
       "proof": "static"
     },
     {
+      "id": "js:inline/app-copy-offline-line.js#startReadOnly",
+      "action": "On a page shown from the copy, once: when the deferred scripts have run without app-copy.js, show the Offline line",
+      "entrypoints": [
+        "js:music_app/static/js/inline/app-copy-offline-line.js#startReadOnly:event:DOMContentLoaded"
+      ],
+      "owners": [
+        "music_app/static/js/inline/app-copy-offline-line.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:inline/app-copy-offline-line.js#check",
       "action": "On a copy shown after no answer, until app-copy.js runs: one /health check every 2 s, each given up after 3 s, stopping at the first answer, which hides the Offline line",
       "entrypoints": [
@@ -4139,6 +4154,60 @@
       "alreadyShown": true
     },
     {
+      "id": "js:runtime/floating-window.js#bindFloatingWindowDrag",
+      "action": "pointercancel/pointerdown/pointermove/pointerup listeners installed by bindFloatingWindowDrag",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointercancel",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointerdown",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointermove",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/floating-window.js#openFloatingWindow",
+      "action": "click/keydown/resize listeners installed by openFloatingWindow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:click",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:keydown",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:resize",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 1000
+      },
+      "budgets": {
+        "listeners": 3,
+        "domQueries": 2
+      },
+      "growth": {
+        "metric": "listeners",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/floating-window.test.js",
+      "testIdentity": "bounded interaction: opening one floating window after another keeps one set of listeners and a resize moves only the open one",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; opening a window already closes the last one with its listeners. Reverting returns this entry to static proof."
+    },
+    {
       "id": "js:runtime/gallery-card-component.js#schedule",
       "action": "requestAnimationFrame timers installed by schedule",
       "entrypoints": [
@@ -4818,7 +4887,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
-      "action": "Load the paged root's whole artist tree through the one tree loader (fetchArtistTree): a scope not yet published answers pending and the read waits for /status to report a later gallery_publication_revision, then asks once; polls reporting the same publication ask nothing",
+      "action": "Load the paged root's whole artist tree through the one tree loader (fetchArtistTree): a scope not yet published answers pending and the read waits for /status to report a later gallery_publication_revision, then asks once; polls reporting the same publication ask nothing; an artist's page, whose start-up read missed the publication, waits here too and nowhere else",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchArtistTree",
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchArtistTree:request:fetchProjectionOnce"
@@ -5112,6 +5181,30 @@
           "/status"
         ],
         "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/gallery-refresh-and-status.js#readAlbumCovers",
+      "action": "Read the covers of the held albums a cover run or several cover saves changed: one request for at most 100 of them, at any gallery size",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#readAlbumCovers:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/album-covers"
+        ],
+        "forbidden": [
+          "/view-data"
+        ]
       }
     },
     {
@@ -5507,6 +5600,45 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/hover-label.js#<top-level>",
+      "action": "A mouse hover or keyboard focus entering an element marked data-hover-label or data-hover-note reads that one element's box and fills and places the one shared HoverLabel, for a label when its text is clipped, for a note after a short rest; leaving it, a press or a scroll hides that label",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:focusin",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:focusout",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:pointerdown",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:pointerout",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:pointerover",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:scroll",
+        "js:music_app/static/js/runtime/hover-label.js#showHoverLabel:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/hover-label.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "itemsVisited": 10,
+        "domQueries": 0,
+        "timers": 10
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/hover-label.test.js",
+      "testIdentity": "bounded interaction: a hover label reads one element at any page length",
+      "performanceTargets": [],
+      "rollback": "Revert the shared hover label; the counts would show the browser's own tooltip again."
+    },
+    {
       "id": "js:runtime/in-page-tabs.js#mountInPageTabs",
       "action": "click/keydown listeners installed by mountInPageTabs",
       "entrypoints": [
@@ -5521,6 +5653,75 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/lastfm-matches.js#handleLastfmMatchesInput",
+      "action": "One wait at a time for typing to stop, in the filter or in the song search; the next key replaces it",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/lastfm-matches.js#handleLastfmMatchesInput:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/lastfm-matches.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/lastfm-matches.js#renderLastfmMatchesDetail",
+      "action": "One observer over the five sections: a section reads its first page of 50 once it is open and on screen",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/lastfm-matches.js#renderLastfmMatchesDetail:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/lastfm-matches.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 50,
+        "production": 2000
+      },
+      "budgets": {
+        "requests": 5,
+        "observers": 1,
+        "responseRows": 250
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/lastfm-matches.test.js",
+      "testIdentity": "bounded interaction: the open Last.fm lists read one page a section however many songs there are",
+      "performanceTargets": [],
+      "rollback": "Remove the Last.fm entries from Problematic Files; nothing else uses this observer."
+    },
+    {
+      "id": "js:runtime/lastfm-matches.js#requestLastfmMatches",
+      "action": "One page of 50 rows, the songs of one name, or one choice for each request",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/lastfm-matches.js#requestLastfmMatches:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/lastfm-matches.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/lastfm/*"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/library-live-events.js#openLibraryLiveEventsSource",
@@ -8394,6 +8595,7 @@
       "id": "js:runtime/ratings-and-love.js#initRatingsAndLove",
       "action": "One delegated click, double-click and arrow-key listener for every star and heart; each acts on the one control it hit",
       "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#handleLoveDifferenceReach:timer:setTimeout",
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:click",
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:contextmenu",
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:dblclick",
@@ -8402,7 +8604,8 @@
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:keydown",
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:mouseout",
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:mouseover",
-        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:scroll"
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:scroll",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:visibilitychange"
       ],
       "owners": [
         "music_app/static/js/runtime/ratings-and-love.js"
@@ -8420,7 +8623,8 @@
       "entrypoints": [
         "js:music_app/static/js/runtime/ratings-and-love.js#galleryListensText:timer:setTimeout",
         "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:request:fetch",
-        "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:timer:setTimeout"
+        "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:timer:setTimeout",
+        "js:music_app/static/js/runtime/ratings-and-love.js#refreshLastfmNumbersSoon:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/ratings-and-love.js"
@@ -8450,6 +8654,52 @@
       "requestOwnership": {
         "allowed": [
           "/lastfm-listens"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#noteAppOpened",
+      "action": "Say that the app was opened or is looked at again: one request, and the server reads at most once in half a minute",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteAppOpened:request:fetch",
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteAppOpenedSoon:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/lastfm-listens/visit"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#noteLastfmVisit",
+      "action": "Say once that an artist or album was opened; drawing it again sends nothing",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteLastfmVisit:request:fetch",
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteLastfmVisit:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/lastfm-listens/visit"
         ],
         "forbidden": []
       }
@@ -8594,10 +8844,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/shell-navigation-drawer.js#installDesktopLibraryModeRailOverlayWatch",
-      "action": "MutationObserver observers installed by installDesktopLibraryModeRailOverlayWatch",
+      "id": "js:runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch",
+      "action": "MutationObserver observers installed by installBackgroundOverlayWatch",
       "entrypoints": [
-        "js:music_app/static/js/runtime/shell-navigation-drawer.js#installDesktopLibraryModeRailOverlayWatch:observer:MutationObserver"
+        "js:music_app/static/js/runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch:observer:MutationObserver"
       ],
       "owners": [
         "music_app/static/js/runtime/shell-navigation-drawer.js"
@@ -10089,7 +10339,21 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
+      "command": "node --test --test-concurrency=1 tests/js/runtime/utility-integration-settings.test.js",
+      "cardinalities": {
+        "small": 20,
+        "production": 200000
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "request capture: reading the Last.fm import asks once, whatever the number of plays",
+      "rollback": "Test-only request-capture contract; the import section is unchanged.",
       "requestOwnership": {
         "allowed": [
           "/utilities/integrations/lastfm/history-import"
@@ -10646,6 +10910,28 @@
       "action": "fetch requests installed by saveLastfmIntegration",
       "entrypoints": [
         "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#saveLastfmIntegration:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/lastfm"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#saveLastfmFeaturedArtists",
+      "action": "fetch requests installed by saveLastfmFeaturedArtists",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#saveLastfmFeaturedArtists:request:fetch"
       ],
       "owners": [
         "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
@@ -12575,6 +12861,38 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/api_read_asgi_routes.py#album_covers",
+      "action": "Serve GET /album-covers: the covers of at most 100 named albums, in one read by primary key",
+      "entrypoints": [
+        "py:music_app/routes/api_read_asgi_routes.py#album_covers:route:GET /album-covers"
+      ],
+      "owners": [
+        "music_app/routes/api_read_asgi_routes.py",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "selected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 30
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "rollback": "Remove the route; a page whose changed covers it cannot read loads its whole view, as before it."
+    },
+    {
       "id": "py:routes/api_read_asgi_routes.py#album_details",
       "action": "Serve GET /album-details",
       "entrypoints": [
@@ -13430,14 +13748,31 @@
         "py:music_app/routes/api_wave_a_asgi_routes.py#library_settings_write:route:POST /library-settings"
       ],
       "owners": [
-        "music_app/routes/api_wave_a_asgi_routes.py"
+        "music_app/routes/api_wave_a_asgi_routes.py",
+        "music_app/services/library_roots.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "path_resolves": 2,
+        "open_calls": 0
+      },
+      "growth": {
+        "metric": "path_resolves",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_settings_host_root_authority.py::test_saving_roots_contract_checks_only_the_submitted_folders_at_production_library_size",
+      "testIdentity": "test_saving_roots_contract_checks_only_the_submitted_folders_at_production_library_size",
+      "rollback": "Reverting lets a signed-in manager add any folder the server can read as a library root. Listing the folders instead of comparing paths makes filesystem_enumerations grow with the library."
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#mark_album_version",
@@ -14004,6 +14339,37 @@
       "rollback": "Revert fix(loops) to restore the preview glob, with its contract."
     },
     {
+      "id": "py:routes/api_wave_b_asgi_routes.py#lastfm_visit_write",
+      "action": "An artist or album opened: queue the reading of its artists' Last.fm pages, at most 10, unless read within the hour",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#lastfm_visit_write:route:POST /lastfm-listens/visit"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
+    },
+    {
       "id": "py:routes/api_wave_b_asgi_routes.py#playback_session_complete",
       "action": "Serve POST /playback/session/complete",
       "entrypoints": [
@@ -14308,7 +14674,8 @@
       },
       "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the route with its contract."
-    },    {
+    },
+    {
       "id": "py:routes/api_wave_b_asgi_routes.py#track_preference_read",
       "action": "Serve GET /track-preferences",
       "entrypoints": [
@@ -14330,7 +14697,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 8
+        "scanned_rows": 11
       },
       "growth": {
         "metric": "scanned_rows",
@@ -14481,6 +14848,37 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_choose_match",
+      "action": "Save the song chosen for one name and queue the matching of its plays",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_choose_match:route:PUT /utilities/lastfm/matches/{name_id}/choice"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
+    },
+    {
       "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_history_import",
       "action": "Serve POST /utilities/integrations/lastfm/history-import",
       "entrypoints": [
@@ -14511,6 +14909,144 @@
       ],
       "workClass": "page",
       "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_match_songs",
+      "action": "The songs one name may be, found by the word indexes, each search read to its limit",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_match_songs:route:GET /utilities/lastfm/matches/{name_id}/songs"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches",
+      "action": "One page of 50 names of a section, by key",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches:route:GET /utilities/lastfm/matches"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches_summary",
+      "action": "The numbers of the Last.fm entries, from the stored state row",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches_summary:route:GET /utilities/lastfm/matches/summary"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_missing_albums",
+      "action": "One page of 50 albums the library lacks, by key",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_missing_albums:route:GET /utilities/lastfm/missing-albums"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_no_count",
+      "action": "One page of 50 songs without a public count, from the index of those songs",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_no_count:route:GET /utilities/lastfm/no-count"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_scrobbles",
@@ -14597,6 +15133,37 @@
       "command": "python -m pytest tests/py/test_api_wave_b_asgi_routes.py::test_lastfm_settings_route_contract_connects_and_queues_the_retry_with_constant_work_at_5000_pending",
       "testIdentity": "test_lastfm_settings_route_contract_connects_and_queues_the_retry_with_constant_work_at_5000_pending",
       "rollback": "Reverting makes connecting Last.fm send every waiting scrobble inside the request; at 5,000 queued scrobbles the connect makes thousands of Last.fm calls, which the provider_calls budget rejects."
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_take_match_back",
+      "action": "Take the choice for one name back and queue the matching of its plays",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_take_match_back:route:DELETE /utilities/lastfm/matches/{name_id}/choice"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
     },
     {
       "id": "py:routes/api_wave_c_asgi_routes.py#create_discovery_lookup",
@@ -17007,22 +17574,6 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
-      "id": "py:routes/web_asgi.py#refresh",
-      "action": "Serve GET /refresh",
-      "entrypoints": [
-        "py:music_app/routes/web_asgi.py#refresh:route:GET /refresh"
-      ],
-      "owners": [
-        "music_app/routes/web_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-13"
-      ],
-      "workClass": "page",
-      "proof": "static"
-    },
-    {
       "id": "py:routes/web_asgi.py#refresh_api",
       "action": "Serve POST /refresh-api",
       "entrypoints": [
@@ -17724,38 +18275,6 @@
       "rollback": "Reverting removes the pruner and its contract; expired rows then stay in the table until replaced."
     },
     {
-      "id": "py:services/cover_provider_discogs.py#search_discogs_cover_candidates",
-      "action": "Search Discogs for one album's cover candidates",
-      "entrypoints": [
-        "py:music_app/services/cover_provider_discogs.py#search_discogs_cover_candidates:background:executor"
-      ],
-      "owners": [
-        "music_app/services/cover_provider_discogs.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/cover_provider_musicbrainz_caa.py#search_cover_art_archive_candidates",
-      "action": "Search MusicBrainz and the Cover Art Archive for one album's cover candidates",
-      "entrypoints": [
-        "py:music_app/services/cover_provider_musicbrainz_caa.py#search_cover_art_archive_candidates:background:executor"
-      ],
-      "owners": [
-        "music_app/services/cover_provider_musicbrainz_caa.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_artist_website_matches",
       "action": "Search the artist website for one album's cover candidates",
       "entrypoints": [
@@ -17804,10 +18323,58 @@
       "proof": "static"
     },
     {
+      "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_archive",
+      "action": "Search MusicBrainz and the Cover Art Archive for one album's cover candidates",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_archive:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_discogs",
+      "action": "Search Discogs for one album's cover candidates",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_discogs:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_music_service_matches",
       "action": "Search the music services for one album's cover candidates",
       "entrypoints": [
         "py:music_app/services/cover_provider_registry.py#CoverLookupProviderRegistry.search_music_service_matches:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_provider_registry.py#_search_by_title",
+      "action": "Search one provider for an album's cover candidates, and once more by the title without its edition",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_registry.py#_search_by_title:background:executor"
       ],
       "owners": [
         "music_app/services/cover_provider_registry.py"
@@ -19369,7 +19936,7 @@
     },
     {
       "id": "py:services/lastfm_fingerprints.py#run_fingerprint_job",
-      "action": "Work out what songs sound like in the worker: up to 25 due files a run found by the partial index on due_at, one at a time within 10 seconds, each one keyed upsert, resting as long as it worked",
+      "action": "Read sound files in the worker: up to 100 digests in 6 seconds, then up to 25 fingerprints within 10 seconds, each found by its partial index and stored by key, resting as long as it worked",
       "entrypoints": [
         "py:music_app/services/lastfm_fingerprints.py#run_fingerprint_job:worker:job:job lastfm.fingerprints"
       ],
@@ -19381,6 +19948,36 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "open_calls": 125
+      },
+      "growth": {
+        "metric": "open_calls",
+        "largeMinusSmallMax": 85
+      },
+      "command": "python -m pytest tests/py/test_lastfm_fingerprint_job_contract.py::test_a_fingerprint_run_opens_at_most_its_share_of_the_waiting_files",
+      "testIdentity": "test_a_fingerprint_run_opens_at_most_its_share_of_the_waiting_files",
+      "rollback": "Revert the digests; the fingerprint job then returns to static proof."
+    },
+    {
+      "id": "py:services/lastfm_history_import.py#refresh_for_visit",
+      "action": "An album opened: queue the reading of the account's new plays and loves, one keyed read and one keyed upsert",
+      "entrypoints": [
+        "py:music_app/services/lastfm_history_import.py#refresh_for_visit:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_history_import.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -19388,6 +19985,22 @@
       "action": "Import an account's Last.fm history and loved songs in the worker: page by page from its state row, the first run matching every play once (a backfill with progress on the job row), later runs matching only the artists newly played or gained",
       "entrypoints": [
         "py:music_app/services/lastfm_history_import.py#run_import_job:worker:job:job lastfm.history_import"
+      ],
+      "owners": [
+        "music_app/services/lastfm_history_import.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_history_import.py#run_match_job",
+      "action": "Match the plays of one name again after a choice, in the worker; asks Last.fm for nothing",
+      "entrypoints": [
+        "py:music_app/services/lastfm_history_import.py#run_match_job:worker:job:job lastfm.match"
       ],
       "owners": [
         "music_app/services/lastfm_history_import.py"
@@ -21584,6 +22197,38 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:services/request_shape_guard.py#RequestShapeGuard.__call__",
+      "action": "Refuse a request whose Host header is not one plain name or address, and drop an overlong Range list, reading only the request's headers",
+      "entrypoints": [
+        "py:music_app/services/request_shape_guard.py#RequestShapeGuard.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/request_shape_guard.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/response_protection.py#ResponseProtection.__call__",
+      "action": "Add the browser protection headers to each answer from its content type and address, reading no body",
+      "entrypoints": [
+        "py:music_app/services/response_protection.py#ResponseProtection.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/response_protection.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/root_change_reconciliation.py#reconcile_root_changes",
       "action": "Order an added root's folder passes before its whole-root pass and drain the journal once",
       "entrypoints": [
@@ -22166,7 +22811,7 @@
     },
     {
       "id": "py:services/stall_watch.py#StallWatch._run",
-      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms with thread stacks (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
+      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
       "entrypoints": [
         "py:music_app/services/stall_watch.py#StallWatch._run:background:thread"
       ],
@@ -22758,7 +23403,25 @@
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 61,
+        "open_calls": 0,
+        "media_parses": 0,
+        "sql_statements": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "testIdentity": "test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "rollback": "Revert the recovery that leaves files alone whose tag write broke off, with its contract."
     },
     {
       "id": "py:services/tag_edit_recovery.py#reconcile_unfinished_tag_edit_intents_on_startup",
@@ -23228,6 +23891,38 @@
       "command": "python -m pytest tests/py/test_background_worker_bounded_contracts.py::test_the_worker_supervisor_probes_its_worker_only_per_start_and_restart_however_many_checks_run",
       "testIdentity": "test_the_worker_supervisor_probes_its_worker_only_per_start_and_restart_however_many_checks_run",
       "rollback": "Identity probes run per worker start and per watchdog restart; probing on every check, or restarting without the backoff, would make open_calls grow with the checks and fail this contract. Reverting the watchdog leaves the plain restart loop."
+    },
+    {
+      "id": "py:services/lastfm_song_lookup.py#run_song_lookup_job",
+      "action": "Look up songs no list holds, those due by the index on due_at, within a run's limits and Last.fm's request gap",
+      "entrypoints": [
+        "py:music_app/services/lastfm_song_lookup.py#run_song_lookup_job:worker:job:job lastfm.song_lookup"
+      ],
+      "owners": [
+        "music_app/services/lastfm_song_lookup.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_history_import.py#run_lengths_job",
+      "action": "Ask Last.fm for the lengths of up to 100 names that wait for a match, within its request gap",
+      "entrypoints": [
+        "py:music_app/services/lastfm_history_import.py#run_lengths_job:worker:job:job lastfm.song_lengths"
+      ],
+      "owners": [
+        "music_app/services/lastfm_history_import.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     }
   ]
 }

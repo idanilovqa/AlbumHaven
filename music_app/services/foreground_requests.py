@@ -2,30 +2,67 @@
 
 A request counts from its arrival until its response starts: a long streamed body (audio) is no longer
 doing the work a warm-up would compete with.
+
+The background worker is a process of its own and answers no requests, so the server tells it whether one is in
+flight: one byte of shared memory (`share_with_worker`, handed over by the worker's supervisor; `follow_server`).
+The server only stores the byte, so a request never waits for the worker, and every wait here has its own limit, so
+a byte that stays set can slow background work but never stop it. The memory is the pair's own: it ends with them,
+and a worker that is started again is given the same one.
 """
 from __future__ import annotations
 
 import logging
+import mmap
+import os
+import secrets
+import sys
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Condition, get_ident
+from threading import Condition, get_ident, local
 from time import monotonic, perf_counter, process_time, sleep, thread_time
+from typing import TypeVar
 
 import anyio.to_thread
-from starlette.routing import Match
+
+from music_app.services.route_templates import matched_route_path
 
 _LOGGER = logging.getLogger(__name__)
+_T = TypeVar("_T")
 _changed = Condition()
 _in_flight = 0
 # When a request last arrived or its response last started (monotonic).
 _last_activity = monotonic()
+# The byte this server sets for its worker, by the name the worker opens it under; and the one a worker reads.
+_shared: tuple[str, mmap.mmap] | None = None
+_server: mmap.mmap | None = None
+# How often a worker's wait looks at the server's byte: nothing wakes it across processes.
+_SERVER_POLL_SECONDS = 0.01
 # Set while a request's own code runs (its threadpool work inherits it), so request code never waits for requests.
 _handling_request: ContextVar[bool] = ContextVar("album_haven_handling_request", default=False)
+# What a long in-memory loop calls at its pause points (`checking_at_pauses`); None: nothing.
+_pause_check: ContextVar[Callable[[], None] | None] = ContextVar("album_haven_pause_check", default=None)
 # Seconds each thread inside counting_steps_aside() has waited for requests in flight (a catch-up pass's progress
 # lines, LIBROOTS-027); a thread leaves the map when it leaves the block, so it holds only the passes running now.
 _aside_seconds: dict[int, float] = {}
 # A pause point waits at most this long for the requests in flight, so a busy server only slows background work.
 STEP_ASIDE_MAX_SECONDS = 0.25
+# `give_way` waits this long: a small request during a scan ends in 15 to 40 ms.
+GIVE_WAY_MAX_SECONDS = 0.05
+GIVE_WAY_WORK_RATIO = 4
+# Inside `giving_the_interpreter_up` a pause point also does that for YIELD_SECONDS, when its thread last did so
+# this long ago. A request that has just arrived is not counted yet and waits for the interpreter: Python hands it over after 5 ms
+# without a change, and a release that is taken back at once (sleep(0)) starts those 5 ms again. With one after every
+# short step of a rescan, small requests waited up to 2 s.
+YIELD_EVERY_SECONDS = 0.02
+YIELD_SECONDS = 0.001
+# On a computer whose processors are all busy a sleep of 1 ms lasts 15 ms and more. The loop then works this many
+# times as long before the next one, so the sleeps cost it a tenth of its time at most.
+YIELD_WORK_RATIO = 9
+_gives_up: ContextVar[bool] = ContextVar("album_haven_gives_the_interpreter_up", default=False)
+_yielded = local()
+# Inside `holding_a_lock` nothing steps aside: a request in flight can be waiting for that very lock.
+_holds_a_lock: ContextVar[bool] = ContextVar("album_haven_holds_a_lock", default=False)
 # A request whose response starts later than this after its arrival is logged with the time of each step
 # (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
 SLOW_REQUEST_LOG_SECONDS = 1.0
@@ -36,8 +73,12 @@ _request_steps: ContextVar[dict | None] = ContextVar("album_haven_request_steps"
 # a commit nor a lock, and nothing said where).
 # The status steps say which of /status's reads a slow one waited in (a /status took 3.2 s on 16 ms of processor
 # time, between its background-status warning and its watcher-health read, and nothing said where).
+# The remote cover steps say what a card's image waited for: its stored preview's read, the certificates a process
+# loads once, the provider, the shrinking, or the write of the new preview.
 _STEPS = (
     "authenticated", "threadpool_queued", "handler_started", "cover_source_found", "cover_preview_ready",
+    "remote_cover_row_read", "remote_cover_certificates_ready", "remote_cover_downloaded", "remote_cover_shrunk",
+    "remote_cover_row_written",
     "status_background_read", "status_background_warning_logged", "status_catch_up_read",
     "status_watcher_health_read", "status_history_revision_read",
     "handler_finished",
@@ -60,10 +101,9 @@ def current_request():
 def request_route(scope) -> str:
     """A request's method and route template for a log line. Its path is not for one: it can carry an album's
     key, which names the album or its folder, or a download token."""
-    for route in getattr(scope.get("app"), "routes", ()):
-        if route.matches(scope)[0] is Match.FULL:
-            return f"{scope.get('method')} {route.path}"
-    return f"{scope.get('method')} (no route)"
+    app, method = scope.get("app"), scope.get("method")
+    template = matched_route_path(app, method, scope["path"]) if hasattr(app, "routes") else None
+    return f"{method} {template or '(no route)'}"
 
 
 def _log_slow_request(scope, steps: dict, status: int) -> None:
@@ -109,11 +149,33 @@ def foreground_request():
         _finished()
 
 
+def share_with_worker() -> str | None:
+    """Server side: the name under which a worker process can follow this process's requests, the same on every call.
+    None outside Windows, where only an unnamed mapping needs no file: that worker knows of no request."""
+    global _shared
+    if sys.platform != "win32":
+        return None
+    with _changed:
+        if _shared is None:
+            name = f"Local\\album-haven-requests-{os.getpid()}-{secrets.token_hex(8)}"
+            _shared = (name, mmap.mmap(-1, 1, tagname=name))
+            _shared[1][0] = _in_flight > 0
+        return _shared[0]
+
+
+def follow_server(name: str) -> None:
+    """Worker side: from now on the server's requests count here as well."""
+    global _server
+    _server = mmap.mmap(-1, 1, tagname=name)
+
+
 def _started() -> None:
     global _in_flight, _last_activity
     with _changed:
         _in_flight += 1
         _last_activity = monotonic()
+        if _shared is not None and _in_flight == 1:
+            _shared[1][0] = 1
 
 
 def _finished() -> None:
@@ -121,17 +183,19 @@ def _finished() -> None:
     with _changed:
         _in_flight -= 1
         _last_activity = monotonic()
+        if _shared is not None and _in_flight == 0:
+            _shared[1][0] = 0
         _changed.notify_all()
 
 
 def busy() -> bool:
-    return _in_flight > 0
+    return _in_flight > 0 or (_server is not None and _server[0] != 0)
 
 
 def idle_seconds() -> float:
     """How long this process has served no request; 0 while one is in flight."""
     with _changed:
-        return 0.0 if _in_flight else monotonic() - _last_activity
+        return 0.0 if busy() else monotonic() - _last_activity
 
 
 def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
@@ -139,20 +203,97 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     competing with it for the interpreter and the database. Request code never waits here (11-29: a search
     during a full rescan was twice as slow while the scan loaded and grouped its whole file cache).
     Returns the seconds it waited."""
-    if _handling_request.get() or not busy():
+    if _handling_request.get() or _holds_a_lock.get() or not busy():
         return 0.0
     started = monotonic()
     wait_until_idle(max_wait_seconds)
     return monotonic() - started
 
 
-def pause_every(count: int, interval: int = 250) -> None:
-    """A long in-memory loop's pause point every `interval` items: step aside for requests in flight, then hand
-    the interpreter to other threads. A whole-library album build ran up to 11 s between pauses, and gallery
-    reads during a scan waited seconds for it (measured 2026-12-02)."""
+def give_way() -> None:
+    """`pause` for a scan's work in a transaction, which holds locks a request in flight could be waiting for. It
+    waits GIVE_WAY_MAX_SECONDS at most and works GIVE_WAY_WORK_RATIO times as long before the next wait, so its waits
+    add a quarter to its work at most; after a wait the requests did not end in, nine times as long. A request passes
+    between threads many times, and each time it waited while such work computed: 0.3 to 1.1 s in all while a full
+    rescan saved the relations."""
+    if not _gives_up.get() or _handling_request.get():
+        return
+    now = perf_counter()
+    if busy() and now >= getattr(_yielded, "wait_at", 0.0):
+        idle = wait_until_idle(GIVE_WAY_MAX_SECONDS)
+        woke = perf_counter()
+        _yielded.wait_at = woke + (woke - now) * (GIVE_WAY_WORK_RATIO if idle else YIELD_WORK_RATIO)
+        _yielded.next_at = woke + YIELD_EVERY_SECONDS
+    elif now >= getattr(_yielded, "next_at", 0.0):
+        sleep(YIELD_SECONDS)
+        woke = perf_counter()
+        _yielded.wait_at = getattr(_yielded, "wait_at", 0.0) + woke - now  # a break is no work
+        _yielded.next_at = woke + max(YIELD_EVERY_SECONDS, (woke - now) * YIELD_WORK_RATIO)
+
+
+def giving_way(items: Iterable[_T]) -> Iterable[_T]:
+    """`items` of a long loop, with `give_way` at each one in a scan; anywhere else `items` themselves."""
+    return _giving_way(items) if _gives_up.get() and not _handling_request.get() else items
+
+
+def _giving_way(items: Iterable[_T]) -> Iterable[_T]:
+    for item in items:
+        give_way()
+        yield item
+
+
+def pause(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
+    """A long loop's pause point: step aside for requests in flight and, in a scan (`giving_the_interpreter_up`),
+    let other threads have the interpreter; a request's own code does neither.
+    Returns the seconds it waited for requests."""
+    waited = step_aside(max_wait_seconds)
+    if waited:
+        _yielded.next_at = perf_counter() + YIELD_EVERY_SECONDS
+    else:
+        give_way()
+    if (check := _pause_check.get()) is not None:
+        check()
+    return waited
+
+
+def pause_every(count: int, interval: int = 250, max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> None:
+    """`pause` at every `interval`th item of a long in-memory loop. A whole-library album build ran up to 11 s
+    between pauses, and gallery reads during a scan waited seconds for it (measured 2026-12-02)."""
     if count > 0 and count % interval == 0:
-        step_aside()
-        sleep(0)
+        pause(max_wait_seconds)
+
+
+@contextmanager
+def giving_the_interpreter_up() -> Iterator[None]:
+    """For work nobody waits for, a library scan and its cover lookup: inside, each `pause` on this thread may also
+    sleep. A person can wait for the other long loops (a tag edit, a move, the start of the app), so those only step
+    aside."""
+    token = _gives_up.set(True)
+    try:
+        yield
+    finally:
+        _gives_up.reset(token)
+
+
+@contextmanager
+def holding_a_lock() -> Iterator[None]:
+    """For a transaction that holds a lock requests can wait for: `pause` no longer steps aside for them, which only
+    made both wait. In `giving_the_interpreter_up` it still gives way, a quarter of its work at most."""
+    token = _holds_a_lock.set(True)
+    try:
+        yield
+    finally:
+        _holds_a_lock.reset(token)
+
+
+@contextmanager
+def checking_at_pauses(check: Callable[[], None]) -> Iterator[None]:
+    """Inside the block, a `pause` on this thread also calls `check()`, which may raise to end the loop."""
+    token = _pause_check.set(check)
+    try:
+        yield
+    finally:
+        _pause_check.reset(token)
 
 
 def wait_until_idle(timeout_seconds: float, stop=None) -> bool:
@@ -160,14 +301,15 @@ def wait_until_idle(timeout_seconds: float, stop=None) -> bool:
     started = monotonic()
     deadline = started + timeout_seconds
     with _changed:
-        if not _in_flight:
+        if not busy():
             return True
+        look_again = 0.1 if _server is None else _SERVER_POLL_SECONDS
         try:
-            while _in_flight:
+            while busy():
                 remaining = deadline - monotonic()
                 if remaining <= 0 or (stop is not None and stop.is_set()):
                     return False
-                _changed.wait(min(remaining, 0.1))
+                _changed.wait(min(remaining, look_again))
             return True
         finally:
             ident = get_ident()

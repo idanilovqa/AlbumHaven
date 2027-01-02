@@ -22,6 +22,19 @@
 /* Everyone's listens follow the count they stand beside, after a dot; an unknown number takes no room. */
 .gallery-listens { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gallery-listens:empty { display: none; }
+/* Beside the artist's name, and a way to where the number was read: the artist's page on Last.fm. */
+.gallery-bar__artist-metadata > .gallery-listens { margin-right: 10px; color: var(--muted); font-size: .72rem; font-weight: 400; }
+.gallery-bar__artist-metadata > .gallery-listens:not(:empty)::before { content: none; }
+.gallery-listens__link { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: none; cursor: pointer; }
+.gallery-listens__link:is(:hover, :focus-visible) { color: var(--text); text-decoration: underline; }
+.gallery-listens__number { display: inline-flex; align-items: center; gap: 4px; }
+.gallery-listens .lastfm-mark { flex: 0 0 auto; width: 14px; height: 14px; border-radius: 3px; }
+.gallery-listens .lastfm-mark svg { width: 10px; height: 10px; }
+/* On a card the mark is smaller and the number a little brighter than the track count beside it. */
+.album-card .gallery-listens .lastfm-mark { width: 12px; height: 12px; }
+.album-card .gallery-listens .lastfm-mark svg { width: 8px; height: 8px; }
+.album-card .gallery-listens__number { color: color-mix(in srgb, var(--text) 78%, transparent); }
+.gallery-listens__pages { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .family-artist-header { grid-auto-flow: column; }
 /* One line: listens that do not fit beside the track count wrap out of sight whole, never cut. */
 .track-count-group { display: flex; flex-wrap: wrap; row-gap: 1em; min-width: 0; max-height: 1.35em; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 0.72rem; line-height: 1.15; }
@@ -128,6 +141,10 @@
 .gallery-type-choice[aria-pressed="true"] > span { border-color: var(--appearance-play, #4bc173); background: var(--appearance-play, #4bc173); color: white; }
 .gallery-type-choice[disabled] { opacity: .55; cursor: default; }
 .gallery-type-choice[disabled]:hover { background: transparent; outline: 0; }
+/* The one chosen of a menu's either-or items. */
+.gallery-menu-action[aria-checked="true"]::after { content: "\2713"; margin-left: auto; color: var(--appearance-play, #4bc173); }
+/* Over the album window its field sits in. */
+#track-field-menu { z-index: 114; }
 .gallery-menu-divider { height: 1px; margin: 5px 8px; background: var(--border); }
 .gallery-menu-action.ui-button { justify-content: flex-start; }
 .gallery-anchored-menu .gallery-menu-action.ui-button {

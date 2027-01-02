@@ -22,12 +22,14 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/cover-lookup-drawer-and-related.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/compact-data-table.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/alert-components.css') }}?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/hover-label.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/offline-notice.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/album-artbox-and-gallery-card.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/album-details-components.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/album-track-table.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/dialog-component.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/utilities.css') }}?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/lastfm-matches.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/non-album-and-player.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/track-modal-and-lightbox.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/cover-lookup-modal.css') }}?v={{ runtime_asset_version }}">
@@ -38,6 +40,7 @@
   <link rel="stylesheet" href="/static/css/settings-navigation.css?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="/static/css/app-chrome.css?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/gallery-main.css') }}?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/floating-window.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/trigger-anchor.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/search-input.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/scrollbar.css') }}?v={{ runtime_asset_version }}">
@@ -309,9 +312,11 @@
       <span class="player-empty-message" data-player-empty-message role="status" hidden>Nothing is playing</span>
       <div class="player-controls">
         {% call ui_button(variant='icon', size='small', action='player-collapse', class_name='player-collapse-button', aria_label='Collapse player', title='Collapse player') %}‹{% endcall %}
-        <button class="player-cover-button" type="button" id="player-cover-button" aria-label="Open album details" hidden></button>
+        <span class="player-cover-slot">
+          <button class="player-cover-button" type="button" id="player-cover-button" aria-label="Open album details" hidden></button>
+          <button class="love-button player-love" type="button" id="player-love" data-love-tier="off" hidden></button>
+        </span>
         {{ playback_control_cluster('expanded-player', owner_id='global-player') }}
-        <button class="love-button player-love" type="button" id="player-love" data-love-tier="off" hidden></button>
       </div>
       <div class="player-main">
         <div class="player-meta">

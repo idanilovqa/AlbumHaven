@@ -49,8 +49,19 @@ def queue_tag_edit_catch_up(config, intent_id: str, *, on_settled: OutcomeCallba
         return future
 
 
+def wait_for_the_library(config, intent_id: str) -> None:
+    """The record's songs were moved and not found yet: it is looked at again after each publication."""
+    with _LOCK:
+        _WAITING[str(intent_id)] = _waiting_for_the_library(config)
+
+
+def _waiting_for_the_library(config) -> dict[str, object]:
+    return {"config": config, "on_settled": None, "attempts": 0, "retry_at": 0.0}
+
+
 def retry_waiting_catch_ups() -> int:
-    """The journal owner's drain: retry every catch-up whose back-off has run out. Returns how many."""
+    """The journal owner's drain, and a publication that may have found moved songs: retry every catch-up whose
+    back-off has run out. Returns how many."""
     now = monotonic()
     with _LOCK:
         due = [(intent_id, record) for intent_id, record in _WAITING.items() if record["retry_at"] <= now]
@@ -65,13 +76,17 @@ def _run(config, intent_id: str, on_settled: OutcomeCallback | None) -> dict[str
     except Exception:
         _LOGGER.exception("Tag edit catch-up failed intent_id=%s", intent_id)
         summary = {"completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 1}
-    settled = bool(summary.get("completed") or summary.get("reconciled_external") or summary.get("rolled_back"))
+    # A file left alone waits for a person: trying again would find it as it is.
+    settled = any(summary.get(end) for end in (
+        "completed", "reconciled_external", "rolled_back", "left_alone", "waiting"))
     outcome = "settled" if settled else ("busy" if summary.get("busy") else "failed")
     with _LOCK:
         _RUNNING.pop(intent_id, None)
         if settled:
             _WAITING.pop(intent_id, None)
             _ATTEMPTS.pop(intent_id, None)
+            if summary.get("waiting"):
+                _WAITING[intent_id] = _waiting_for_the_library(config)
         else:
             attempts = _ATTEMPTS.pop(intent_id, 0) + 1
             _WAITING[intent_id] = {"config": config, "on_settled": on_settled, "attempts": attempts,

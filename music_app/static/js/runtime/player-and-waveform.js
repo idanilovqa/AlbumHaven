@@ -295,6 +295,7 @@ function parseLoopTime(value) {
 }
 
 function getProblematicAlbumNavigationOptions(album, selected) {
+  if (album?.entity_kind === 'lastfm_matches') return getLastfmEntryNavigationOptions(album, selected);
   if (album?.entity_kind === 'artist') {
     const artistName = String(album.name || '').trim() || 'Unknown Artist';
     const artworkLabel = `Artist ${artistName}`;

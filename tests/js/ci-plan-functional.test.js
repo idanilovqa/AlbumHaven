@@ -4,6 +4,7 @@ const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const ciTimes = require('../../scripts/ci/ci-times.cjs');
 const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+const { FUNCTIONAL_CASE_COUNT } = require('../../scripts/ci/validate-functional-shards.cjs');
 const { proveRegistry } = require('../../scripts/ci/prove-functional-registry.cjs');
 
 const registry = readRegistry();
@@ -28,6 +29,31 @@ test('the fallback plans every functional case once, in jobs of two lanes or one
   assert.equal(new Set(lanesOf(plan).map((lane) => lane.name)).size, lanesOf(plan).length);
 });
 
+test('a runner-exclusive lane is planned with the setups of jobs of one lane, every other with those of two', () => {
+  const own = (lanes) => lanes.flatMap((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit))).sort();
+  const base = fallback();
+  const store = { ...base, setups: { ...base.setups, 'functional:job': [260], 'functional:invocation': [21],
+    'functional:job:one-lane': [215], 'functional:invocation:one-lane': [18] } };
+  const seconds = (lane) => lane.invocations.reduce((sum, invocation) => sum
+    + invocation.cases.reduce((total, ownedCase) => total + ciTimes.plannedSeconds(store.units[functionalUnit(ownedCase)]), 0), 0);
+  const plan = planFunctional({ cases: registry.cases, store, registry });
+  assert.deepEqual(own(lanesOf(plan)), registry.cases.map(functionalUnit).sort());
+  assert.ok(lanesOf(plan).some(exclusive) && lanesOf(plan).some((lane) => !exclusive(lane)));
+  for (const lane of lanesOf(plan)) {
+    const setups = lane.predictedSeconds - seconds(lane);
+    const [job, invocation] = exclusive(lane) ? [215, 18] : [260, 21];
+    // The setups are the job's and a whole number of invocations', within the rounding of the lane's seconds.
+    const invocations = Math.round((setups - job) / invocation);
+    assert.ok(invocations >= 1 && Math.abs(setups - job - invocations * invocation) < 0.2, `${lane.name}: ${setups} s of setups`);
+  }
+  // Planned again from its own plan, a kept lane keeps its kind's setups too.
+  const again = planFunctional({ cases: registry.cases, store, registry, previousPlan: plan });
+  assert.deepEqual(again.moves, []);
+  assert.deepEqual(lanesOf(again).map((lane) => lane.predictedSeconds), lanesOf(plan).map((lane) => lane.predictedSeconds));
+  // A store from before the split plans both kinds with the setups it has.
+  assert.equal(ciTimes.functionalSetupSeconds(base, 'job', true), ciTimes.setupSeconds(base, 'functional:job'));
+});
+
 test('no planned case loses its constraints, its isolated neighbours or their order', () => {
   const plan = planFunctional({ cases: registry.cases, store: fallback(), registry });
   const result = proveRegistry({ shards: lanesOf(plan) }, { cases: registry.cases }, registry.matrixRows);
@@ -49,13 +75,25 @@ test('a new case with no time is planned with its file\'s estimate, once, on its
     && registry.matrixRows.some((row) => row.case === ownedCase.case && row.stateMode === 'read-only' && row.setupScope === 'suite'));
   const added = { ...template, case: 'FTC-NEW-001 a case added after the last run' };
   const row = registry.matrixRows.find((candidate) => candidate.case === template.case && candidate.test === template.test);
-  const withNew = { ...registry, cases: [...registry.cases, added], matrixRows: [...registry.matrixRows, { ...row, case: added.case }] };
+  const registryWith = (ownedCase) => ({ ...registry, cases: [...registry.cases, ownedCase],
+    matrixRows: [...registry.matrixRows, { ...row, case: ownedCase.case }] });
   const store = fallback();
-  const previous = planFunctional({ cases: registry.cases, store, registry });
+  // The fallback's lanes may be full to the limit. One lane has room here: a case of the same file, a little longer than
+  // the new one is estimated, has left since. The summed time hardly changes, so no lane more or fewer is due.
+  const left = { ...template, case: 'FTC-OLD-001 a case removed after the last run' };
+  const siblings = registry.cases.filter((ownedCase) => ownedCase.test === added.test).map(functionalUnit);
+  const { seconds } = ciTimes.unitSeconds(store, functionalUnit(added), { siblings });
+  const before = registryWith(left);
+  const previous = planFunctional({ cases: before.cases, registry: before,
+    store: { ...store, units: { ...store.units, [functionalUnit(left)]: [seconds + 15] } } });
+  const withNew = registryWith(added);
   const plan = planFunctional({ cases: withNew.cases, store, registry: withNew, previousPlan: previous });
   assert.deepEqual(plan.estimated, [{ unit: functionalUnit(added), source: 'sibling estimate' }]);
   assert.equal(plan.jobs.flatMap((job) => job.units).filter((unit) => unit === functionalUnit(added)).length, 1);
   assert.deepEqual(plan.moves, [], 'the other cases keep their lanes');
+  const laneSets = (made) => lanesOf(made).map((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit)).sort().join()).sort();
+  const packedAnew = planFunctional({ cases: withNew.cases, store, registry: withNew });
+  assert.notDeepEqual(laneSets(plan), laneSets(packedAnew), 'packed anew, the cases would lie elsewhere: keeping them is what is proven');
 });
 
 test('a lane over the limit moves cases and names why; one that cannot fit is warned about', () => {
@@ -290,7 +328,7 @@ test('on a full run the gate compares the functional cases that ran with the tes
   // The plan agrees with itself, so the exactly-once check alone stays green.
   assert.deepEqual(planCi.verifyRan(lacking, reportsOf(lacking)), []);
   assert.deepEqual(planCi.functionalCoverageErrors({ plan: lacking, reports: reportsOf(lacking), mode: 'full', registry }), [
-    `functional reports ran 425 cases, but the tested commit's registry holds 426`,
+    `functional reports ran ${FUNCTIONAL_CASE_COUNT - 1} cases, but the tested commit's registry holds ${FUNCTIONAL_CASE_COUNT}`,
     `functional case ${functionalUnit(dropped)} of the tested commit's registry did not run`,
   ]);
   const full = planFor(all);

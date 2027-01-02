@@ -1229,7 +1229,7 @@ function renderGalleryMainContext(bar, context) {
     summary.innerHTML = buildGalleryArtistSummaryHtml(context.albumCount, context.artist_musicbrainz, context.artist);
     if (metadata) {
       metadata.hidden = false;
-      metadata.innerHTML = buildGalleryArtistMetadataHtml(context.artist_musicbrainz);
+      metadata.innerHTML = buildGalleryArtistMetadataHtml(context.artist_musicbrainz, context.artist);
     }
     if (mobileSummary) {
       mobileSummary.hidden = false;

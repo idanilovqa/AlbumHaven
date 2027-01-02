@@ -5,6 +5,9 @@
     "music_app/services/postgres_connections.py",
     "music_app/services/postgres_first_requests.py",
     "music_app/services/foreground_requests.py",
+    "music_app/services/request_shape_guard.py",
+    "music_app/services/response_protection.py",
+    "music_app/services/route_templates.py",
     "music_app/services/problematic_index.py",
     "migrations/postgres/0268_create_album_duplicate_results.sql",
     "migrations/postgres/0269_index_stray_decision_lookups.sql",
@@ -35,10 +38,12 @@
     "music_app/services/client_layout_preferences.py",
     "music_app/services/scan_cache_persistence.py",
     "music_app/services/bulk_save_statistics.py",
+    "music_app/services/moved_track_files.py",
     "music_app/services/deferred_missing_marks.py",
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
     "music_app/services/empty_local_album_retirement.py",
     "music_app/services/relation_projection_postgres.py",
+    "music_app/services/keyset_pages.py",
     "music_app/services/gallery_projection_postgres.py",
     "music_app/routes/api_read_asgi_routes.py",
     "music_app/routes/web_asgi.py",
@@ -90,6 +95,7 @@
     "music_app/routes/musicbrainz_enrichment_asgi.py",
     "music_app/services/scan_state.py",
     "music_app/services/edit_workflows.py",
+    "music_app/services/edited_songs.py",
     "music_app/services/cover_state.py",
     "music_app/services/move_executor.py",
     "music_app/services/save_tasks.py",
@@ -97,6 +103,9 @@
     "music_app/services/state.py",
     "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js",
     "music_app/static/js/runtime/problematic-files-virtual-list.js",
+    "music_app/static/js/runtime/floating-window.js",
+    "music_app/static/js/runtime/lastfm-matches.js",
+    "music_app/static/css/runtime/lastfm-matches.css",
     "music_app/static/js/runtime/problematic-album-helpers.js",
     "music_app/static/js/runtime/problem-exclusion-mutations.js",
     "music_app/static/css/runtime/utilities.css",
@@ -119,6 +128,8 @@
     "tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js",
     "music_app/services/local_cover_inventory.py",
     "music_app/services/cover_workflow.py",
+    "music_app/services/user_cover_choice.py",
+    "music_app/services/user_cover_save.py",
     "music_app/services/cache.py",
     "music_app/services/cover_provider_outcomes_postgres.py",
     "music_app/services/album_ratings_postgres.py",
@@ -194,6 +205,7 @@
         "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
         "migrations/postgres/0374_page_gallery_artist_tree.sql",
         "music_app/services/gallery_artist_tree.py",
+        "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py"
       ],
       "targets": [
@@ -214,6 +226,8 @@
         "music_app/services/local_cover_inventory.py",
         "music_app/services/cover_state.py",
         "music_app/services/cover_workflow.py",
+        "music_app/services/user_cover_choice.py",
+        "music_app/services/user_cover_save.py",
         "music_app/services/cache.py",
         "music_app/services/scan_state.py"
       ],
@@ -248,16 +262,20 @@
       "paths": [
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/bulk_save_statistics.py",
+        "music_app/services/moved_track_files.py",
         "music_app/services/empty_local_album_retirement.py",
         "music_app/services/missing_album_auto_removal.py",
         "music_app/services/deferred_missing_marks.py",
         "migrations/postgres/0314_index_auto_removal_touch_lookups.sql",
         "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
         "music_app/services/relation_projection_postgres.py",
+        "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py",
         "music_app/services/local_cover_inventory.py",
         "music_app/services/cover_state.py",
         "music_app/services/cover_workflow.py",
+        "music_app/services/user_cover_choice.py",
+        "music_app/services/user_cover_save.py",
         "music_app/services/cache.py",
         "music_app/services/scan_state.py",
         "music_app/services/duplicate_copy_retirement.py"
@@ -293,6 +311,8 @@
         "music_app/services/local_cover_inventory.py",
         "music_app/services/cover_state.py",
         "music_app/services/cover_workflow.py",
+        "music_app/services/user_cover_choice.py",
+        "music_app/services/user_cover_save.py",
         "music_app/services/cache.py",
         "music_app/services/scan_state.py",
         "music_app/services/ordered_cover_presentation.py",
@@ -390,6 +410,8 @@
         "music_app/services/local_cover_inventory.py",
         "music_app/services/cover_state.py",
         "music_app/services/cover_workflow.py",
+        "music_app/services/user_cover_choice.py",
+        "music_app/services/user_cover_save.py",
         "music_app/services/cache.py",
         "music_app/services/scan_state.py"
       ],
@@ -454,6 +476,7 @@
         "music_app/routes/musicbrainz_enrichment_asgi.py",
         "music_app/services/scan_state.py",
         "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py",
         "music_app/services/cover_state.py",
         "music_app/services/move_executor.py",
         "music_app/services/save_tasks.py",
@@ -462,6 +485,9 @@
         "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js",
         "music_app/static/js/runtime/pending-projection-fetch.js",
         "music_app/static/js/runtime/problematic-files-virtual-list.js",
+        "music_app/static/js/runtime/floating-window.js",
+        "music_app/static/js/runtime/lastfm-matches.js",
+        "music_app/static/css/runtime/lastfm-matches.css",
         "music_app/static/js/runtime/problematic-album-helpers.js",
         "music_app/static/js/runtime/problem-exclusion-mutations.js",
         "music_app/static/css/runtime/utilities.css",
@@ -479,6 +505,8 @@
         "music_app/services/album_local_membership.py",
         "music_app/services/local_cover_inventory.py",
         "music_app/services/cover_workflow.py",
+        "music_app/services/user_cover_choice.py",
+        "music_app/services/user_cover_save.py",
         "music_app/services/cache.py",
         "music_app/services/cover_provider_outcomes_postgres.py",
         "music_app/services/album_ratings_postgres.py",
@@ -488,6 +516,7 @@
         "music_app/static/css/runtime/compact-data-table.css",
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/bulk_save_statistics.py",
+        "music_app/services/moved_track_files.py",
         "music_app/services/duplicate_copy_retirement.py"
       ],
       "targets": [
@@ -559,7 +588,8 @@
       "paths": [
         "music_app/services/save_tasks.py",
         "music_app/services/edit_state.py",
-        "music_app/services/edit_workflows.py"
+        "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py"
       ],
       "targets": [
         "edit-tags-post-edit"
@@ -570,6 +600,7 @@
         "music_app/routes/api_wave_a_asgi_routes.py",
         "music_app/services/save_tasks.py",
         "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py",
         "music_app/services/edit_state.py",
         "music_app/services/edit_tag_timings.py",
         "music_app/services/tag_edit_intents_postgres.py",
@@ -613,7 +644,10 @@
       "paths": [
         "music_app/services/postgres_connections.py",
         "music_app/services/postgres_first_requests.py",
-        "music_app/services/foreground_requests.py"
+        "music_app/services/foreground_requests.py",
+        "music_app/services/request_shape_guard.py",
+        "music_app/services/response_protection.py",
+        "music_app/services/route_templates.py"
       ],
       "targets": [
         "all-artists",
@@ -635,6 +669,7 @@
         "music_app/services/state.py",
         "music_app/services/relation_projection_postgres.py",
         "music_app/services/relation_reconciliation.py",
+        "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py",
         "music_app/services/problematic_index.py",
         "music_app/services/loose_track_store.py",
@@ -686,6 +721,7 @@
       "paths": [
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/bulk_save_statistics.py",
+        "music_app/services/moved_track_files.py",
         "music_app/services/scan_state.py",
         "music_app/services/progressive_scan_publication.py",
         "music_app/services/view_search.py",

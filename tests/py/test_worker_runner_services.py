@@ -8,7 +8,8 @@ import threading
 import pytest
 
 from music_app.worker import kinds
-from music_app.worker.runner import BackgroundRunner, HostedService, Registry
+from music_app.worker.jobs import Job
+from music_app.worker.runner import BackgroundRunner, HostedService, JobKind, Registry
 
 
 class _Instances:
@@ -66,6 +67,33 @@ def _runner(mode, events, roles=("maintenance", "integrations")):
                             heartbeat_seconds=0.05, maintenance_seconds=60)
 
 
+def test_a_lane_goes_on_when_the_end_of_a_job_could_not_be_stored():
+    ran = threading.Event()
+
+    class Unreachable(_Store):
+        """Postgres is out of reach just when the first job ends."""
+        def __init__(self): self.jobs = [_job(1), _job(2)]
+        def claim(self, *args, **kwargs): return self.jobs.pop(0) if self.jobs else None
+        def heartbeat(self, *args, **kwargs): return None
+        def succeed(self, job, progress=None):
+            if job.id == 1:
+                raise ConnectionError("no connection")
+            ran.set()
+
+    def _job(number):
+        return Job(id=number, kind="test.job", dedupe_key=None, payload={}, attempts=1, max_attempts=5, lease_owner="")
+
+    registry = Registry()
+    registry.add_kind(JobKind("test.job", "maintenance", lambda context: None))
+    runner = BackgroundRunner({}, registry=registry, roles=("maintenance",), mode="worker", store=Unreachable(),
+                              instances=_Instances(), heartbeat_seconds=0.05, maintenance_seconds=60, poll_seconds=0.05)
+    runner.start()
+    try:
+        assert ran.wait(10)
+    finally:
+        runner.stop(timeout_seconds=5)
+
+
 def test_the_worker_hosts_thread_and_asyncio_services_of_its_lanes_and_stops_them():
     events: list = []
     runner = _runner("worker", events)
@@ -87,6 +115,26 @@ def test_web_process_runners_host_no_services_because_the_lifespan_owns_them(mod
     runner.start()
     runner.stop(timeout_seconds=5)
     assert events == [] and runner.services == [] and runner._loop is None
+
+
+def test_the_status_check_runs_at_each_heartbeat_and_a_failing_one_ends_nothing():
+    checks: list = []
+    twice = threading.Event()
+
+    def check():
+        checks.append(threading.current_thread().name)
+        if len(checks) == 2:
+            twice.set()
+        raise RuntimeError("no database")
+
+    runner = BackgroundRunner({}, registry=Registry(), roles=(), mode="web", store=_Store(), instances=_Instances(),
+                              status_check=check, heartbeat_seconds=0.05)
+    runner.start()
+    try:
+        assert twice.wait(10)
+        assert set(checks) == {"albumhaven-worker-maintenance"}
+    finally:
+        runner.stop(timeout_seconds=5)
 
 
 def test_a_service_that_fails_to_start_is_logged_and_the_rest_start():
@@ -114,7 +162,7 @@ def test_the_worker_hosts_the_postgres_only_owners_and_the_library_watcher_and_k
         "welcome-mail": ("integrations", True),
         "library-watch": ("watch", False),
         "lastfm-retry": ("integrations", False),
-        "lastfm-catalogue": ("maintenance", False),
+        "lastfm-catalogue": ("lastfm", False),
         "lastfm-fingerprints": ("maintenance", False),
         "musicbrainz-attention-backfill": ("maintenance", False),
         "musicbrainz-artist-sync": ("integrations", False),
@@ -126,9 +174,12 @@ def test_the_worker_hosts_the_postgres_only_owners_and_the_library_watcher_and_k
         "lastfm.submit": "integrations",
         "lastfm.check": "integrations",
         "lastfm.history_import": "integrations",
+        "lastfm.match": "integrations",
         "lastfm.love_send": "integrations",
-        "lastfm.catalogue_schedule": "maintenance",
-        "lastfm.catalogue_page": "maintenance",
+        "lastfm.catalogue_schedule": "lastfm",
+        "lastfm.catalogue_page": "lastfm",
+        "lastfm.song_lookup": "lastfm",
+        "lastfm.song_lengths": "lastfm",
         "lastfm.fingerprints": "maintenance",
         "library.folder-file-counts": "scan",
     }

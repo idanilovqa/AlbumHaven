@@ -109,7 +109,22 @@ def test_build_lastfm_status_loads_settings_once_and_preserves_session_timezone(
         "username": "demo-user",
         "connected_at": "2026-07-13T20:15:00+00:00",
         "user_timezone": "America/Denver",
+        "featured_artists": "title",
     }
+
+
+def test_the_place_of_featured_artists_is_kept_through_a_disconnect(tmp_path, fake_lastfm_settings_adapter):
+    config = {"DATA_DIR": tmp_path}
+    save_lastfm_settings(config, {"username": "scrobbler", "session_key": "abc123"})
+    assert lastfm.get_saved_lastfm_session(config).featured_artists == "title"
+
+    assert lastfm.save_lastfm_featured_place(config, "artist")["featured_artists"] == "artist"
+    assert lastfm.get_saved_lastfm_session(config).featured_artists == "artist"
+    with pytest.raises(lastfm.LastfmError):
+        lastfm.save_lastfm_featured_place(config, "album")
+    clear_lastfm_settings(config)
+
+    assert load_lastfm_settings(config) == {"featured_artists": "artist"}
 
 
 def test_clear_lastfm_settings_preserves_valid_timezone(tmp_path, fake_lastfm_settings_adapter):

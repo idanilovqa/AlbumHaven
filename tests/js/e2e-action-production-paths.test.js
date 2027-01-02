@@ -1313,27 +1313,27 @@ test('Space playback E2E requires a foreground player and POM-owned focused-cont
   );
   assert.match(
     coverLookupActions,
-    /pressSpaceOnFocusedDrawerOpener\([\s\S]*closeDrawer\([\s\S]*drawerButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*drawerButton\.press\('Space'\)[\s\S]*waitForDrawerState\(true/,
+    /pressSpaceOnFocusedDrawerOpener\([\s\S]*closeDrawer\([\s\S]*drawerButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*drawerButton\.press\('Space'\)[\s\S]*afterSpace[\s\S]*waitForDrawerState\(false/,
   );
   assert.match(
     coverLookupActions,
-    /pressSpaceOnFocusedDrawerClose\([\s\S]*drawerCloseButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*drawerCloseButton\.press\('Space'\)[\s\S]*waitForDrawerState\(false/,
+    /pressSpaceOnFocusedDrawerClose\([\s\S]*drawerCloseButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*drawerCloseButton\.press\('Space'\)[\s\S]*afterSpace[\s\S]*waitForDrawerState\(true/,
   );
   assert.match(
     settingsActions,
-    /pressSpaceOnFocusedSettingsOpener\([\s\S]*waitForClosed\([\s\S]*settingsButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*settingsButton\.press\('Space'\)[\s\S]*accountMenu\)\.toBeVisible[\s\S]*settingsMenuItem\)\.toBeFocused[\s\S]*settingsMenuItem\.press\('Space'\)[\s\S]*waitForOpen/,
+    /pressSpaceOnFocusedSettingsOpener\([\s\S]*waitForClosed\([\s\S]*settingsButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*settingsButton\.press\('Space'\)[\s\S]*afterSpace[\s\S]*accountMenu\)\.toBeHidden[\s\S]*settingsButton\)\.toBeFocused/,
   );
   assert.match(
     settingsActions,
-    /pressSpaceOnFocusedSettingsClose\([\s\S]*closeButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*closeButton\.press\('Space'\)[\s\S]*waitForClosed/,
+    /pressSpaceOnFocusedSettingsClose\([\s\S]*closeButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*closeButton\.press\('Space'\)[\s\S]*afterSpace[\s\S]*waitForOpen/,
   );
   assert.match(
     trackModalActions,
-    /pressSpaceOnFocusedCloseControl\([\s\S]*closeButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*closeButton\.press\('Space'\)[\s\S]*waitForClosed/,
+    /pressSpaceOnFocusedCloseControl\([\s\S]*closeButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*closeButton\.press\('Space'\)[\s\S]*afterSpace[\s\S]*waitForLoadedSummary/,
   );
   assert.match(
     spec,
-    /openCoverLightbox\(\)[\s\S]*expectFullCoverAbovePlayer\(\)[\s\S]*pressSpaceOnFocusedLightboxClose\([\s\S]*expectedPlayback\(false\)/,
+    /openCoverLightbox\(\)[\s\S]*expectFullCoverAbovePlayer\(\)[\s\S]*pressSpaceOnFocusedLightboxClose\([\s\S]*closeCoverLightbox\(\)/,
   );
   assert.match(
     trackModal,
@@ -1345,7 +1345,7 @@ test('Space playback E2E requires a foreground player and POM-owned focused-cont
   );
   assert.match(
     trackModalActions,
-    /pressSpaceOnFocusedLightboxClose\([\s\S]*lightboxCloseButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*lightboxCloseButton\.press\('Space'\)[\s\S]*lightbox\)\.toBeHidden[\s\S]*afterSpace/,
+    /pressSpaceOnFocusedLightboxClose\([\s\S]*lightboxCloseButton\.focus\(\)[\s\S]*toBeFocused\(\)[\s\S]*lightboxCloseButton\.press\('Space'\)[\s\S]*afterSpace[\s\S]*lightbox\)\.toBeVisible[\s\S]*lightboxCloseButton\)\.toBeFocused/,
   );
   assert.match(globalPlayerActions, /timeline\.focus\(\)[\s\S]*timeline\)\.toBeFocused\(\)[\s\S]*timeline\.press\('Space'\)/);
   assert.doesNotMatch(spec, /\.locator\s*\(|\.evaluate\s*\(|page\.keyboard|\.press\(['"]Space['"]\)/);
@@ -2292,7 +2292,7 @@ test('all E2E specs inherit guarded fixtures and cannot create direct browser pa
       const freshBrowserSessionFixture = source.slice(fixtureStart, fixtureEnd);
       assert.match(
         freshBrowserSessionFixture,
-        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*longTaskEvidence,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
+        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*longTaskEvidence,\s*readsCoverBytes,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ readsCoverBytes \}\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
       );
       assert.equal(
         (freshBrowserSessionFixture.match(/\.newContext\s*\(/g) || []).length,
@@ -6781,7 +6781,7 @@ test('gallery traversal waits for a pending root page before treating the loaded
   assert.equal(boundaryWaits, 1);
 });
 
-test('root gallery boundary settlement keeps its original bounded timeout and observes only real page progress', async () => {
+test('root gallery boundary settlement keeps its original bounded timeout and observes only real page progress', async (t) => {
   const { GalleryPage } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/galleryPage.js')).href);
   const owner = {
     galleryScrollSelector: '#albums-scroll',
@@ -6804,6 +6804,9 @@ test('root gallery boundary settlement keeps its original bounded timeout and ob
       assert.equal(predicate(args), true);
     },
   };
+  // A clock that moves on at every reading: a millisecond passing between two of them took 1 off the 5,000.
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => { now += 1; return now; });
   await GalleryPage.prototype.waitForRootGalleryBoundaryProgress.call(owner, {
     maxScrollTop: 600, pageCursor: 'next-page', pageRevision: 'r1',
   });

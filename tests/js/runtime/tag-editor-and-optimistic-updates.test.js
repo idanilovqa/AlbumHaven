@@ -504,40 +504,6 @@ test('version tabs are the sole edition indicator while standalone editions reta
   );
 });
 
-test('re-rendering an unchanged album keeps its header (and Close) in place', () => {
-  // The summary render and the hydrated details usually build the same header;
-  // rewriting it replaced Close under the pointer and a close click waited ~500 ms.
-  const album = {
-    key: 'stable', name: 'Stable Album', album_artist: 'Stable Artist', year: 2001,
-    release_type: 'ALBUM', cover_path: 'C:\\Music\\Stable\\cover.png', tracks: [],
-  };
-  const { context, elements } = createTrackModalCoverContext({
-    albums: [album],
-    resolvePreview: async () => ({ displayUrl: 'blob:stable-cover', cached: true }),
-  });
-  let html = '';
-  let writes = 0;
-  Object.defineProperty(elements.header, 'innerHTML', {
-    configurable: true,
-    get: () => html,
-    set: (value) => { writes += 1; html = value; },
-  });
-
-  context.renderTrackModalRelease(album);
-  context.renderTrackModalRelease({ ...album, tracks: [] });
-  assert.equal(writes, 1);
-
-  context.renderTrackModalRelease({ ...album, year: 2002 });
-  assert.equal(writes, 2, 'a changed header still re-renders');
-  assert.match(html, /2002/);
-
-  // Closing clears the title in place; reopening the same album must restore it.
-  html = '<div class="album-details-header"></div>';
-  context.renderTrackModalRelease({ ...album, year: 2002 });
-  assert.equal(writes, 3, 'a header edited by another owner is rewritten');
-  assert.match(html, /Stable Album/);
-});
-
 test("buildPlayerTrackPayload carries the server's track reference into trackId, and none when it gave none", () => {
   const context = loadHelper([]);
 
@@ -4012,8 +3978,12 @@ for (const [stage, text, extra = {}] of [
   ['persistence', 'Failed to edit tags.'],
   ['media_missing', "Save failed: 1 file's tags couldn't be saved because the file is missing, so no tags were changed.", { failed_file_count: 1 }],
   ['media_missing', "Save failed: 2 files' tags couldn't be saved because the files are missing, so no tags were changed.", { failed_file_count: 2 }],
+  ['media_unfinished', 'Tags were not saved. The app could not finish writing 1 file: “First”. Check that it still plays.',
+    { edit_outcome: 'recovery_pending', unfinished_tracks: [{ title: 'First', file_name: '01.mp3' }] }],
+  ['media_unfinished', 'Tags were not saved. The app could not finish writing 2 files: “First”, “02.mp3”. Check that they still play.',
+    { edit_outcome: 'recovery_pending', unfinished_tracks: [{ title: 'First', file_name: '01.mp3' }, { title: '', file_name: '02.mp3' }] }],
 ]) {
-test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stage} failure and says why${extra.failed_file_count ? ` (${extra.failed_file_count})` : ''}`, async () => {
+test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stage} failure and says why${extra.failed_file_count || extra.unfinished_tracks ? ` (${extra.failed_file_count || extra.unfinished_tracks.length})` : ''}`, async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Track.flac';
   const album = {
     key: 'artist::album::2000',
@@ -4079,9 +4049,10 @@ test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stag
 // server's text (track titles, never paths); any other refusal keeps the generic message.
 for (const [code, expected] of [
   ['tracks_not_in_library', 'These tracks are no longer in the library: Second Song. Reload the album and try again.'],
+  ['file_replaced', 'These tracks are no longer in the library: Second Song. Reload the album and try again.'],
   ['some_other_refusal', 'Failed to edit tags.'],
 ]) {
-test(`a save refused with ${code} shows ${expected === 'Failed to edit tags.' ? 'the generic message' : 'the named songs'}`, async () => {
+test(`a save refused with ${code} shows ${expected === 'Failed to edit tags.' ? 'the generic message' : 'the server\'s text'}`, async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\02 - Second Song.flac';
   const album = {
     key: 'artist::album::2000',

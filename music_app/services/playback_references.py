@@ -61,6 +61,13 @@ def require_playback_membership(connection, actor):
     return account_id, library_id
 
 
+# The artist the app shows an album under (reads by key).
+_ALBUM_ARTIST_SQL = """(select coalesce(nullif(album.metadata ->> 'album_artist', ''), artist.name)
+                         from library.local_albums album
+                         left join library.local_artists artist on artist.id = album.artist_id
+                         where album.id = t.album_id) as album_artist"""
+
+
 class PlaybackReferenceService:
     def __init__(self, config, *, clock=None, connect=None):
         self._database_url = config.get("ALBUM_HAVEN_APP_DATABASE_URL")
@@ -72,6 +79,9 @@ class PlaybackReferenceService:
         if not isinstance(secret, str) or len(secret.encode("utf-8")) < 32 or type(self._version) is not int or self._version < 1:
             raise PlaybackContractError(503)
         self._secret = secret.encode("utf-8")
+        previous = policy.get("previous")
+        self._previous = PlaybackReferenceService(
+            {**config, "hmac": previous}, clock=clock, connect=connect) if previous else None
 
     def _sign(self, domain, values):
         data = json.dumps(values, separators=(",", ":"))
@@ -85,6 +95,11 @@ class PlaybackReferenceService:
 
     def _verified(self, domain, token, length):
         """The integer fields of a token this key signed for [domain]; ValueError otherwise."""
+        if self._previous is not None:
+            try:
+                return self._previous._verified(domain, token, length)
+            except ValueError:
+                pass
         if not isinstance(token, str) or len(token) > 512:
             raise ValueError()
         encoded, signature = token.split(".")
@@ -102,7 +117,7 @@ class PlaybackReferenceService:
         """The current inventory row of one track file, without touching the file."""
         row = connection.execute(
             """select f.id, f.private_path, r.root_path,
-                      f.metadata #>> '{scan_cache,file_entry,sample_rate}' as sample_rate
+                      f.metadata #>> '{scan_cache,file_entry,sample_rate}' as sample_rate, """ + _ALBUM_ARTIST_SQL + """
                from library.local_track_files f
                join library.local_tracks t on t.id = f.track_id
                join library.library_roots r on r.id = f.library_root_id
@@ -392,7 +407,7 @@ class PlaybackReferenceService:
             row = connection.execute(
                 """/* cue_resolve_segment */
                 select t.id track_id, p.id program_id, m.id media_source_id,
-                       m.private_path, m.sample_rate, p.revision_sha256, r.root_path
+                       m.private_path, m.sample_rate, p.revision_sha256, r.root_path, """ + _ALBUM_ARTIST_SQL + """
                 from library.local_tracks t
                 join library.cue_programs p on p.library_id = t.library_id
                 join library.cue_media_sources m on m.library_id = t.library_id
@@ -413,6 +428,7 @@ class PlaybackReferenceService:
                 "sample_rate": sample_rate,
                 "revision_sha256": row["revision_sha256"],
                 "track_id": track_id,
+                "album_artist": row["album_artist"],
             }
 
     def resolve_cue_track_segment(self, actor, track_key):
@@ -437,18 +453,24 @@ class PlaybackReferenceService:
         return self._resolve_file(actor, playback_ref)["private_path"]
 
     def resolve_listen_identity(self, actor, playback_ref):
-        """The authenticated inventory identity for an ordinary or logical-track listen."""
+        """The authenticated inventory identity for an ordinary or logical-track listen, and its album's artist."""
         kind, _values = self._verified_reference(actor, playback_ref)
         if kind == "segment":
-            return {"library_track_id": str(self.resolve_segment(actor, playback_ref)["track_id"])}
-        return {"path": self._resolve_file(actor, playback_ref)["private_path"]}
-    def resolve_resume_library_path(self, actor, resume_token):
-        """The inventory path of a resume token's track: how a replayed native listen, stored for
-        longer than a reference lives, names its track."""
+            segment = self.resolve_segment(actor, playback_ref)
+            return {"library_track_id": str(segment["track_id"]), "album_artist": segment["album_artist"]}
+        return self._listen_identity(self._resolve_file(actor, playback_ref))
+
+    def resolve_resume_listen_identity(self, actor, resume_token):
+        """The same for a resume token's track: how a replayed native listen, stored for longer than a
+        reference lives, names its track."""
         file_id = self._resume_file_id(actor, resume_token)
         with self._connect(self._database_url) as connection:
             _, library_id = require_playback_membership(connection, actor)
-            return self._file(connection, library_id, file_id=file_id)["private_path"]
+            return self._listen_identity(self._file(connection, library_id, file_id=file_id))
+
+    @staticmethod
+    def _listen_identity(file):
+        return {"path": file["private_path"], "album_artist": file["album_artist"]}
 
     def _resolve_file(self, actor, playback_ref):
         kind, values = self._verified_reference(actor, playback_ref)

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -17,8 +17,12 @@ try:
     from mutagen.easyid3 import EasyID3
 except ImportError:
     EasyID3 = None
-from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
+from music_app.services.edit_tag_timings import file_write_step
+from music_app.services.utils import (
+    safe_int, clamp_rating_10, misread_utf8_reading, repair_display_text, title_case_tag_value,
+)
 from music_app.services.file_write_access import clear_read_only_flag
+from music_app.services.opened_tags import take_opened_tags
 from music_app.services.storage_devices import file_identity
 from music_app.services.artist_credits import track_artist_credit_members
 from music_app.services.music_identity_matching import same_artist_credit_spelling
@@ -391,11 +395,8 @@ def repair_artist_text(value: object) -> str | None:
     ).strip()
     if not text:
         return None
-    if all(ord(character) < 0x100 for character in text) and any(ord(character) >= 0x80 for character in text):
-        try:
-            return text.encode("latin-1").decode("utf-8").strip() or None
-        except UnicodeDecodeError:
-            return text
+    if all(ord(character) < 0x100 for character in text):
+        return (misread_utf8_reading(text) or text).strip() or None
     return text
 
 
@@ -657,12 +658,71 @@ def build_text_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
     return repairs
 
 
-def _open_tag_file(path: Path, *, easy: bool):
+# Edit Tags' fields by their names in a file. One tag holds the disc and the number of discs.
+EASY_TAG_NAMES = {
+    "album": "album",
+    "album_artist": "albumartist",
+    "artist": "artist",
+    "title": "title",
+    "genre": "genre",
+    "year": "date",
+    "track_number": "tracknumber",
+    "edition": "albumedition",
+    "album_rating": "albumrating",
+    "disc_subtitle": "discsubtitle",
+    "album_type": "musicbrainz_albumtype",
+    "label": "organization",
+    "catalog_number": "catalognumber",
+    "barcode": "barcode",
+    "musicbrainz_release_id": "musicbrainz_albumid",
+    "musicbrainz_release_group_id": "musicbrainz_releasegroupid",
+    "composer": "composer",
+    "disc_number": "discnumber",
+    "total_discs": "discnumber",
+}
+
+
+def editable_tag_value(tags: Mapping[str, object], field: str) -> str:
+    """One field as Edit Tags compares it: the first value, and of a disc tag only the field's own part."""
+    values = tags.get(EASY_TAG_NAMES[field], [])
+    text = str(values[0]).strip() if values else ""
+    if field not in ("disc_number", "total_discs"):
+        return text
+    disc, _, total = text.partition("/")
+    return disc if field == "disc_number" else total
+
+
+def requested_disc_number(existing: str, repairs: Mapping[str, str]) -> str:
+    """The disc tag a save writes: a part it does not name stays as it was."""
+    existing_disc, _, existing_total = existing.strip().partition("/")
+    disc = str(repairs.get("disc_number", existing_disc) or "").strip()
+    total = str(repairs.get("total_discs", existing_total) or "").strip()
+    return f"{disc}/{total}" if total else disc
+
+
+def open_tag_file(path: Path, *, easy: bool):
     """The file's tags as Edit Tags writes them: mutagen's, or its APEv2 tag under the same easy names."""
     from music_app.services.apev2_tag_file import ApeTagFile, is_apev2_tagged
 
     audio = MutagenFile(path, easy=easy)
     return ApeTagFile(path) if is_apev2_tagged(audio) else audio
+
+
+def open_written_tags(path: Path, as_written: Callable[[object], bool]):
+    """The file's tags read back after a write. MP3 and FLAC pictures are skipped, not loaded: only text is compared.
+    Where that reading fails or is not ``as_written``, the whole file is read: it decides whether the write failed."""
+    from music_app.services.art_free_tag_reader import open_art_free
+
+    view = open_art_free(path) if path.suffix.lower() in {".mp3", ".flac"} else None
+    if view is not None:
+        try:
+            with view:
+                audio = MutagenFile(view, easy=True)
+            if audio is not None and as_written(audio):
+                return audio
+        except Exception:
+            pass
+    return open_tag_file(path, easy=True)
 
 
 class TagVerificationError(RuntimeError):
@@ -673,7 +733,10 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     if MutagenFile is None or not repairs:
         return False, []
 
-    audio = _open_tag_file(path, easy=True)
+    with file_write_step("open_tags"):
+        audio = take_opened_tags(path)
+        if audio is None:
+            audio = open_tag_file(path, easy=True)
     if audio is None:
         return False, []
 
@@ -683,26 +746,6 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
         except Exception:
             pass
 
-    tag_map = {
-        "album": "album",
-        "album_artist": "albumartist",
-        "artist": "artist",
-        "title": "title",
-        "genre": "genre",
-        "year": "date",
-        "track_number": "tracknumber",
-        "edition": "albumedition",
-        "album_rating": "albumrating",
-        "disc_subtitle": "discsubtitle",
-        "album_type": "musicbrainz_albumtype",
-        "label": "organization",
-        "catalog_number": "catalognumber",
-        "barcode": "barcode",
-        "musicbrainz_release_id": "musicbrainz_albumid",
-        "musicbrainz_release_group_id": "musicbrainz_releasegroupid",
-        "composer": "composer",
-    }
-
     changed_fields: list[str] = []
     requested_standard_fields: list[str] = []
     standard_fields_changed = False
@@ -711,15 +754,9 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     ]
     if requested_disc_fields:
         existing_values = audio.get("discnumber", [])
-        existing_disc, _, existing_total = (
-            str(existing_values[0]).strip() if existing_values else ""
-        ).partition("/")
-        expected_disc = str(repairs.get("disc_number", existing_disc) or "").strip()
-        expected_total = str(repairs.get("total_discs", existing_total) or "").strip()
-        expected_value = (
-            f"{expected_disc}/{expected_total}" if expected_total else expected_disc
-        )
-        if (str(existing_values[0]).strip() if existing_values else "") != expected_value:
+        existing_value = str(existing_values[0]).strip() if existing_values else ""
+        expected_value = requested_disc_number(existing_value, repairs)
+        if existing_value != expected_value:
             if expected_value:
                 audio["discnumber"] = [expected_value]
             else:
@@ -732,7 +769,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     for field, value in repairs.items():
         if field == "exception_type" or field in requested_disc_fields:
             continue
-        tag_name = tag_map.get(field)
+        tag_name = EASY_TAG_NAMES.get(field)
         if not tag_name:
             continue
         expected_value = str(value or "").strip()
@@ -757,33 +794,27 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
 
     if standard_fields_changed:
         try:
-            clear_read_only_flag(path)
-            audio.save()
+            with file_write_step("save"):
+                clear_read_only_flag(path)
+                audio.save()
         except Exception as exc:
             raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
 
     if requested_standard_fields:
         try:
-            verified_audio = _open_tag_file(path, easy=True)
+            with file_write_step("read_back", file_unchanged=not standard_fields_changed):
+                verified_audio = open_written_tags(path, lambda audio: all(
+                    editable_tag_value(audio, field) == str(repairs.get(field) or "").strip()
+                    for field in requested_standard_fields))
+                if verified_audio is None:
+                    raise RuntimeError("the file is no longer one with tags")
         except Exception as exc:
             raise RuntimeError(f"Could not reopen tags for {path}: {exc}") from exc
-        if verified_audio is None:
-            raise RuntimeError(f"Could not reopen tags for {path}")
         mismatches: list[str] = []
         for field in requested_standard_fields:
             expected_value = str(repairs.get(field) or "").strip()
             try:
-                if field in ("disc_number", "total_discs"):
-                    actual = verified_audio.get("discnumber", [])
-                    actual_disc, _, actual_total = (
-                        str(actual[0]).strip() if actual else ""
-                    ).partition("/")
-                    actual_value = (
-                        actual_disc if field == "disc_number" else actual_total
-                    )
-                else:
-                    actual = verified_audio.get(tag_map[field], [])
-                    actual_value = str(actual[0]).strip() if actual else ""
+                actual_value = editable_tag_value(verified_audio, field)
             except Exception as exc:
                 raise RuntimeError(
                     f"Could not read back {field} tag for {path}: {exc}"
@@ -801,7 +832,8 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     exception_value = normalize_exception_value(repairs.get("exception_type"))
     if "exception_type" in repairs:
         try:
-            audio_full = _open_tag_file(path, easy=False)
+            with file_write_step("open_tags", file_unchanged=not standard_fields_changed):
+                audio_full = open_tag_file(path, easy=False)
             if audio_full is not None:
                 tags = getattr(audio_full, "tags", None)
                 if tags is None and hasattr(audio_full, "add_tags"):
@@ -838,8 +870,9 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                                     pass
                             exception_changed = True
                 if exception_changed:
-                    clear_read_only_flag(path)
-                    audio_full.save()
+                    with file_write_step("save", file_unchanged=not standard_fields_changed):
+                        clear_read_only_flag(path)
+                        audio_full.save()
                     changed_fields.append("exception_type")
         except Exception as exc:
             raise RuntimeError(
@@ -856,35 +889,14 @@ def read_editable_tag_values(path: Path, fields: set[str]) -> dict[str, str]:
     """Read exact physical Edit Tags values without display fallbacks."""
     if MutagenFile is None:
         raise RuntimeError("Mutagen is required to read editable tags.")
-    tag_map = {
-        "album": "album",
-        "album_artist": "albumartist",
-        "artist": "artist",
-        "title": "title",
-        "genre": "genre",
-        "year": "date",
-        "track_number": "tracknumber",
-        "edition": "albumedition",
-        "album_rating": "albumrating",
-        "disc_subtitle": "discsubtitle",
-        "album_type": "musicbrainz_albumtype",
-        "label": "organization",
-        "catalog_number": "catalognumber",
-        "barcode": "barcode",
-        "musicbrainz_release_id": "musicbrainz_albumid",
-        "musicbrainz_release_group_id": "musicbrainz_releasegroupid",
-        "composer": "composer",
-    }
     requested_fields = {str(field) for field in fields}
-    unsupported = requested_fields.difference(tag_map).difference(
-        {"disc_number", "total_discs"}
-    )
+    unsupported = requested_fields.difference(EASY_TAG_NAMES)
     if unsupported:
         raise ValueError(
             "Unsupported editable physical fields: " + ", ".join(sorted(unsupported))
         )
     try:
-        audio = _open_tag_file(path, easy=True)
+        audio = open_tag_file(path, easy=True)
     except Exception as exc:
         raise RuntimeError(f"Could not open tags for {path}: {exc}") from exc
     if audio is None:
@@ -892,17 +904,7 @@ def read_editable_tag_values(path: Path, fields: set[str]) -> dict[str, str]:
     values: dict[str, str] = {}
     for field in requested_fields:
         try:
-            if field in ("disc_number", "total_discs"):
-                raw_values = audio.get("discnumber", [])
-                disc_number, _, total_discs = (
-                    str(raw_values[0]).strip() if raw_values else ""
-                ).partition("/")
-                values[field] = (
-                    disc_number if field == "disc_number" else total_discs
-                )
-            else:
-                raw_values = audio.get(tag_map[field], [])
-                values[field] = str(raw_values[0]).strip() if raw_values else ""
+            values[field] = editable_tag_value(audio, field)
         except Exception as exc:
             raise RuntimeError(f"Could not read {field} tag for {path}: {exc}") from exc
     return values
@@ -1032,8 +1034,10 @@ def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, objec
 
 
 def _read_metadata_for_file(path: Path) -> dict[str, object]:
-    tags = _with_cue_album_tags(path, read_tags(path))
+    # The time before the read: a file written meanwhile keeps the older one, so the write's own publication wins
+    # and the next scan reads it again. Taken afterwards, old tags would pass for the written file's (FTC-TAGS-061).
     stat = path.stat()
+    tags = _with_cue_album_tags(path, read_tags(path))
     album_name = first_tag(tags, ["album", "talb"]) or ""
     credits = derive_readable_artist_credits({
         "album_artist": first_tag(tags, ["albumartist", "album artist", "album_artist", "albumartistsort", "wm/albumartist", "tpe2", "tpe1", "artist"]),

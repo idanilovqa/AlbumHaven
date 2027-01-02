@@ -2727,6 +2727,7 @@ def configure_isolated_environment(
         # HTTP reads on loopback without adding an application test branch.
         "HTTP_PROXY": f"http://127.0.0.1:{provider_port}",
         "http_proxy": f"http://127.0.0.1:{provider_port}",
+        "ALBUM_HAVEN_OUTBOUND_PRIVATE_HOSTS": f"127.0.0.1:{provider_port}",
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
         "TMP": str(temp_dir),
@@ -4537,7 +4538,7 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
             "height": 4000,
             "candidate_fixture_mode": "user-owned-improvement",
         })
-        self.cover_lookup_owned_album_target = None
+        self.cover_lookup_owned_album_targets = []
         same_art_source = dict(cover_specs[1] if len(cover_specs) > 1 else cover_specs[0])
         self.cover_lookup_same_art_improvement_spec = prepare_provider_artwork_spec({
             **same_art_source,
@@ -4987,10 +4988,12 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
 
     def set_owned_legacy_cover_target(self, payload) -> None:
         artist = str(payload.get("artist") or "")
-        album = str(payload.get("album") or "")
-        if not re.fullmatch(r"E2E Album Source Ownership [a-z0-9]+", artist) or album != "Real Album":
+        albums = [str(album or "") for album in payload.get("albums") or [payload.get("album")]]
+        if not re.fullmatch(r"E2E Album Source Ownership [a-z0-9]+", artist) or not (
+            set(albums) <= {"Real Album", "Wallet Album One", "Wallet Album Two"}
+        ):
             raise ValueError("Cover repair provider requires the generated owned album.")
-        self.cover_lookup_owned_album_target = {"artist": artist, "album": album, "year": 2026}
+        self.cover_lookup_owned_album_targets = [{"artist": artist, "album": album, "year": 2026} for album in albums]
         self.set_cover_lookup_mode("owned-legacy-repair")
 
     def set_itunes_search_delay(self, delay_seconds: object) -> None:
@@ -5479,10 +5482,11 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         normalized_query = _normalize_provider_query(query_text)
         mode = self.server.get_cover_lookup_mode()
         if mode == "owned-legacy-repair":
-            target = self.server.cover_lookup_owned_album_target
-            if target and _normalize_provider_query(f"{target['artist']} {target['album']}") in normalized_query:
-                return [{**dict(self.server.cover_lookup_user_improvement_spec), **target}]
-            return []
+            return [
+                {**dict(self.server.cover_lookup_user_improvement_spec), **target}
+                for target in self.server.cover_lookup_owned_album_targets
+                if _normalize_provider_query(f"{target['artist']} {target['album']}") in normalized_query
+            ]
         if mode == "no-results":
             return []
         if mode == "metallica-mismatch":
@@ -6092,9 +6096,10 @@ class ProviderFixtureService:
         # with fail-pasted-cover-save, its cover.jpg write fails inside the save's own transaction, so the save
         # rolls back and answers its own error exactly as a real write failure does.
         from music_app.routes import api_wave_d_asgi_routes
+        from music_app.services import user_cover_save
 
         save = api_wave_d_asgi_routes._save_pasted_cover
-        write = api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion
+        write = user_cover_save.begin_prepared_remote_cover_promotion
         failing = threading.local()
 
         def gated_save(*args, **kwargs):
@@ -6110,7 +6115,7 @@ class ProviderFixtureService:
             return write(*args, **kwargs)
 
         api_wave_d_asgi_routes._save_pasted_cover = gated_save
-        api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion = gated_write
+        user_cover_save.begin_prepared_remote_cover_promotion = gated_write
 
     def gate_problematic_complete_list(self) -> None:
         # The real complete list is still built and returned; it only starts once the test releases it.
@@ -6529,10 +6534,11 @@ def main() -> None:
                 worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
                 print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
                 worker_killed = worker_exit != 0
-                if worker_exit != 0:
-                    # The worker's own log names why; the temp root is removed below.
-                    log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
-                    print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
+                # The worker's own log names why it was killed, or at which step a clean stop met it; the temp root
+                # is removed below.
+                log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_tail = log_tail[-40:] if worker_killed else log_tail[-8:]
+                print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
             except Exception as cleanup_exc:
                 cleanup_failure = cleanup_exc
                 if original_failure is not None:

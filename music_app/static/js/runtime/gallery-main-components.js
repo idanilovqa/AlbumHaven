@@ -50,10 +50,10 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
     ));
 }
 
-// The gallery bar wraps each pill for its header fit.
-function buildGalleryArtistMetadataHtml(artistMusicBrainz = null) {
+// Beside the artist's name: everyone's listens, then the country. The gallery bar wraps each pill for its header fit.
+function buildGalleryArtistMetadataHtml(artistMusicBrainz = null, artist = '') {
   const pill = galleryArtistCountryPillHtml(artistMusicBrainz);
-  return pill ? `<span class="gallery-bar__artist-country">${pill}</span>` : '';
+  return buildGalleryListensHtml('artist', artist) + (pill ? `<span class="gallery-bar__artist-country">${pill}</span>` : '');
 }
 
 function buildGalleryArtistGenresHtml(artistMusicBrainz = null) {
@@ -77,13 +77,13 @@ function buildGalleryListensHtml(kind, key) {
 
 function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null, artist = '') {
   const genreHtml = buildGalleryArtistGenresHtml(artistMusicBrainz);
-  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span>${buildGalleryListensHtml('artist', artist)}<span class="gallery-bar__artist-genres">${genreHtml}</span>`;
+  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${genreHtml}</span>`;
 }
 
 // The phone header's second line: the count and only the top genre (the country sits on the name's line).
 function buildGalleryArtistMobileSummaryHtml(albumCount, artistMusicBrainz = null, artist = '') {
   const [topGenre = ''] = galleryArtistGenrePillsHtml(artistMusicBrainz);
-  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span>${buildGalleryListensHtml('artist', artist)}<span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
+  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
 
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
@@ -356,7 +356,7 @@ function buildGalleryBarHtml(config = {}) {
     ? galleryMainPlural(config.albumCount, 'album')
     : `${galleryMainPlural(config.artistCount, 'artist')} · ${galleryMainPlural(config.albumCount, 'album')}`;
   const info = isArtist ? `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.artist || '')}" aria-label="Information about ${escapeHtml(config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>` : '';
-  const pills = isArtist ? buildGalleryArtistMetadataHtml(config.artist_musicbrainz) : '';
+  const pills = isArtist ? buildGalleryArtistMetadataHtml(config.artist_musicbrainz, config.artist) : '';
   const summaryHtml = isArtist ? buildGalleryArtistSummaryHtml(config.albumCount, config.artist_musicbrainz, config.artist) : escapeHtml(summary);
   const mobileSummaryHtml = isArtist
     ? buildGalleryArtistMobileSummaryHtml(config.albumCount, config.artist_musicbrainz, config.artist)

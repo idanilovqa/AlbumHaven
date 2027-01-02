@@ -19,6 +19,8 @@ import sys
 import threading
 import time
 
+from music_app.services import foreground_requests
+
 # A reconciliation stops at its next cancellation point once the reconciler is
 # stopped; one already publishing gets this long to commit and queue its
 # follow-up work before the later "runtime" stage closes the shared pools.
@@ -94,13 +96,15 @@ def start_library_watch_supervisor(
     persist_library_watch_problem,
     request_root_recovery=lambda _root_ids: None,
     retry_failed_root_recovery=lambda _skipped_root_ids: None,
+    remember_failed_root_recovery=lambda _root_ids: None,
     scan_in_progress=None,
     warmup_complete=None,
 ):
     """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04).
     ``request_root_recovery`` queues a whole-root catch-up for roots with recorded watcher problems, and for roots
     the watcher could not read at start once it can (owner Q57, 2026-12-21); ``retry_failed_root_recovery`` queues
-    again the failed root catch-ups except those still-unreadable roots.
+    again the failed root catch-ups except those still-unreadable roots, and ``remember_failed_root_recovery`` adds
+    the ones that failed here to them: nothing else would try them again before the next start.
     ``scan_in_progress`` and ``warmup_complete`` default to the flags in ``runtime.library_state``; the worker,
     whose scans run in its own scan lane, passes its own.
 
@@ -176,6 +180,11 @@ def start_library_watch_supervisor(
             runtime.logger.exception("Watcher recovery setting unavailable; recovering anyway.")
             return True
 
+    def root_catch_up_failed(root_ids: frozenset[str]) -> LibraryRootCatchUpError:
+        # Only the start of the app and a watcher restart catch up whole roots here, so the recovery lane repeats it.
+        remember_failed_root_recovery(root_ids)
+        return LibraryRootCatchUpError(root_ids)
+
     def reconcile_whole_roots(root_ids: frozenset[str]) -> None:
         # Sandbox1, 2026-12-09: the startup catch-up of one journal-less root lost a Postgres deadlock, which
         # marked every root as having missed changes, so a duplicate-copy delete on another root was refused.
@@ -189,12 +198,12 @@ def start_library_watch_supervisor(
             except LibraryCatchUpStopped:
                 raise
             except LibraryCatchUpRootsFailedError as error:
-                raise LibraryRootCatchUpError(error.failed | error.unavailable) from error
+                raise root_catch_up_failed(error.failed | error.unavailable) from error
             except Exception as error:
                 if attempt == 1 and getattr(error, "sqlstate", None) == "40P01":
                     runtime.logger.warning("Library change catch-up lost a deadlock; trying it once more.")
                     continue
-                raise LibraryRootCatchUpError(root_ids) from error
+                raise root_catch_up_failed(root_ids) from error
 
     def stopping() -> bool:
         return supervisor.stopping
@@ -411,9 +420,10 @@ class LibraryWatchHost:
             self.supervisor = start_library_watch_supervisor(
                 runtime,
                 targeted_reconciler=self.targeted_reconciler,
-                catch_up_library_roots=self.catch_up_library_roots,
+                catch_up_library_roots=partial(self.catch_up_library_roots, reason="no change journal"),
                 persist_library_watch_problem=self.persist_problem,
                 request_root_recovery=self.targeted_executor.request_catch_up,
+                remember_failed_root_recovery=self.targeted_executor.remember_failed_catch_ups,
                 retry_failed_root_recovery=lambda skipped: self.targeted_executor.retry_failed_catch_ups(
                     exclude=skipped, readable=self._library_root_is_readable,
                 ),
@@ -546,7 +556,10 @@ class LibraryWatchHost:
             if self.targeted_reconciler.wait_for_stop(CATCH_UP_SCAN_POLL_SECONDS):
                 raise RuntimeError("Library watcher catch-up stopped before the scan finished.")
 
-    def catch_up_library_roots(self, root_ids: frozenset[str], *, stopping=lambda: False) -> None:
+    @foreground_requests.giving_the_interpreter_up()
+    def catch_up_library_roots(
+        self, root_ids: frozenset[str], *, stopping=lambda: False, reason: str = "recorded problem",
+    ) -> None:
         """``stopping`` is the supervisor's stop while its own catch-up runs (the scheduler's recovery lane passes
         none: the reconciler's stop ends it). Asked before each root, before each file of the root being read and
         while waiting for a full scan; a stop raises ``LibraryCatchUpStopped`` before that root is published."""
@@ -595,6 +608,7 @@ class LibraryWatchHost:
                 )
                 unavailable.add(root_id)
                 continue
+            started, started_cpu = time.monotonic(), time.thread_time()
             while True:
                 result = targeted_reconciler.reconcile(
                     TargetedReconciliationRequest(
@@ -608,6 +622,7 @@ class LibraryWatchHost:
                         .recovery_publication_guard(recovery_started_at)
                     ),
                     reuse_unchanged_entries=True,
+                    publish_only_changes=True,
                     interrupted=stopping_or_scanning,
                 )
                 if getattr(result, "health", None) != "deferred":
@@ -615,10 +630,17 @@ class LibraryWatchHost:
                 self._wait_for_scan(stopping)
             if getattr(result, "health", None) != "healthy":
                 runtime.logger.warning(
-                    "Library watcher catch-up failed for root %s (%s).",
-                    root_id, getattr(result, "health", None),
+                    "Library watcher catch-up failed for root %s (%s) files=%s.",
+                    root_id, getattr(result, "health", None), dict(getattr(result, "files", ()) or ()),
                 )
                 failed.add(root_id)
+                continue
+            runtime.logger.info(
+                "Library root catch-up finished reason=%s elapsed_ms=%.0f cpu_ms=%.0f files=%s steps=%s",
+                reason,
+                (time.monotonic() - started) * 1000, (time.thread_time() - started_cpu) * 1000,
+                dict(getattr(result, "files", ()) or ()), dict(getattr(result, "timings", ()) or ()),
+            )
         recovered = frozenset(root_ids) - failed - unavailable
         if recovered:
             self._automatic_recovery_started_at[recovered] = recovery_started_at

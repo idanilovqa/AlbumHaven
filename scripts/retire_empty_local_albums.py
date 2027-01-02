@@ -31,6 +31,7 @@ from music_app.services.empty_local_album_retirement import (  # noqa: E402
     RETIREMENT_GUARDS,
     ALBUM_OWNED_CHILD_TABLES,
 )
+from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql  # noqa: E402
 
 SHARED_CORE_DATABASE = "album_haven_core"
 _DEFAULT_URL_ENV = "ALBUM_HAVEN_DATABASE_URL"
@@ -171,9 +172,7 @@ def retire(
     """
     try:
         with connection.transaction():
-            connection.execute(
-                "select pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'))"
-            )
+            connection.execute(inventory_publication_advisory_lock_sql(caller="maintenance"))
             in_flight = connection.execute(
                 "select count(*) as n from library.tag_edit_intents where status = any(%(statuses)s)",
                 {"statuses": list(_IN_FLIGHT_TAG_EDIT_STATUSES)},

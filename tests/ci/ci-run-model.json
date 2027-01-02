@@ -19,26 +19,31 @@
  ],
  "fallbackLevel": 1.128,
  "fallbackLevelReason": "The fallback's seconds were measured on a mix of machines: the functional jobs of 51232546184 took the fallback's prediction times 1.128 on the reference machine.",
+ "machinesMeasuredFrom": "120 jobs of the runs above and the 45 functional jobs of runs 51961943140, 52000184000 and 52012067942",
  "machines": [
   {
    "model": "AMD EPYC 7763 64-Core Processor",
-   "jobs": 40
+   "jobs": 60
   },
   {
    "model": "AMD EPYC 9V74 80-Core Processor",
-   "jobs": 36
+   "jobs": 50
   },
   {
    "model": "AMD EPYC 9V45 96-Core Processor",
-   "jobs": 22
+   "jobs": 28
   },
   {
    "model": "INTEL(R) XEON(R) PLATINUM 8573C",
-   "jobs": 16
+   "jobs": 19
   },
   {
    "model": "Intel(R) Xeon(R) 6973P-C",
-   "jobs": 6
+   "jobs": 7
+  },
+  {
+   "model": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+   "jobs": 1
   }
  ],
  "residuals": [
@@ -140,6 +145,13 @@
     11.77
    ],
    "unit": "api36-real-server"
+  },
+  "Android Instrumentation (API 36 real server return)": {
+   "definition": "test_android_instrumentation",
+   "minutes": [
+    8.07
+   ],
+   "unit": "api36-real-server-return"
   },
   "Android Instrumentation (API 36 shell and update)": {
    "definition": "test_android_instrumentation",
@@ -275,7 +287,8 @@
  "draws": 1000,
  "seed": 518,
  "functionalTargets": {
-  "fromSeconds": 600,
+  "fromSeconds": 900,
+  "fromReason": "Shorter targets take more functional jobs (34 at 10 min against 16 at 16 min with the times of 2026-12-26) for a whole-run p90 within a minute of the longer ones, and those jobs hold slots every other run waits for.",
   "toSeconds": 1080,
   "stepSeconds": 60
  },
@@ -290,6 +303,7 @@
    "Android Instrumentation (API 29 playback)": 8.42,
    "Android Instrumentation (API 36 battery)": 7.1,
    "Android Instrumentation (API 36 real server)": 11.77,
+   "Android Instrumentation (API 36 real server return)": 8.07,
    "Android Instrumentation (API 36 shell and update)": 9.88,
    "Android Sandbox Unit Tests": 5.35,
    "CI Ownership Check": 1.17,

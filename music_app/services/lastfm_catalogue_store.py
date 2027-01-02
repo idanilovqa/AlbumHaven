@@ -6,14 +6,19 @@ commit to it."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from music_app.services.lastfm_catalogue import ArtistTotals, PageItem
-from music_app.services.song_names import album_key, artist_key, name_key, title_key
+from music_app.services.lastfm_names import Page, name_keys, one_artist
+from music_app.services.song_names import artist_key, name_key
 
 # Last.fm allows about five requests a second for one key; the crawler's pace is kept.
 REQUEST_GAP_SECONDS = 0.25
+
+# What the library calls the artist of a file that names none, and what CD rippers write there.
+NO_ARTIST = ["unknown artist", "unknown", "-", "artista desconocido", "intérprete desconocido", "artiste inconnu",
+              "unbekannter künstler", "unbekannter interpret", "artista sconosciuto", "неизвестный исполнитель"]
 
 # A shortened word in a genre's name keeps at least this many letters.
 SHORTENED_LETTERS = 3
@@ -106,18 +111,24 @@ def save_totals(connection: Any, page_id: int, totals: ArtistTotals | None) -> N
         (totals.plays, totals.listeners, totals.mbid, page_id))
 
 
-def replace_items(connection: Any, page_id: int, kind: str, items: Sequence[PageItem]) -> None:
-    """The page's albums or tracks as listed now: new counts replace old ones and items no longer listed go."""
-    key_of = album_key if kind == "album" else title_key
+def replace_items(connection: Any, page_id: int, kind: str, items: Sequence[PageItem], keys: Mapping[str, str]) -> None:
+    """The page's albums or tracks as listed now: new counts replace old ones and items no longer listed go. `keys`:
+    the key of each name (lastfm_names); entries of one key are one song or album."""
     listed = {item.name: item for item in items}
     connection.execute(
-        """insert into integration.lastfm_page_items (page_id, kind, name, name_key, plays, listeners, fetched_at)
-           select %s, %s, name, name_key, plays, listeners, now()
-           from unnest(%s::text[], %s::text[], %s::bigint[], %s::bigint[]) as sent(name, name_key, plays, listeners)
+        """insert into integration.lastfm_page_items (page_id, kind, name, name_key, plays, listeners, mbid, fetched_at)
+           select %s, %s, name, name_key, plays, listeners, nullif(mbid, '')::uuid, now()
+           from unnest(%s::text[], %s::text[], %s::bigint[], %s::bigint[], %s::text[])
+             as sent(name, name_key, plays, listeners, mbid)
            on conflict (page_id, kind, md5(name)) do update
-             set plays = excluded.plays, listeners = excluded.listeners, fetched_at = excluded.fetched_at""",
-        (page_id, kind, list(listed), [key_of(name) for name in listed],
-         [item.plays for item in listed.values()], [item.listeners for item in listed.values()]))
+             set plays = excluded.plays, listeners = excluded.listeners, fetched_at = excluded.fetched_at,
+                 name_key = excluded.name_key, mbid = excluded.mbid
+             -- What did not change is not written again.
+             where (lastfm_page_items.plays, lastfm_page_items.listeners, lastfm_page_items.name_key, lastfm_page_items.mbid)
+                   is distinct from (excluded.plays, excluded.listeners, excluded.name_key, excluded.mbid)""",
+        (page_id, kind, list(listed), [keys[name] for name in listed],
+         [item.plays for item in listed.values()], [item.listeners for item in listed.values()],
+         [item.mbid for item in listed.values()]))
     connection.execute(
         """delete from integration.lastfm_page_items
            where page_id = %s and kind = %s and not (md5(name) = any(%s))""",
@@ -143,10 +154,11 @@ def replace_tags(connection: Any, page_id: int, tags: Sequence[tuple[str, int]])
         """insert into integration.lastfm_artist_tags (page_id, tag, weight)
            select %s, tag, weight from unnest(%s::text[], %s::int[]) as sent(tag, weight)""",
         (page_id, list(weights), list(weights.values())))
+    connection.execute("update integration.lastfm_artist_pages set tags_read_at = now() where id = %s", (page_id,))
 
 
-def stale_pages(connection: Any, page_id_list: Sequence[int], seconds: int) -> list[dict[str, Any]]:
-    """Those of the pages whose totals were never read or were read longer ago than this."""
+def stale_pages(connection: Any, page_id_list: Sequence[int], seconds: int | None) -> list[dict[str, Any]]:
+    """Those of the pages whose totals were never read or were read longer ago than this (None: never read)."""
     return connection.execute(
         """select id, name from integration.lastfm_artist_pages
            where id = any(%s) and (fetched_at is null or fetched_at < now() - make_interval(secs => %s))
@@ -194,15 +206,19 @@ def set_reason(connection: Any, reason: str, page_id_list: Sequence[int], simila
         """insert into integration.lastfm_refresh_reasons (page_id, reason, similar_count, interval_seconds)
            select page_id, %s, %s, %s from unnest(%s::bigint[]) as sent(page_id)
            on conflict (page_id, reason) do update
-             set similar_count = excluded.similar_count, interval_seconds = excluded.interval_seconds""",
+             set similar_count = excluded.similar_count, interval_seconds = excluded.interval_seconds
+             where (lastfm_refresh_reasons.similar_count, lastfm_refresh_reasons.interval_seconds)
+                   is distinct from (excluded.similar_count, excluded.interval_seconds)""",
         (reason, similar_count, interval_seconds, listed))
     connection.execute(
-        """update integration.lastfm_artist_pages page
-           set next_due_at = (select coalesce(page.full_fetched_at, 'epoch'::timestamptz)
-                                     + make_interval(secs => min(reason.interval_seconds))
-                              from integration.lastfm_refresh_reasons reason where reason.page_id = page.id
-                              having count(*) > 0)
-           where page.id = any(%s)""", (sorted(touched),))
+        """update integration.lastfm_artist_pages page set next_due_at = due.at
+           from (select asked.id, coalesce(read.full_fetched_at, 'epoch'::timestamptz)
+                                  + make_interval(secs => min(reason.interval_seconds)) as at
+                 from unnest(%s::bigint[]) as asked(id)
+                 join integration.lastfm_artist_pages read on read.id = asked.id
+                 left join integration.lastfm_refresh_reasons reason on reason.page_id = asked.id
+                 group by asked.id, read.full_fetched_at) due
+           where page.id = due.id and page.next_due_at is distinct from due.at""", (sorted(touched),))
 
 
 def drop_reason(connection: Any, page_id: int, reason: str) -> None:
@@ -224,7 +240,8 @@ def due_pages(connection: Any, limit: int) -> list[dict[str, Any]]:
 def page_reasons(connection: Any, page_id: int) -> dict[str, Any] | None:
     row = connection.execute(
         """select max(similar_count) as similar_count, min(interval_seconds) as interval_seconds, count(*) as reasons,
-                  coalesce(bool_or(reason = 'played'), false) as played
+                  coalesce(bool_or(reason = 'played'), false) as played,
+                  coalesce(bool_and(reason = 'popular'), false) as only_popular
            from integration.lastfm_refresh_reasons where page_id = %s""", (page_id,)).fetchone()
     return row if row["reasons"] else None
 
@@ -241,12 +258,18 @@ def mark_list_read(connection: Any, reason: str) -> None:
            on conflict (reason) do update set read_at = excluded.read_at""", (reason,))
 
 
+def is_placeholder(name: str) -> bool:
+    """Whether this stands for a file without an artist: Last.fm's page of that name holds everyone's such files."""
+    return name.strip().lower() in NO_ARTIST
+
+
 def unlinked_artists(connection: Any, limit: int) -> list[dict[str, Any]]:
     """Local artists with no page yet, the newest first (an indexed anti-join, a small batch)."""
     return connection.execute(
         """select artist.id, artist.name from library.local_artists artist
            where not exists (select 1 from integration.lastfm_artist_page_links link where link.artist_id = artist.id)
-           order by artist.id desc limit %s""", (limit,)).fetchall()
+             and lower(btrim(artist.name)) <> all(%s)
+           order by artist.id desc limit %s""", (NO_ARTIST, limit)).fetchall()
 
 
 def history_spellings(connection: Any, artist_ids: Sequence[int], part: float) -> list[tuple[int, str]]:
@@ -278,8 +301,8 @@ def history_spellings(connection: Any, artist_ids: Sequence[int], part: float) -
 def link_pages(connection: Any, links: Sequence[tuple[int, int]]) -> None:
     connection.execute(
         """insert into integration.lastfm_artist_page_links (artist_id, page_id)
-           select artist_id, page_id from unnest(%s::bigint[], %s::bigint[]) as sent(artist_id, page_id)
-           on conflict do nothing""",
+           select distinct artist_id, page_id from unnest(%s::bigint[], %s::bigint[]) as sent(artist_id, page_id)
+           on conflict (artist_id, page_id) do update set joined = false where lastfm_artist_page_links.joined""",
         ([artist_id for artist_id, _page_id in links], [page_id for _artist_id, page_id in links]))
 
 
@@ -325,13 +348,222 @@ def link_artists_of(connection: Any, page_id: int, mbid: str) -> None:
            from library.local_artist_musicbrainz_matches match
            join library.local_artists artist on artist.id = match.local_artist_id
            where match.state = 'matched' and match.artist_mbid = %s::uuid
-           on conflict do nothing""", (page_id, mbid))
+           on conflict (artist_id, page_id) do update set joined = false where lastfm_artist_page_links.joined""", (page_id, mbid))
+
+
+def join_same_artists(connection: Any, page_id: int) -> set[int]:
+    """Points the pages that are this page's artist under another name to the one heard most, and takes this page out of
+    the names it no longer is (reads by the names' keys). A misspelled name is compared only with the artists it is
+    similar to. Returns the local artists that got or lost a page by it."""
+    rows = connection.execute(
+        """with near as materialized (
+             select id, same_as_id from integration.lastfm_artist_pages
+             where id = %(id)s or name_key = any(%(keys)s)
+                or id = any(array(select similar_page_id from integration.lastfm_similar_artists where page_id = %(id)s)))
+           select page.id, page.name, page.mbid, coalesce(page.listeners, 0) as listeners, page.same_as_id,
+                  array(select distinct item.name_key from integration.lastfm_page_items item
+                        where item.page_id = page.id and item.kind = 'track') as songs
+           from integration.lastfm_artist_pages page
+           where not page.missing and page.fetched_at is not null and (
+             page.id = any(array(select id from near union select same_as_id from near where same_as_id is not null))
+             or page.same_as_id = any(array(select coalesce(same_as_id, id) from near)))""",
+        {"id": page_id, "keys": list(name_keys(connection.execute(
+            "select name from integration.lastfm_artist_pages where id = %s", (page_id,)).fetchone()["name"]))}).fetchall()
+    pages = {row["id"]: Page(row["id"], row["name"], row["mbid"], row["listeners"], frozenset(row["songs"]))
+             for row in rows}
+    this = pages.get(page_id)
+    if this is None:
+        return set()
+    root = {row["id"]: row["same_as_id"] or row["id"] for row in rows}
+    before = [other for other in root if root[other] == root[page_id]]
+    released = [other for other in root if root[other] == page_id and other != page_id]
+    others: dict[int, list[Page]] = defaultdict(list)
+    for other in pages.keys() - {page_id}:
+        others[other if other in released else root[other]].append(pages[other])
+    group = [this]
+    for pages_of_one in sorted(others.values(), key=lambda some: (-max(page.listeners for page in some), some[0].id)):
+        # Two names with ids of their own stay apart, also where a third without one is written like both.
+        if any(one_artist(this, page) for page in pages_of_one) and not any(
+                mine.mbid and page.mbid and not one_artist(mine, page) for mine in group for page in pages_of_one):
+            group += pages_of_one
+    ids = [page.id for page in group]
+    connection.execute(
+        """update integration.lastfm_artist_pages set same_as_id = case when id = any(%(ids)s) then nullif(%(main)s, id) end
+           where id = any(%(all)s)
+             and same_as_id is distinct from case when id = any(%(ids)s) then nullif(%(main)s, id) end""",
+        {"main": max(group, key=lambda page: (page.listeners, -page.id)).id, "ids": ids, "all": [*ids, *released]})
+    # A local artist of one of the names has the plays of all of them ("Band & Friend", "Band and Friend"), as long as
+    # they are joined.
+    touched = {"pages": sorted({*before, *ids})}
+    changed = connection.execute(
+        """delete from integration.lastfm_artist_page_links link using integration.lastfm_artist_pages page
+           where link.joined and link.page_id = any(%(pages)s) and page.id = link.page_id and not exists (
+             select 1 from integration.lastfm_artist_page_links own
+             join integration.lastfm_artist_pages name on name.id = own.page_id
+             where own.artist_id = link.artist_id and not own.joined
+               and (coalesce(name.same_as_id, name.id) = coalesce(page.same_as_id, page.id) or name.name_key = page.main_key))
+           returning link.artist_id""", touched).fetchall()
+    changed += connection.execute(
+        """insert into integration.lastfm_artist_page_links (artist_id, page_id, joined)
+           select distinct link.artist_id, page.id, true
+           from integration.lastfm_artist_page_links link, unnest(%(ids)s::bigint[]) as page(id)
+           where link.page_id = any(%(ids)s) and not link.joined
+           on conflict do nothing returning artist_id""", {"ids": ids}).fetchall()
+    # "Band feat. Guest" is a page of its own at Last.fm, and its songs are the band's too.
+    changed += connection.execute(
+        """with pair as (
+             select main.id as main_id, guest.id as guest_id
+             from integration.lastfm_artist_pages main
+             join integration.lastfm_artist_pages guest on guest.main_key = main.name_key where main.id = %(id)s
+             union
+             select main.id, guest.id
+             from integration.lastfm_artist_pages guest
+             join integration.lastfm_artist_pages main on main.name_key = guest.main_key where guest.id = %(id)s)
+           insert into integration.lastfm_artist_page_links (artist_id, page_id, joined)
+           select distinct own.artist_id, pair.guest_id, true
+           from pair join integration.lastfm_artist_page_links own on own.page_id = pair.main_id and not own.joined
+           on conflict do nothing returning artist_id""", {"id": page_id}).fetchall()
+    # A name in other capitals is the same Last.fm page: an artist counts it once, by its latest full read.
+    connection.execute(
+        """update integration.lastfm_artist_page_links link set counted = read.place = 1
+           from (select links.artist_id, links.page_id, row_number() over (
+                   partition by links.artist_id, library.title_fold(page.name)
+                   order by page.missing, page.full_fetched_at desc nulls last, page.fetched_at desc nulls last, page.id) as place
+                 from integration.lastfm_artist_page_links links
+                 join integration.lastfm_artist_pages page on page.id = links.page_id
+                 where links.artist_id = any(array(select artist_id from integration.lastfm_artist_page_links
+                                                   where page_id = any(%(pages)s)))) read
+           where link.artist_id = read.artist_id and link.page_id = read.page_id
+             and link.counted is distinct from (read.place = 1)""", touched)
+    return {row["artist_id"] for row in changed}
+
+
+def guest_pages(connection: Any, page_id: int) -> list[int]:
+    """The pages of this page's artist with a guest, when it is an artist of a library."""
+    return [row["id"] for row in connection.execute(
+        """select guest.id from integration.lastfm_artist_pages main
+           join integration.lastfm_artist_pages guest on guest.main_key = main.name_key
+           where main.id = %s and exists (
+             select 1 from integration.lastfm_artist_page_links own where own.page_id = main.id and not own.joined)
+           order by guest.id""", (page_id,)).fetchall()]
+
+
+def with_guests(connection: Any, artist_id: int) -> tuple[int, list[int]]:
+    """The library artist whose songs these are, and the library's artists that are it with a guest: "Band" and
+    ["Band feat. Guest"], asked for by either (reads by the artists' links and the names' keys)."""
+    main = connection.execute(
+        """select min(band.artist_id) as id
+           from integration.lastfm_artist_page_links own
+           join integration.lastfm_artist_pages page on page.id = own.page_id and page.main_key is not null
+           join integration.lastfm_artist_pages main on main.name_key = page.main_key
+           join integration.lastfm_artist_page_links band on band.page_id = main.id and not band.joined
+           join library.local_artists artist on artist.id = band.artist_id
+           where own.artist_id = %(id)s and not own.joined and band.artist_id <> %(id)s
+             and artist.library_id = (select library_id from library.local_artists where id = %(id)s)""",
+        {"id": artist_id}).fetchone()["id"] or artist_id
+    guests = connection.execute(
+        """select distinct band.artist_id as id
+           from integration.lastfm_artist_page_links own
+           join integration.lastfm_artist_pages page on page.id = own.page_id
+           join integration.lastfm_artist_pages guest on guest.main_key = page.name_key
+           join integration.lastfm_artist_page_links band on band.page_id = guest.id and not band.joined
+           join library.local_artists artist on artist.id = band.artist_id
+           where own.artist_id = %(id)s and not own.joined and band.artist_id <> %(id)s
+             and artist.library_id = (select library_id from library.local_artists where id = %(id)s)
+           order by id""", {"id": main}).fetchall()
+    return main, [row["id"] for row in guests]
 
 
 def linked_artists(connection: Any, page_id: int) -> list[int]:
     return [row["artist_id"] for row in connection.execute(
         "select artist_id from integration.lastfm_artist_page_links where page_id = %s order by artist_id",
         (page_id,)).fetchall()]
+
+
+def most_heard_names(connection: Any, listeners: int, seconds: int, limit: int) -> list[str]:
+    """The most heard artists of all known pages with at least so many listeners that were not read in full for so
+    long (the start of an index)."""
+    return [row["name"] for row in connection.execute(
+        """select name from integration.lastfm_artist_pages
+           where listeners >= %s and not missing and same_as_id is null
+             and (full_fetched_at is null or full_fetched_at < now() - make_interval(secs => %s))
+           order by listeners desc, id limit %s""", (listeners, seconds, limit)).fetchall()]
+
+
+def want_songs(connection: Any, track_ids: Sequence[int], listed: Sequence[int]) -> dict[int, dict[str, Any]]:
+    """Asks for a lookup of these songs, drops those of songs a list holds by now, and returns the answers there are."""
+    connection.execute("delete from integration.lastfm_song_lookups where track_id = any(%s)", (list(listed),))
+    connection.execute(
+        """insert into integration.lastfm_song_lookups (track_id)
+           select unnest(%s::bigint[]) on conflict (track_id) do nothing""", (sorted(track_ids),))
+    return {row["track_id"]: row for row in connection.execute(
+        """select track_id, artist, plays, listeners, guessed from integration.lastfm_song_lookups
+           where track_id = any(%s) and looked_at is not null""", (list(track_ids),)).fetchall()}
+
+
+def take_recounts(connection: Any, most: int) -> list[int]:
+    """The artists an edit touched whose numbers are not counted again yet, longest waiting first; they are taken."""
+    return [row["artist_id"] for row in connection.execute(
+        """update integration.lastfm_changed_artists changed set recount_due = false
+           from (select library_id, artist_id from integration.lastfm_changed_artists
+                 where recount_due order by changed_at limit %s for update skip locked) due
+           where changed.library_id = due.library_id and changed.artist_id = due.artist_id
+           returning changed.artist_id""", (most,)).fetchall()]
+
+
+def path_of(connection: Any, track_id: int) -> str:
+    row = connection.execute("select private_path from library.local_track_files where track_id = %s "
+                             "order by id limit 1", (track_id,)).fetchone()
+    return row["private_path"] if row else ""
+
+
+def is_library_artist(connection: Any, name: str) -> bool:
+    """Whether a library artist has a Last.fm page of this name: "Music" or "Rock" is a folder, and somewhere a band."""
+    return connection.execute(
+        """select 1 from integration.lastfm_artist_pages page
+           join integration.lastfm_artist_page_links link on link.page_id = page.id
+           where page.name_key = %s and not page.missing limit 1""", (artist_key(name),)).fetchone() is not None
+
+
+def due_songs(connection: Any, limit: int) -> list[dict[str, Any]]:
+    """Songs to look up under their own names, then, with `names`, those to look up under a composer's."""
+    songs = _due_songs(connection, "integration.lastfm_song_lookups", "null::text[]", limit)
+    return songs + (_due_songs(connection, "integration.lastfm_composer_songs", "names", limit - len(songs))
+                    if len(songs) < limit else [])
+
+
+def _due_songs(connection: Any, table: str, names: str, limit: int) -> list[dict[str, Any]]:
+    return connection.execute(
+        f"""select due.track_id, due.artist, due.title, due.names, track.library_id,
+                  coalesce(track.artist_id, album.artist_id) as artist_id
+           from (select track_id, artist, title, due_at, {names} as names from {table}
+                 where due_at <= now() order by due_at, track_id limit %s) due
+           join library.local_tracks track on track.id = due.track_id
+           left join library.local_albums album on album.id = track.album_id
+           order by due.due_at, due.track_id""", (limit,)).fetchall()
+
+
+def save_song(connection: Any, track_id: int, found: Any, again_seconds: int, *, composer: bool = False) -> None:
+    """The song's page and numbers as Last.fm has them now; None: it has no such song."""
+    connection.execute(
+        f"""update {_lookup_table(composer)}
+           set artist = %s, title = %s, plays = %s, listeners = %s, looked_at = now(),
+               due_at = now() + make_interval(secs => %s) where track_id = %s""",
+        ((found.artist, found.title, found.plays, found.listeners) if found else ("", "", 0, None))
+        + (again_seconds, track_id))
+
+
+def mark_guessed(connection: Any, track_id: int) -> None:
+    connection.execute("update integration.lastfm_song_lookups set guessed = true where track_id = %s", (track_id,))
+
+
+def _lookup_table(composer: bool) -> str:
+    return "integration.lastfm_composer_songs" if composer else "integration.lastfm_song_lookups"
+
+
+def postpone_song(connection: Any, track_id: int, seconds: int, *, composer: bool = False) -> None:
+    connection.execute(f"update {_lookup_table(composer)} set due_at = now() + make_interval(secs => %s) "
+                       "where track_id = %s", (seconds, track_id))
 
 
 def recently_heard_names(connection: Any, seconds: int, limit: int | None = None) -> list[str]:
@@ -364,6 +596,43 @@ def played_here_names(connection: Any, seconds: int, heard_seconds: int) -> list
            where coalesce(listen.measured_listened_seconds, %s) >= %s""",
         (seconds, heard_seconds, heard_seconds)).fetchall()
     return [row["name"] for row in rows]
+
+
+def artist_of_key(connection: Any, library_id: int, key: str) -> list[int]:
+    return [row["id"] for row in connection.execute(
+        "select id from library.local_artists where library_id = %s and artist_key = %s", (library_id, key)).fetchall()]
+
+
+def album_artists(connection: Any, library_id: int, album_id: int, most: int) -> list[int]:
+    """The album's artist, then those of its songs."""
+    return [row["artist_id"] for row in connection.execute(
+        """select artist_id from (
+             select album.artist_id, 0 as place from library.local_albums album
+             where album.id = %(album)s and album.library_id = %(library)s
+             union all
+             select track.artist_id, track.id from library.local_tracks track
+             where track.album_id = %(album)s and track.library_id = %(library)s) credited
+           where artist_id is not null group by artist_id order by min(place) limit %(most)s""",
+        {"album": album_id, "library": library_id, "most": most}).fetchall()]
+
+
+def pages_of_artists(connection: Any, artist_ids: Sequence[int]) -> list[int]:
+    """The artists' pages, but for those with a guest: an artist can have dozens, read once a month."""
+    return [row["page_id"] for row in connection.execute(
+        """select distinct link.page_id from integration.lastfm_artist_page_links link
+           join integration.lastfm_artist_pages page on page.id = link.page_id
+           where link.artist_id = any(%s) and (not link.joined or page.main_key is null)""",
+        (list(artist_ids),)).fetchall()]
+
+
+def hurry_songs(connection: Any, library_id: int, album_id: int, seconds: int) -> int:
+    """Puts the album's looked-up songs first in line, but for those asked for within `seconds`; how many."""
+    return connection.execute(
+        """update integration.lastfm_song_lookups lookup set due_at = 'epoch'
+           from library.local_tracks track
+           where track.album_id = %s and track.library_id = %s and lookup.track_id = track.id
+             and (lookup.looked_at is null or lookup.looked_at < now() - make_interval(secs => %s))""",
+        (album_id, library_id, seconds)).rowcount
 
 
 def preferred_tags(connection: Any, reason: str, limit: int) -> list[str]:

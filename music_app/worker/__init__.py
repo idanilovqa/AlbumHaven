@@ -8,7 +8,8 @@
   restarted by the launcher) runs them. Web only enqueues jobs and reads results from Postgres.
 
 `ALBUM_HAVEN_WORKER_ROLES` names the lanes a worker runs (default: all). A sandbox on a database copy runs
-`projections,integrations,maintenance` only, so it never scans, watches or writes covers.
+`projections,integrations,maintenance` only, so it never scans, watches or writes covers. `lastfm` is the sync of Last.fm's
+public catalogue; a list of lanes without it leaves the catalogue as it is.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from collections.abc import Mapping
 from music_app.worker.jobs import JobStore
 from music_app.worker.runner import BackgroundRunner, HostedService, JobKind, Registry
 
-ROLES = ("scan", "watch", "projections", "covers", "integrations", "maintenance")
+ROLES = ("scan", "watch", "projections", "covers", "integrations", "maintenance", "lastfm")
 MODES = ("inprocess", "worker")
 DATABASE_WORKLOAD = "background"
 
@@ -121,6 +122,7 @@ def announce_to_web(connection, kind: str, **fields: object) -> None:
 
 def build_runner(
     config: Mapping[str, object], *, mode: str, roles, logger=None, announcements=None, registry: Registry | None = None,
+    status_check=None,
 ) -> BackgroundRunner:
     from music_app.worker.instances import WorkerInstances
     from music_app.worker.listener import JobNotificationListener
@@ -136,6 +138,7 @@ def build_runner(
         instances=WorkerInstances(connect),
         listen=lambda runner: JobNotificationListener(runner, url).start(),
         announcements=announcements,
+        status_check=status_check,
         logger=logger,
     )
 

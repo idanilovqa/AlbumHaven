@@ -1717,7 +1717,7 @@ def _collapse_equivalent_duplicate_album_cards(albums: list[Album], *, cooperati
         ],
     ] = {}
     for count, album in enumerate(albums, start=1):
-        _cooperative_album_build_yield(count, enabled=cooperative)
+        _cooperative_album_build_yield(count, enabled=cooperative, step=_COOPERATIVE_ALBUMS)
         identity = _duplicate_card_album_identity(album)
         signature = _duplicate_card_track_signature(album.tracks)
         if identity is None or signature is None:
@@ -1867,7 +1867,7 @@ def _link_duplicate_album_sources(
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []
     for count, album in enumerate(albums, start=1):
-        _cooperative_album_build_yield(count, enabled=cooperative)
+        _cooperative_album_build_yield(count, enabled=cooperative, step=_COOPERATIVE_ALBUMS)
         folder_keys: list[str] = []
         album_containers = _contextual_album_containers([
             (track.path, track.disc_number, track.album, track.edition)
@@ -1882,7 +1882,7 @@ def _link_duplicate_album_sources(
     identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
     folder_identities = {}
     for count, (folder, tracks_by_path) in enumerate(containers.items(), start=1):
-        _cooperative_album_build_yield(count, enabled=cooperative)
+        _cooperative_album_build_yield(count, enabled=cooperative, step=_COOPERATIVE_ALBUMS)
         tracks = list(tracks_by_path.values())
         identity = _duplicate_album_identity(tracks)
         folder_identities[folder] = identity
@@ -1938,7 +1938,7 @@ def _link_duplicate_album_sources(
 
     contexts: list[dict[str, object]] = []
     for count, (album, folder_keys) in enumerate(zip(albums, album_folder_keys), start=1):
-        _cooperative_album_build_yield(count, enabled=cooperative)
+        _cooperative_album_build_yield(count, enabled=cooperative, step=_COOPERATIVE_ALBUMS)
         own_identities = {folder_identities[key] for key in folder_keys if key in duplicate_folders}
         duplicate_identities = tuple(sorted(own_identities.intersection(duplicate_groups_by_identity)))
         source_track_groups = [
@@ -2054,12 +2054,17 @@ def album_sort_key(album: Album) -> tuple[str, int, str, str]:
 
 
 _COOPERATIVE_ALBUM_BUILD_MIN_ENTRIES = 1000
-_COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL = 250
+# A step of a whole-library build is a few ms of work: this many files, or albums where a loop goes over whole
+# albums. 250 albums were a quarter of a second in one piece. The steps are many, so each waits for requests
+# only briefly.
+_COOPERATIVE_FILES = 100
+_COOPERATIVE_ALBUMS = 10
+_COOPERATIVE_WAIT_SECONDS = 0.05
 
 
-def _cooperative_album_build_yield(processed: int, *, enabled: bool) -> None:
+def _cooperative_album_build_yield(processed: int, *, enabled: bool, step: int = _COOPERATIVE_FILES) -> None:
     if enabled:
-        foreground_requests.pause_every(processed, _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL)
+        foreground_requests.pause_every(processed, step, _COOPERATIVE_WAIT_SECONDS)
 
 
 def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separate_release_keys: set[str] | None = None) -> list[Album]:
@@ -2102,6 +2107,7 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
         return cached
 
     groupable_entries: list[dict[str, object]] = []
+    container_rows: list[tuple[object, object, object, object]] = []
     for grouping_count, entry in enumerate(file_cache.values(), start=1):
         _cooperative_album_build_yield(grouping_count, enabled=cooperative_yields_enabled)
         if str(entry.get("path") or "") in rejected_paths:
@@ -2112,11 +2118,9 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
         if _is_loose_track_album_value(album_name):
             continue
         groupable_entries.append(entry)
+        container_rows.append((entry.get("path"), entry.get("disc_number"), entry.get("album"), entry.get("edition")))
 
-    album_containers = _contextual_album_containers([
-        (entry.get("path"), entry.get("disc_number"), entry.get("album"), entry.get("edition"))
-        for entry in groupable_entries
-    ], cooperative=cooperative_yields_enabled)
+    album_containers = _contextual_album_containers(container_rows, cooperative=cooperative_yields_enabled)
     for count, (entry, album_container) in enumerate(zip(groupable_entries, album_containers), start=1):
         _cooperative_album_build_yield(count, enabled=cooperative_yields_enabled)
         grouped_entries.setdefault(
@@ -2140,8 +2144,12 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
     ] = []
     release_years_by_base_key: dict[str, set[int]] = {}
     conflicting_year_release_keys: set[str] = set()
-    for count, bucket_entries in enumerate(grouped_entries.values(), start=1):
-        _cooperative_album_build_yield(count, enabled=cooperative_yields_enabled)
+    files_since_pause = 0
+    for bucket_entries in grouped_entries.values():
+        files_since_pause += len(bucket_entries)
+        if cooperative_yields_enabled and files_since_pause >= _COOPERATIVE_FILES:
+            foreground_requests.pause(_COOPERATIVE_WAIT_SECONDS)
+            files_since_pause = 0
         is_compilation, display_album_artist, member_artists = _classify_album_artists(bucket_entries)
         identity_album_artist = display_album_artist
         raw_album_artist_values = [
@@ -2378,7 +2386,7 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
             t.track_number if t.track_number is not None else 999,
             t.title.lower(),
         ))
-        _cooperative_album_build_yield(finalization_count, enabled=cooperative_yields_enabled)
+        _cooperative_album_build_yield(finalization_count, enabled=cooperative_yields_enabled, step=_COOPERATIVE_ALBUMS)
     _link_duplicate_album_sources(album_list, cooperative=cooperative_yields_enabled)
     album_list = _collapse_equivalent_duplicate_album_cards(album_list, cooperative=cooperative_yields_enabled)
     album_list.sort(key=album_sort_key)

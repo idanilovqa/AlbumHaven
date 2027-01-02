@@ -33,6 +33,17 @@ def test_an_artists_totals_are_read_without_autocorrection(answers):
     assert sent == [("artist.getInfo", {"artist": "The Band", "autocorrect": 0})]
 
 
+def test_signs_that_last_fm_decodes_twice_reach_it_as_they_are(answers):
+    sent, replies = answers
+    replies["artist.getInfo"] = replies["track.getInfo"] = LastfmError("Not found", code=6)
+    replies["artist.getTopTracks"] = "<lfm><toptracks totalPages='0'/></lfm>"
+    catalogue.get_artist_totals({}, "Band + Friends")
+    catalogue.get_artist_tracks({}, "Band + Friends")
+    catalogue.get_song({}, "Band + Friends", "100% + 1")
+    assert [params["artist"] for _method, params in sent] == ["Band %2B Friends"] * 3
+    assert sent[-1][1]["track"] == "100%25 %2B 1"
+
+
 def test_a_page_last_fm_does_not_have_is_none_and_another_failure_is_raised(answers):
     _sent, replies = answers
     replies["artist.getInfo"] = LastfmError("The artist you supplied could not be found", code=6)

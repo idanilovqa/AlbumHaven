@@ -149,6 +149,8 @@ data class NativePlaybackSnapshot(
     val sampleRate: Int? = null,
     /** Set while play waits for the server, or once that wait gave up; the media card says so. */
     val offline: OfflinePhase? = null,
+    /** When [positionMs] was read, on the phone's wall clock: a page that gets it late adds the time since. */
+    val positionAtMs: Long? = null,
 )
 
 /** Who asked for a change: the web document, or Android's own media controls, focus and routes. */
@@ -204,7 +206,7 @@ class NativePlaybackController(
     private val warmer: ConnectionWarmer = ConnectionWarmer {},
     /** This installation's listen device, kept like the browser's per-profile one. */
     deviceId: String = UUID.randomUUID().toString(),
-    wallClockMs: () -> Long = System::currentTimeMillis,
+    private val wallClockMs: () -> Long = System::currentTimeMillis,
     /** Starts the playback thread; the Android service runs it at audio priority. */
     private val startThread: (Runnable) -> Unit = { Thread(it, "AlbumHavenPlayback").start() },
     /** Hears each failure that stopped playback on the playback thread, so it can be logged. */
@@ -865,7 +867,11 @@ class NativePlaybackController(
         releaseOutput()
         val sender = PcmControlSender { control ->
             val open = transport
-            transportOpen && open != null && open.send(AhpcControlCodec.encode(control))
+            if (!transportOpen || open == null) return@PcmControlSender false
+            // A socket that died refuses sends before its close reaches this thread. The control is lost with
+            // the socket, as one already in flight is; [transportClosed] then decides what plays on.
+            open.send(AhpcControlCodec.encode(control))
+            true
         }
         val newSink = sinks(rate)
         // Android opens rates the PCM socket refuses; such an output is let go before it is ever used.
@@ -1771,6 +1777,7 @@ class NativePlaybackController(
         items = queue,
         sampleRate = currentSampleRate(),
         offline = offline,
+        positionAtMs = wallClockMs(),
     ).also { snapshot = it }
 
     /** The current item's rate: its output's once it was heard, or the rate the server named for it. */

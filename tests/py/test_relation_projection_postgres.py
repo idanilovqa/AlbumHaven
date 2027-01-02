@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 from threading import Event, Thread
 
 import pytest
 
 from music_app.services import artist_family_postgres, relation_projection_postgres as projection
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
+from tests.py.fake_server_cursor import NamedCursors
 
 
 def test_relation_projection_cancels_active_source_query_without_persisting_failure():
@@ -69,6 +71,14 @@ def test_relation_projection_cancels_active_source_query_without_persisting_fail
     assert len(connections) == 2
     assert len(errors) == 1
     assert isinstance(errors[0], InterruptedError)
+
+
+# The tables a full publication writes as a diff, and the fake transaction's rows of each, by key.
+_DIFFED_TABLES = {
+    'library.local_relation_album_facts': 'relation_facts',
+    'library.local_relation_projection_entries': 'relation_entries',
+    'library.local_relation_compatibility_entries': 'compatibility_entries',
+}
 
 
 class _Cursor:
@@ -146,7 +156,7 @@ def _published_relation_views(connection):
     return views
 
 
-class _ProjectionConnection:
+class _ProjectionConnection(NamedCursors):
     def __init__(self, database):
         self.database = database
         database.transaction_number += 1
@@ -199,26 +209,23 @@ class _ProjectionConnection:
         if sql.startswith('select id,album_key from library.local_albums'):
             return _Cursor([{'id': album_id, 'album_key': str(album_id)}
                             for album_id in sorted({row['album_id'] for row in self.database.source_rows})])
-        if sql.startswith('with desired as'):  # U6.3b: a table's whole desired row set, written as a diff
+        stored = next((name for table, name in _DIFFED_TABLES.items() if table in sql), None)
+        if stored and sql.startswith('select ') and 'order by' in sql:  # the stored keys, in key order
+            columns = sql.removeprefix('select ').split(' from ')[0].split(',')
+            keys = sorted(key if isinstance(key, tuple) else (key,) for key in getattr(self, stored))
+            return _Cursor([dict(zip(columns, key)) for key in keys])
+        if stored and sql.startswith('delete from ') and 'unnest(' in sql:
+            columns = sql.split(' as undesired(')[1].split(')')[0].split(',')
+            for key in zip(*(params[name] for name in columns)):
+                del getattr(self, stored)[key if len(key) > 1 else key[0]]
+            return _Cursor()
+        if stored and sql.startswith('delete from '):
+            setattr(self, stored, {})
+            return _Cursor()
+        if stored and sql.startswith('insert into '):
+            key = (lambda row: row['album_id']) if stored == 'relation_facts' else (lambda row: (row['section'], row['entry_key']))
             rows = _unwrap_json(params['rows'])
-            if 'library.local_relation_album_facts' in sql:
-                self.relation_facts = {row['album_id']: row for row in rows}
-            elif 'library.local_relation_compatibility_entries' in sql:
-                self.compatibility_entries = {(row['section'], row['entry_key']): row for row in rows}
-            else:
-                self.relation_entries = {(row['section'], row['entry_key']): row for row in rows}
-            return _Cursor([{'changed': len(rows)}])
-        if sql.startswith('delete from library.local_relation_album_facts'):
-            self.relation_facts = {}
-            return _Cursor()
-        if sql.startswith('delete from library.local_relation_projection_entries'):
-            self.relation_entries = {}
-            return _Cursor()
-        if sql.startswith('delete from library.local_relation_compatibility_entries'):
-            self.compatibility_entries = {}
-            return _Cursor()
-        if sql.startswith('insert into library.local_relation_compatibility_entries'):
-            self.compatibility_entries.update({(row['section'], row['entry_key']): row for row in _unwrap_json(params['rows'])})
+            getattr(self, stored).update({key(row): row for row in (json.loads(rows) if isinstance(rows, str) else rows)})
             return _Cursor()
         if sql.startswith('insert into library.local_relation_compatibility_state'):
             self.compatibility_state = {
@@ -239,7 +246,7 @@ class _ProjectionConnection:
             return _Cursor()
         if sql.startswith('delete from library.local_relation_dirty_albums'):
             return _Cursor()
-        if sql == projection.inventory_publication_advisory_lock_sql():
+        if sql == projection.inventory_publication_advisory_lock_sql(caller="relation_rebuild"):
             self.database.events.append("inventory_advisory_lock")
             return _Cursor([])
         if "pg_advisory_xact_lock" in sql:
@@ -1938,7 +1945,7 @@ def test_relation_projection_shapes_sources_before_short_locked_publication(monk
 
     locks = [sql for sql, _params in database.executed if "pg_advisory_xact_lock" in sql]
     assert locks == [
-        projection.inventory_publication_advisory_lock_sql(),
+        projection.inventory_publication_advisory_lock_sql(caller="relation_rebuild"),
         projection.relation_projection_advisory_lock_sql(),
     ]
 

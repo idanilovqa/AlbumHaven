@@ -52,7 +52,7 @@ class ChosenImage:
     revision: str
     file_state: tuple[int, int, int]
     write_ids_before: frozenset[str]
-    accepted_order: int
+    accepted_order: int | None  # None: taken when the save claims the file
     width: int | None = None
     height: int | None = None
 
@@ -99,6 +99,19 @@ def read_chosen_images(connect: Callable[[], Any], paths: list[Path]) -> list[Ch
     return chosen
 
 
+def expected_cover_file(
+    path: Path, raw_bytes: bytes, *, accepted_order: int | None = None,
+    dimensions: tuple[int | None, int | None] = (None, None),
+) -> ChosenImage:
+    """The bytes a user's save expects in a file it selects or has downloaded, known without reading the file again.
+
+    An automatic write that put other bytes there is therefore always newer than the save's.
+    `accepted_order` is the save's own; None is accepted under the lock.
+    """
+    return ChosenImage(path, raw_bytes, hashlib.sha256(raw_bytes).hexdigest(), _NO_FILE_STATE, frozenset(),
+                       accepted_order, *dimensions)
+
+
 def measure_if_replaced(chosen: ChosenImage, decode_dimensions) -> ChosenImage:
     """Under the folder locks, before the publication lock, where no automatic write can land any more.
 
@@ -130,6 +143,28 @@ def settle_chosen_image(connection: Any, chosen: ChosenImage) -> WriteBack | Non
         return None
     if newer_claim:
         raise ChosenImageChanged()  # a later accepted pick selected what the file shows now: it stays
+    album_ids = tuple(int(write["album_id"]) for write in _new_automatic_writes(connection, chosen, current))
+    rows = connection.execute(_RECORD_WRITE_BACK_SQL, {
+        "album_ids": list(album_ids), "revision": chosen.revision, "width": chosen.width, "height": chosen.height,
+    }).fetchall()
+    return WriteBack(chosen, current, album_ids, {str(row["private_path"]): row["origin"] for row in rows})
+
+
+def replaced_by_automatic_write(connection: Any, chosen: ChosenImage) -> bytes | None:
+    """Under the publication lock, writing no row: the bytes of an automatic write that replaced the file since the
+    save read or wrote it, None when it still holds the save's bytes. Any other change fails the save readably."""
+    try:
+        current = chosen.path.read_bytes()
+    except OSError as error:
+        raise ChosenImageChanged() from error
+    if current == chosen.raw_bytes:
+        return None
+    _new_automatic_writes(connection, chosen, current)
+    return current
+
+
+def _new_automatic_writes(connection: Any, chosen: ChosenImage, current: bytes) -> list[Any]:
+    """The automatic writes that put `current` into the file, one of them after the save read it."""
     revision = hashlib.sha256(current).hexdigest()
     writes = [
         write for write in _automatic_writes(connection, chosen.path)
@@ -137,11 +172,11 @@ def settle_chosen_image(connection: Any, chosen: ChosenImage) -> WriteBack | Non
     ]
     if not any(str(write["write_id"]) not in chosen.write_ids_before for write in writes):
         raise ChosenImageChanged()
-    album_ids = tuple(int(write["album_id"]) for write in writes)
-    rows = connection.execute(_RECORD_WRITE_BACK_SQL, {
-        "album_ids": list(album_ids), "revision": chosen.revision, "width": chosen.width, "height": chosen.height,
-    }).fetchall()
-    return WriteBack(chosen, current, album_ids, {str(row["private_path"]): row["origin"] for row in rows})
+    return writes
+
+
+# Matches no file, so settling reads and compares its bytes.
+_NO_FILE_STATE = (0, 0, 0)
 
 
 def _file_state(stat: os.stat_result) -> tuple[int, int, int]:

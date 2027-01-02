@@ -28,6 +28,7 @@ class PostgresTrackPreferencesStore:
         *,
         connect: Callable[[str], Any] | None = None,
     ) -> None:
+        self._config = config
         self._database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
         self._connect = connect or _connect
 
@@ -115,7 +116,7 @@ class PostgresTrackPreferencesStore:
                 return False
             from music_app.services.lastfm_love_sync import note_love_change
 
-            return note_love_change(connection, account_id, track_ref, loved=love_turned)
+            return note_love_change(self._config, connection, account_id, track_ref, loved=love_turned)
 
     def save_store(self, raw_payload: object) -> dict[str, object]:
         from music_app.services.track_preferences import normalize_track_preferences_store

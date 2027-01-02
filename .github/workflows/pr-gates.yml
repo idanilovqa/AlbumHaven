@@ -406,7 +406,7 @@ jobs:
     env: &instrumentation-env
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
-      REAL_SERVER_LEG: ${{ matrix.leg.job == 'api36-real-server' }}
+      REAL_SERVER_LEG: ${{ startsWith(matrix.leg.job, 'api36-real-server') }}
       # The update cases run first on this leg's fresh emulator, so they never lean on state another
       # case left behind (run 50984342845: after the battery cases, the page never got updates.state).
       UPDATE_LEG: ${{ matrix.leg.job == 'api36-shell-update' }}
@@ -605,7 +605,7 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.leg.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
+            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" ${{ matrix.leg.job }} || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.leg.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
@@ -3531,6 +3531,9 @@ jobs:
       - name: Plan complete Codex review
         id: plan
         run: node scripts/ci/plan-codex-review.cjs --output-dir .tmp/codex-review
+
+      - name: Install the parser the runtime bundle is built with
+        run: npm ci --ignore-scripts
 
       - name: Verify generated runtime parity before review
         run: |

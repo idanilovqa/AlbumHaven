@@ -115,6 +115,9 @@ def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
                 raise WatcherCleanupRefused(
                     "album_removal_mismatch", "Watcher fixture removal failed; transaction rolled back.",
                     removed_album_count=result["removed_album_count"] if result else None,
+                    # The two reasons the function keeps an album: a file still active, a root marked unhealthy.
+                    active_file_count=result["active_file_count"] if result else None,
+                    unhealthy_root_count=result["unhealthy_root_count"] if result else None,
                     owned_albums=len(album_ids), locked_album_rows=len(album_keys),
                     owned_files=len(files),
                 )

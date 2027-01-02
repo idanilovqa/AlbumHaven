@@ -28,6 +28,8 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from music_app.services.foreground_requests import share_with_worker
+
 RESTART_DELAYS = (1.0, 5.0, 30.0, 60.0)
 HEALTHY_RUN_SECONDS = 600.0
 STOP_GRACE_SECONDS = 15.0
@@ -169,9 +171,11 @@ class WorkerSupervisor:
         needs_restart=None,
         identity_marker: str = WORKER_COMMAND_MARKER,
     ):
+        # Every start of the worker follows the same byte of this server's memory (foreground_requests).
+        requests = share_with_worker()
         self._command = list(command) if command is not None else [
             python, "-m", "music_app.worker", "--stop-when-stdin-closes", *(["--roles", roles] if roles else []),
-            *extra_arguments,
+            *(["--follow-requests", requests] if requests else []), *extra_arguments,
         ]
         self._source = Path(source)
         self._environment = dict(os.environ if environment is None else environment)

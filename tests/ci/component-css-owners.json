@@ -222,6 +222,22 @@
       ]
     },
     {
+      "id": "hover-label",
+      "name": "HoverLabel",
+      "owners": [
+        "music_app/static/js/runtime/hover-label.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/hover-label.css"
+      ],
+      "classes": [
+        "hover-label",
+        "hover-label--note"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
       "id": "dialogs",
       "name": "Dialogs (app form modal, showAppFormDialog)",
       "owners": [
@@ -337,6 +353,21 @@
       ],
       "classes": [
         "album-track-table"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "floating-window",
+      "name": "FloatingWindow",
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "css": [
+        "music_app/static/css/floating-window.css"
+      ],
+      "classes": [
+        "floating-window"
       ],
       "hostClasses": [],
       "hostAttributes": []

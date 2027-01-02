@@ -477,8 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-194:] == [
-        "0041_create_local_album_cover_candidate_snapshots.sql",
+    assert migration_names[-205:] == [
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
@@ -672,6 +671,18 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0735_lastfm_refresh_hold.sql",
         "0736_lastfm_shared_loves.sql",
         "0737_lastfm_play_titles.sql",
+        "0738_lastfm_matches.sql",
+        "0739_lastfm_song_lookups.sql",
+        "0740_lastfm_title_words.sql",
+        "0741_lastfm_same_artists.sql",
+        "0742_lastfm_strays.sql",
+        "0743_lastfm_guest_pages.sql",
+        "0744_lastfm_composer_plays.sql",
+        "0745_lastfm_choices.sql",
+        "0746_lastfm_no_count.sql",
+        "0747_lastfm_loves_listed.sql",
+        "0748_lastfm_earlier_song_names.sql",
+        "0749_lastfm_length_matches_and_listening_time.sql",
     ]
 
 
@@ -1121,6 +1132,15 @@ def test_duplicate_identity_lookup_migration_adds_exact_unicode_index():
     assert "library.duplicate_identity_text(scan_file_album)" in sql
     assert "library.duplicate_identity_year(scan_file_year)" in sql
     assert "where scan_cache_stale is false" in sql
+
+
+def test_the_test_support_finds_the_index_of_every_file_it_runs_outside_a_transaction():
+    """It chooses those files by their words, so a comment alone must not choose one."""
+    from tests.e2e.support.isolatedPostgres import _concurrent_index_names
+
+    files = {path.name: path.read_text(encoding="utf-8") for path in MIGRATIONS_DIR.glob("*.sql")}
+    assert [name for name, sql in files.items()
+            if "create index concurrently" in sql.casefold() and not _concurrent_index_names(sql)] == []
 
 
 def test_album_raw_artist_search_index_matches_search_preview_expression():

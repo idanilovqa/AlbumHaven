@@ -167,6 +167,31 @@ test('scroll schedules one range update and keeps mounted rows bounded', () => {
   assert.ok(Number(list.dataset.problematicVirtualStart) > 0);
 });
 
+test('measured rows of different heights: the spacers hold the height each unmounted row had', () => {
+  const { api, frames } = loadVirtualList();
+  const list = createList();
+  const heightOf = key => (Number(key.split('-')[1]) % 3 ? 60 : 100);
+  const virtualList = api.create({
+    list, rowStride: 60, overscan: 1, measureRows: true,
+    renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>`,
+    onRowMounted: (row, item) => { row.getBoundingClientRect = () => ({ height: heightOf(item.key) }); },
+  });
+  const items = makeItems(200);
+  virtualList.render(items, '');
+  for (const top of [200, 500, 900]) {
+    list.scrollTop = top;
+    list.emit('scroll');
+    frames.shift()();
+  }
+  const start = Number(list.dataset.problematicVirtualStart);
+  assert.ok(start > 5);
+  const above = items.slice(0, start).reduce((size, item) => size + heightOf(item.key), 0);
+  assert.match(list.innerHTML, new RegExp(`data-problematic-virtual-spacer="before"[^>]*style="height:${above}px"`));
+  // The first row on screen is the one that starts at or above the scrolled place.
+  assert.ok(above <= 900 && above + 300 > 900);
+  assert.ok(mountedKeys(list.innerHTML).length < 12);
+});
+
 test('near-end scrolling requests another page while keeping mounted rows bounded', () => {
   const { api, frames } = loadVirtualList();
   const list = createList();

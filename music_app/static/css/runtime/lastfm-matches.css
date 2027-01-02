@@ -1,0 +1,36 @@
+/* Last.fm matches: two entries of Problematic Files, their lists, and the songs a played name may be. */
+.lastfm-mark {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  background: #d51007; /* Last.fm's own red */
+  color: #fff;
+}
+.lastfm-filter { margin-top: 20px; }
+.lastfm-list[data-lastfm-list="albums"] { margin-top: 16px; }
+.lastfm-list [data-cdt-column="song"] .utility-rule-album-title { white-space: normal; }
+.lastfm-list [data-lastfm-row] { cursor: pointer; }
+.lastfm-empty { margin: 0; padding: 12px 10px; }
+.lastfm-failed { display: flex; align-items: center; gap: 12px; padding: 12px 10px; }
+.lastfm-failed .utility-detail-meta { margin: 0; }
+
+/* The songs a name may be: in a FloatingWindow, or in the name's own row on a phone. */
+.lastfm-sent { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.lastfm-sent strong { color: var(--text); }
+.floating-window .lastfm-offers { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.lastfm-offers h4 { margin: 4px 0 6px; }
+.lastfm-results { display: flex; flex-direction: column; gap: 2px; }
+.lastfm-result { display: flex; align-items: center; gap: 8px; }
+.lastfm-result > .navigation-tree-item { flex: 1; min-width: 0; }
+/* What differs about a song ("Different length") is a label beside its name, not one more name in its line. */
+:is(.lastfm-results .utility-list-item-title, .lastfm-labelled) .utility-track-problem-chip { margin-left: 8px; vertical-align: middle; }
+.lastfm-results .navigation-tree-count { display: inline; margin-left: auto; color: var(--text); }
+.lastfm-results .utility-list-item-year::before { content: "\2022"; margin: 0 5px; font-weight: 900; }
+.lastfm-finder-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.lastfm-finder { display: flex; flex-direction: column; gap: 12px; cursor: default; }
+
+@media (max-width: 720px) {
+  .lastfm-list [data-cdt-column="length"],
+  .lastfm-list [data-cdt-column="why"] { grid-column: 1 / -1; justify-self: start; }
+}

@@ -913,3 +913,18 @@ def test_smtp_secrets_are_absent_from_config_repr_and_validation_errors(contract
             )
         )
     assert secret not in str(exc_info.value)
+
+
+def test_the_previous_hmac_secret_is_accepted_under_the_version_before_and_redacted(contracts):
+    auth_config, _ = contracts
+    old, new = "phase-seven-auth-hmac-secret-old!", "phase-seven-auth-hmac-secret-new!"
+    rotated = dict(ALBUM_HAVEN_AUTH_HMAC_SECRET=new, ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET=old)
+
+    config = auth_config.build_auth_config(_auth_env(**rotated, ALBUM_HAVEN_AUTH_HMAC_KEY_VERSION="8"))
+
+    assert config["hmac"]["previous"] == {"secret": old, "key_version": 7}
+    assert old not in repr(config)
+    for broken in ({"ALBUM_HAVEN_AUTH_HMAC_KEY_VERSION": "1"}, {"ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET": "short"},
+                   {"ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET": new}):
+        with pytest.raises(ValueError):
+            auth_config.build_auth_config(_auth_env(**{**rotated, "ALBUM_HAVEN_AUTH_HMAC_KEY_VERSION": "8", **broken}))

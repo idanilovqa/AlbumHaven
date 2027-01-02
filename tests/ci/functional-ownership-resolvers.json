@@ -927,11 +927,34 @@
         ]
       ]
     },
-    "integration.lastfm_play_transfers": {
+    "integration.lastfm_strays": {
       "owner": [
         [
-          "album_id",
-          "album"
+          "to_artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "integration.lastfm_match_choices": {
+      "account": "account_id"
+    },
+    "integration.lastfm_unmatched_names": {
+      "account": "account_id"
+    },
+    "integration.lastfm_missing_albums": {
+      "account": "account_id"
+    },
+    "integration.lastfm_song_lookups": {
+      "kind": "ephemeral"
+    },
+    "integration.lastfm_composer_songs": {
+      "kind": "ephemeral"
+    },
+    "integration.lastfm_earlier_song_names": {
+      "owner": [
+        [
+          "track_id",
+          "track"
         ]
       ]
     }

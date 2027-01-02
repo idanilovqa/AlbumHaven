@@ -118,6 +118,9 @@ class ControllerHarness(
     var connects = 0
     var closes = 0
 
+    /** Controls the socket refused, as OkHttp's does from the moment it fails. */
+    var refusedSends = 0
+
     /** Android refuses every new output, as `AudioTrack.Builder.build()` can. */
     var outputUnavailable = false
 
@@ -148,7 +151,7 @@ class ControllerHarness(
             else if (openOnConnect) socketListener.onOpen()
             object : PcmTransport {
                 override fun send(text: String) =
-                    if (text.contains("handover-")) handoverAnswers.add(text) else server.receive(text)
+                    if (text.contains("handover-")) handoverAnswers.add(text) else server.receive(text).also { if (!it) refusedSends += 1 }
                 override fun close() {
                     closes += 1
                 }
@@ -1125,6 +1128,17 @@ class NativePlaybackControllerTest {
     }
 
     @Test
+    fun everyPositionNamesTheMomentItWasRead() {
+        val harness = ControllerHarness(first, outputModel = true)
+        harness.load(1, first)
+        harness.runUntil { harness.events.count { it is NativePlaybackEvent.Position } >= 2 }
+
+        val (earlier, later) = harness.events.filterIsInstance<NativePlaybackEvent.Position>().takeLast(2).map { it.snapshot.positionAtMs!! }
+        assertTrue("$earlier, then $later", later - earlier >= NativePlaybackController.POSITION_INTERVAL_MS)
+        assertEquals(harness.controller.snapshot.positionAtMs, later)
+    }
+
+    @Test
     fun aSeekReportsItsTargetUntilItCutsOverAndNeverMovesBack() {
         val long = SyntheticTrack(tag = 3, frames = 20L * RATE)
         val harness = ControllerHarness(long)
@@ -1494,6 +1508,115 @@ class NativePlaybackControllerTest {
         assertEquals(2, harness.connects)
         assertTrue(harness.sinks.last() === sink)
         assertEquals(listOf(Run(3, 0, long.frames)), sink.runs())
+    }
+
+    /**
+     * CI, run 52152771469: playback stopped for good at a network change. A dead socket refuses every
+     * send before its close reaches the playback thread, and a credit asked for in between was refused.
+     */
+    @Test
+    fun aControlTheDyingSocketRefusesBeforeItsCloseIsReportedDoesNotStopPlayback() {
+        val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
+        val harness = ControllerHarness(long, realTime = true)
+        harness.load(1, long)
+        harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
+        val sink = harness.sinks.last()
+        val operations = sink.operations.size
+
+        harness.server.disconnect()
+        val refusedBefore = harness.refusedSends
+        harness.runUntil { harness.refusedSends > refusedBefore }
+        harness.listener!!.onClosed(PcmTransportListener.ABNORMAL_CLOSURE)
+        harness.server.reconnect()
+        harness.runUntil { harness.state() == NativePlaybackState.ENDED || harness.failed() }
+
+        assertEquals(emptyList<NativePlaybackEvent>(), harness.events.filterIsInstance<NativePlaybackEvent.Error>())
+        assertFalse(sink.operations.drop(operations).any { it == "flush" })
+        assertEquals(2, harness.connects)
+        assertTrue(harness.sinks.last() === sink)
+        assertEquals(listOf(Run(3, 0, long.frames)), sink.runs())
+    }
+
+    /** Presses [press] three seconds into a song on a socket that refuses every send, reports its close, and connects the next. */
+    private fun pressedOnADyingSocket(
+        vararg queue: SyntheticTrack,
+        seekTable: Boolean = true,
+        press: (ControllerHarness) -> Unit,
+    ): ControllerHarness {
+        val harness = ControllerHarness(*queue, realTime = true)
+        harness.server.sendsSeekTable = seekTable
+        harness.load(1, *queue)
+        harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
+        harness.server.disconnect()
+        press(harness)
+        repeat(3) { harness.step() }
+        harness.listener!!.onClosed(PcmTransportListener.ABNORMAL_CLOSURE)
+        harness.server.reconnect()
+        return harness
+    }
+
+    private fun ControllerHarness.playToTheEnd() {
+        runUntil { state() == NativePlaybackState.ENDED || failed() }
+        assertEquals(emptyList<NativePlaybackEvent>(), events.filterIsInstance<NativePlaybackEvent.Error>())
+    }
+
+    @Test
+    fun aPausePressedOnADyingSocketHoldsAndPlayGoesOnFromIt() {
+        val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
+        val harness = pressedOnADyingSocket(long) { it.controller.pause() }
+        repeat(200) { harness.step() }
+        assertEquals(NativePlaybackState.PAUSED, harness.state())
+        assertFalse(harness.failed())
+
+        assertEquals(CommandResult.ACCEPTED, harness.controller.play(1))
+        harness.playToTheEnd()
+        assertEquals(listOf(Run(3, 0, long.frames)), harness.sinks.last().runs())
+    }
+
+    @Test
+    fun aSeekPressedOnADyingSocketStillLandsWhereItWasPut() {
+        val long = SyntheticTrack(tag = 3, frames = 300L * RATE)
+        val targetMs = 290_000L
+        for (seekTable in listOf(true, false)) {
+            val harness = pressedOnADyingSocket(long, seekTable = seekTable) {
+                assertEquals(CommandResult.ACCEPTED, it.controller.seek(1, targetMs))
+            }
+            harness.step()
+            assertEquals("the head stays where it was put", targetMs, harness.controller.snapshot.positionMs)
+            harness.playToTheEnd()
+            val target = targetMs * RATE / 1000
+            assertEquals(Run(3, target, long.frames - target), harness.sinks.last().runs().last())
+        }
+    }
+
+    @Test
+    fun aSeekIntoTheReceivedAudioPressedAsTheSocketDiesStillLandsThere() {
+        val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
+        val harness = ControllerHarness(long, realTime = true)
+        harness.load(1, long)
+        harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
+        harness.server.disconnect()
+        assertEquals(CommandResult.ACCEPTED, harness.controller.seek(1, 20_000))
+        // The close is read right after the seek, before the new place has decoded.
+        harness.listener!!.onClosed(PcmTransportListener.ABNORMAL_CLOSURE)
+        harness.server.reconnect()
+        harness.playToTheEnd()
+        assertEquals(Run(3, 20L * RATE, 40L * RATE), harness.sinks.last().runs().last())
+    }
+
+    @Test
+    fun nextOrAnotherSongPressedOnADyingSocketPlaysThatSong() {
+        val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
+        val following = SyntheticTrack(tag = 4, frames = 60L * RATE)
+        val presses = listOf<(ControllerHarness) -> Unit>(
+            { assertEquals(CommandResult.ACCEPTED, it.controller.next(1)) },
+            { assertEquals(CommandResult.ACCEPTED, it.load(2, following)) },
+        )
+        for (press in presses) {
+            val harness = pressedOnADyingSocket(long, following, press = press)
+            harness.playToTheEnd()
+            assertEquals(Run(4, 0, following.frames), harness.sinks.last().runs().last())
+        }
     }
 
     /**

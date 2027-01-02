@@ -896,12 +896,13 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(galleryMainCssSource, /\.gallery-bar__summary\s*\{[^}]*display:\s*flex;[^}]*white-space:\s*nowrap/s);
   assert.doesNotMatch(galleryMainCssSource + mobileLayoutCssSource, /\.gallery-bar__artist-metadata\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.equal((markup.match(/data-gallery-context-mobile-summary/g) || []).length, 1, 'mobile metadata has one owner');
-  assert.match(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^}]*grid-template-rows:\s*24px auto/s);
+  assert.match(mobileLayoutCssSource, /\[data-gallery-bar-layout="mobile-primary"\] \{[^}]*--gallery-bar-title-line:\s*22px;[^}]*grid-template-rows:\s*minmax\(var\(--gallery-bar-title-line\), auto\) minmax\(16px, auto\);/s);
+  assert.doesNotMatch(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^{}]*\{[^}]*grid-template-rows/s,
+    'the artist header keeps the two rows every header shares');
   // Owner (MOBILE-SETTINGS-HEADER 2, 6, 7; 2026-11-18): one line that stops before the title-line buttons.
   assert.match(mobileLayoutCssSource, /gallery-bar__artist-mobile-summary\s*\{[^}]*grid-column:\s*text \/ actions;[^}]*flex-wrap:\s*nowrap;[^}]*overflow:\s*hidden/s);
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): moved controls share line two; the header never grows a third line.
   assert.match(mobileLayoutCssSource, /is-controls-below > \.gallery-bar__actions\s*\{[^}]*grid-row:\s*2;/s);
-  assert.doesNotMatch(mobileLayoutCssSource, /grid-template-rows:\s*24px 40px auto/);
   assert.match(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^}]*\.gallery-bar__summary\s*\{\s*display:\s*none;/s);
   assert.match(galleryMainCssSource, /\.gallery-bar__artist-genres\s*\{[^}]*overflow:\s*hidden/s);
 });

@@ -385,6 +385,8 @@ export class GalleryPage extends BasePage {
     // Owner (2026-12-01): the genres group draws the one fat dot before its first shown genre.
     this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genres:visible');
     this.artistInfoTrigger = this.galleryContext.locator('[data-artist-info-trigger]');
+    this.pageMarkedWithWindow = page.locator('body.modal-open');
+    this.phoneAlbumPage = page.locator('#mobile-page-outlet #track-modal');
     this.artistInfoPanel = page.locator('[data-artist-info-overlay]');
     this.artistInfoHeading = this.artistInfoPanel.locator('h2');
     this.artistInfoCredit = this.artistInfoPanel.locator('[data-artist-info-credit]');
@@ -426,6 +428,48 @@ export class GalleryPage extends BasePage {
     } finally {
       await session.detach();
     }
+  }
+
+  // The gallery's place, the width its grid has, the width of its scroll bar's room, the first drawn card's box; whether
+  // the overlay covers the gallery's scroll bar; and a point of the dark area beside the overlay's window, if it has one.
+  async readGalleryBehind(overlay = null) {
+    const over = overlay ? await overlay.elementHandle() : null;
+    // parity-check: allow-read-only-measurement-evaluate -- the gallery's position and boxes, and what is painted over it
+    const place = await this.galleryScroll.evaluate((gallery, cover) => {
+      const box = gallery.getBoundingClientRect();
+      const card = gallery.querySelector('[data-album-key]')?.getBoundingClientRect();
+      const at = (x, y) => document.elementFromPoint(x, y);
+      const middle = (box.top + box.bottom) / 2;
+      const beside = cover && [[8, innerHeight / 2], [innerWidth - 8, innerHeight / 2], [innerWidth / 2, 8]]
+        .find(([x, y]) => at(x, y) === cover);
+      return {
+        top: gallery.scrollTop,
+        below: gallery.scrollHeight - gallery.clientHeight - gallery.scrollTop,
+        width: gallery.clientWidth,
+        bar: gallery.offsetWidth - gallery.clientWidth,
+        card: card ? { left: card.left, width: card.width } : null,
+        barCovered: !gallery.contains(at(box.right - 4, middle)),
+        middle: { x: (box.left + box.right) / 2, y: middle },
+        barPoint: { x: box.right - 4, y: middle },
+        beside: beside ? { x: beside[0], y: beside[1] } : null,
+      };
+    }, over);
+    await over?.dispose();
+    return place;
+  }
+
+  /** The album drawn at the top of the gallery: its card key and how far its top is from the gallery's top. */
+  async readGalleryTopAlbum() {
+    // parity-check: allow-read-only-measurement-evaluate -- read which album card is drawn at the gallery's top edge
+    return this.page.evaluate(() => {
+      const scroller = document.getElementById('albums-scroll');
+      const view = scroller.getBoundingClientRect();
+      if (!view.width || !view.height) return { shown: false };
+      const card = [...scroller.querySelectorAll('.album-card[data-gallery-card-key]')]
+        .find(element => element.getBoundingClientRect().bottom >= view.top + 1);
+      return { shown: true, scrollTop: scroller.scrollTop, key: card?.getAttribute('data-gallery-card-key') || '',
+        offset: card ? Math.round(card.getBoundingClientRect().top - view.top) : null };
+    });
   }
 
   async readScrollTop() {
@@ -1849,7 +1893,8 @@ export class GalleryPage extends BasePage {
   }
 
   async waitForRootGalleryBoundaryProgress(previous, options = {}) {
-    const timeout = Math.min(5000, (options.deadline ?? Date.now() + 5000) - Date.now());
+    const now = Date.now();
+    const timeout = Math.min(5000, (options.deadline ?? now + 5000) - now);
     if (timeout <= 0) throw new Error('Root gallery boundary exceeded its original deadline.');
     await this.waitForPageCondition(({ galleryScrollSelector, previousMaxScrollTop, cursor, revision }) => {
       const gallery = document.querySelector(galleryScrollSelector);

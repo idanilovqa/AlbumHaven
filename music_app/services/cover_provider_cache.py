@@ -16,6 +16,10 @@ _LOGGER = logging.getLogger(__name__)
 
 _NEGATIVE_CACHE_TTL_SECONDS = 60 * 60 * 24 * 30
 _BULK_NEGATIVE_CACHE_TTL_SECONDS = 60 * 60 * 12
+# A search in which some providers found nothing and others gave no answer is an "incomplete" miss, believed
+# for less time, by why the others gave none. A provider out of time will hardly be faster soon: as long as a
+# bulk run believes any miss. A failure is usually a short block, and a new album should get its cover soon.
+_INCOMPLETE_MISS_TTL_SECONDS = {"timeout": _BULK_NEGATIVE_CACHE_TTL_SECONDS, "failure": 60 * 60}
 _CAA_RESULTS_CACHE_TTL_SECONDS = 60 * 60 * 6
 _CAA_RESULTS_KEY_PREFIX = "caa-results::"
 
@@ -166,16 +170,21 @@ _UPSERT_ENTRIES_SQL = """
 """
 
 
+def miss_ttl_seconds(entry: dict[str, object]) -> float:
+    """How long a "not found" answer may be believed at most."""
+    return _INCOMPLETE_MISS_TTL_SECONDS.get(entry.get("incomplete"), _NEGATIVE_CACHE_TTL_SECONDS)
+
+
 def _entry_expires_at(key: str, payload: dict[str, object]) -> float | None:
     """When an answer stops being used, as a Unix time; None for answers kept until replaced.
 
     Cover Art Archive results last 6 hours. A "not found" answer lasts 30 days, the longest any reader
-    trusts it (a bulk run trusts it for only 12 hours, and still applies that limit itself). Migration
-    0340 backfilled existing rows with the same rule."""
+    trusts it (a bulk run trusts it for only 12 hours, and still applies that limit itself), or less
+    when it is incomplete (`miss_ttl_seconds`). Migration 0340 backfilled existing rows with the 30 days."""
     if key.startswith(_CAA_RESULTS_KEY_PREFIX):
         ttl = _CAA_RESULTS_CACHE_TTL_SECONDS
     elif payload.get("missing") is True:
-        ttl = _NEGATIVE_CACHE_TTL_SECONDS
+        ttl = miss_ttl_seconds(payload)
     else:
         return None
     updated_at = payload.get("updated_at")

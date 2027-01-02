@@ -17,21 +17,35 @@ from typing import Any
 from music_app.services import foreground_requests
 from music_app.services import lastfm_catalogue as lastfm
 from music_app.services import lastfm_catalogue_store as store
+from music_app.services import lastfm_history_store as history_store
 from music_app.services.lastfm import LastfmError, lastfm_api_enabled
-from music_app.services.lastfm_popularity import recalculate_page
+from music_app.services.lastfm_matches import MATCH_JOB_KIND
+from music_app.services.lastfm_names import album_keys, track_keys
+from music_app.services.lastfm_popularity import recalculate_artist, recalculate_page, recalculate_totals
 
 REFRESH_JOB_KIND = "lastfm.catalogue_page"
 SCHEDULE_JOB_KIND = "lastfm.catalogue_schedule"
+SONG_JOB_KIND = "lastfm.song_lookup"
 DAY = 24 * 60 * 60
-# reason: (similar artists, seconds between reads). 'played' is an artist heard in Album Haven.
+# reason: (similar artists, seconds between reads). 'played' is an artist heard or opened in Album Haven.
 REASONS = {"played": (25, DAY), "recent": (50, DAY), "main": (50, DAY), "chart": (50, DAY),
-           "genre": (25, 3 * DAY), "library": (25, 7 * DAY)}
+           "genre": (25, 3 * DAY), "library": (25, 7 * DAY), "popular": (25, 30 * DAY),
+           "guest": (25, 30 * DAY)}
+# An artist heard or opened is read at once, unless that was done within the hour.
+FRESH_SECONDS = 60 * 60
+# A full match that waits starts after this long, and one that failed is not tried sooner.
+FULL_MATCH_SECONDS = 10 * 60
 RECENT_SECONDS = 30 * DAY
 MAIN_SECONDS = 365 * DAY
 MAIN_ARTISTS = 100
 CHART_ARTISTS = 100
 PREFERRED_GENRES = 10
 GENRE_ARTISTS = 50
+# Artists with this many listeners are kept current though the library lacks them (about 24,000 on Last.fm). Each day
+# takes the most heard ones not read for 30 days, so that they spread over a month. A read stores the similar artists,
+# and asks for the totals of new ones only: so the catalogue grows.
+POPULAR_LISTENERS = 100_000
+POPULAR_A_DAY = 1000
 # A listen counts once this much of it was heard, so skipping through songs starts nothing.
 HEARD_SECONDS = 10
 # The schedule looks this far back for artists just played, and runs this often.
@@ -39,6 +53,8 @@ PLAYED_WINDOW_SECONDS = 15 * 60
 SCHEDULE_SECONDS = 2 * 60
 # Pages queued by one schedule run, and local artists given a page by one run.
 DUE_BATCH = 200
+# Artists whose songs were edited, counted again from the stored lists in one run: no request to Last.fm.
+RECOUNT_BATCH = 20
 LINK_BATCH = 500
 # A name from a history is the artist's own page when this part of its matched plays are the artist's songs.
 SAME_ARTIST_PART = 0.8
@@ -64,6 +80,7 @@ WEB_LONGEST_WAIT_SECONDS = 60
 # Played artists wait for nothing else; the rest keep behind scrobbles and imports.
 PLAYED_PRIORITY = 10
 REFRESH_PRIORITY = 200
+SONG_PRIORITY = 210
 
 
 _process_started = time.monotonic()
@@ -96,7 +113,7 @@ def start_web_catalogue_schedule(config: Any) -> None:
     start_catalogue_schedule(config, delay_seconds=WEB_START_SECONDS)
 
 
-def _in_web_process(config: Any) -> bool:
+def in_web_process(config: Any) -> bool:
     from music_app.worker import web_runs_background
 
     return web_runs_background(config)
@@ -107,7 +124,7 @@ def _credentials_hash(config: Any) -> str:
     return hashlib.sha256(credentials.encode("utf-8")).hexdigest()
 
 
-def _is_held(hold: dict[str, Any] | None, config: Any) -> bool:
+def is_held(hold: dict[str, Any] | None, config: Any) -> bool:
     """Whether the stored pause still holds; changed credentials are tried at once."""
     return bool(hold and hold["waiting"] and hold["credentials_hash"] == _credentials_hash(config))
 
@@ -142,11 +159,30 @@ def run_schedule_job(context) -> None:
 
     if not catalogue_refresh_enabled(context.config):
         return
-    in_web = _in_web_process(context.config)
+    in_web = in_web_process(context.config)
     try:
         if not in_web or time.monotonic() - _process_started >= WEB_START_SECONDS:
             with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
+                edited = store.take_recounts(connection, 1 if in_web else RECOUNT_BATCH)
+                connection.commit()
+                for artist_id in edited:
+                    # One artist that cannot be counted costs neither the others nor the pages below; its next
+                    # refresh counts it.
+                    try:
+                        recalculate_artist(connection, artist_id)
+                        connection.commit()
+                    except Exception:
+                        connection.rollback()
+                        context.logger.exception("The Last.fm numbers of edited artist %s could not be counted.", artist_id)
                 due, played = _due_now(context, connection, 1 if in_web else DUE_BATCH)
+                songs_due = bool(store.due_songs(connection, 1))
+                waiting = history_store.accounts_to_match(connection)
+            # Its own import would do it too, but not every account has one coming.
+            for account_id in waiting:
+                enqueue(context.config, MATCH_JOB_KIND, dedupe_key=f"{account_id}:all", payload={"account_id": account_id},
+                        delay_seconds=FULL_MATCH_SECONDS)
+            if songs_due:
+                enqueue(context.config, SONG_JOB_KIND, dedupe_key="all", priority=SONG_PRIORITY)
             for page_id in due:
                 enqueue(context.config, REFRESH_JOB_KIND, dedupe_key=str(page_id), payload={"page_id": page_id},
                         priority=PLAYED_PRIORITY if page_id in played else REFRESH_PRIORITY)
@@ -164,7 +200,7 @@ def run_schedule_job(context) -> None:
 def _due_now(context, connection: Any, most: int) -> tuple[list[int], set[int]]:
     """The pages to queue now, and those of artists just played here (which go first)."""
     hold = store.refresh_hold(connection)
-    if _is_held(hold, context.config):
+    if is_held(hold, context.config):
         return [], set()
     if hold:
         # The pause is over or the key changed: one page shows whether Last.fm answers again.
@@ -179,15 +215,14 @@ def _due_now(context, connection: Any, most: int) -> tuple[list[int], set[int]]:
 
 def _schedule(context, connection: Any) -> set[int]:
     """Brings the reasons up to date and returns the pages of artists just played here."""
-    # A play asks for a read only when the last one is a day old, so the reason never outlives its one read.
     played = store.not_fully_read_since(connection, list(store.page_ids(connection, store.played_here_names(
-        connection, PLAYED_WINDOW_SECONDS, HEARD_SECONDS)).values()), REASONS["played"][1])
+        connection, PLAYED_WINDOW_SECONDS, HEARD_SECONDS)).values()), FRESH_SECONDS)
     store.set_reason(connection, "played", played, *REASONS["played"], replace=False)
     _link_new_artists(connection)
     connection.commit()
     now = datetime.now(timezone.utc)
     for reason, read in (("recent", _recent_names), ("main", _main_names), ("chart", _chart_names),
-                         ("genre", _genre_names)):
+                         ("genre", _genre_names), ("popular", _popular_names)):
         read_at = store.list_read_at(connection, reason)
         if read_at is not None and now - read_at < timedelta(seconds=min(DAY, REASONS[reason][1])):
             continue
@@ -236,9 +271,13 @@ def _main_names(_context, connection: Any) -> list[str]:
     return store.recently_heard_names(connection, MAIN_SECONDS, MAIN_ARTISTS)
 
 
+def _popular_names(_context, connection: Any) -> list[str]:
+    return store.most_heard_names(connection, POPULAR_LISTENERS, REASONS["popular"][1], POPULAR_A_DAY)
+
+
 def _wait_for_quiet(context, connection: Any) -> None:
     """In the web process, waits until it has served no one for a moment; under steady use the run ends instead."""
-    if not _in_web_process(context.config):
+    if not in_web_process(context.config):
         return
     connection.commit()  # no transaction stays open while it waits
     until = time.monotonic() + WEB_LONGEST_WAIT_SECONDS
@@ -249,7 +288,7 @@ def _wait_for_quiet(context, connection: Any) -> None:
         context.checkpoint()
 
 
-def _request(context, connection: Any, read, *arguments):
+def request(context, connection: Any, read, *arguments):
     """One request to Last.fm, started when the shared limit allows. An answer about the key or the pace, not the
     page, is stored as a pause and ends the run."""
     context.checkpoint()
@@ -272,7 +311,7 @@ def _request(context, connection: Any, read, *arguments):
 
 
 def _chart_names(context, connection: Any) -> list[str]:
-    chart = _request(context, connection, lastfm.get_chart_artists, CHART_ARTISTS)
+    chart = request(context, connection, lastfm.get_chart_artists, CHART_ARTISTS)
     pages = store.page_ids(connection, [artist.name for artist in chart])
     for artist in chart:
         if artist.name in pages and artist.plays is not None:
@@ -283,7 +322,7 @@ def _chart_names(context, connection: Any) -> list[str]:
 def _genre_names(context, connection: Any) -> list[str]:
     names: list[str] = []
     for tag in store.preferred_tags(connection, "main", PREFERRED_GENRES):
-        names += _request(context, connection, lastfm.get_tag_artists, tag, GENRE_ARTISTS)
+        names += request(context, connection, lastfm.get_tag_artists, tag, GENRE_ARTISTS)
     return names
 
 
@@ -307,12 +346,12 @@ def run_refresh_page_job(context) -> None:
 
     if not catalogue_refresh_enabled(context.config):
         return
-    if _in_web_process(context.config) and not _web_page_may_run():
+    if in_web_process(context.config) and not _web_page_may_run():
         return
     page_id = int(context.payload["page_id"])
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
         hold = store.refresh_hold(connection)
-        if _is_held(hold, context.config):
+        if is_held(hold, context.config):
             return
         page = store.load_page(connection, page_id)
         wanted = store.page_reasons(connection, page_id) if page else None
@@ -320,7 +359,7 @@ def run_refresh_page_job(context) -> None:
             return
         try:
             _refresh_page(context, connection, page, wanted["similar_count"], wanted["interval_seconds"],
-                          announce=wanted["played"])
+                          announce=wanted["played"], new_only=wanted["only_popular"])
             if hold:
                 store.release_hold(connection)
                 connection.commit()
@@ -337,22 +376,25 @@ def run_refresh_page_job(context) -> None:
 
 
 def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count: int, interval_seconds: int,
-                  *, announce: bool) -> None:
-    """`announce`: someone just played the artist here, so an open page shows the new numbers when they arrive."""
+                  *, announce: bool, new_only: bool) -> None:
+    """`announce`: someone just played or opened the artist here, so an open page shows the new numbers when they
+    arrive. `new_only`: of the similar artists, only those without numbers are asked for."""
     page_id, name = page["id"], page["name"]
-    totals = _request(context, connection, lastfm.get_artist_totals, name)
+    totals = request(context, connection, lastfm.get_artist_totals, name)
     if totals is not None:
         tracks = _all_pages(context, connection, lastfm.get_artist_tracks, name, TRACK_PAGES)
         albums = _all_pages(context, connection, lastfm.get_artist_albums, name, ALBUM_PAGES)
-        similar = _request(context, connection, lastfm.get_similar_artists, name, similar_count)
-        tags = _request(context, connection, lastfm.get_artist_tags, name)
+        similar = request(context, connection, lastfm.get_similar_artists, name, similar_count)
+        tags = request(context, connection, lastfm.get_artist_tags, name)
     _wait_for_quiet(context, connection)
     # Everything read: the page changes in one transaction, so a stop part way leaves the old numbers whole.
     store.save_totals(connection, page_id, totals)
     similar_pages: dict[str, int] = {}
     if totals is not None:
-        store.replace_items(connection, page_id, "track", tracks)
-        store.replace_items(connection, page_id, "album", albums)
+        album_names = album_keys(name, {item.name: item.plays or 0 for item in albums})
+        store.replace_items(connection, page_id, "album", albums, album_names)
+        store.replace_items(connection, page_id, "track", tracks, track_keys(
+            name, {item.name: item.plays or 0 for item in tracks}, album_names.values()))
         similar_pages = store.page_ids(connection, [artist.name for artist in similar])
         store.replace_similar(connection, page_id, [
             (similar_pages[artist.name], artist.score) for artist in similar if artist.name in similar_pages])
@@ -364,24 +406,26 @@ def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count:
         other_names = store.page_ids(connection, store.musicbrainz_names(connection, page_id, MUSICBRAINZ_NAMES))
         if other_pages := sorted(set(other_names.values()) - {page_id}):
             store.set_reason(connection, "library", other_pages, *REASONS["library"], replace=False)
-    # A play asks for one read; the next play asks again, a day later at the earliest.
+    # A play or visit asks for one read; the next one asks again.
     store.drop_reason(connection, page_id, "played")
     store.finish_page(connection, page_id, full=True)
-    recalculate_page(connection, page_id)
+    recalculate_page(connection, page_id, store.join_same_artists(connection, page_id))
+    if guest_pages := store.guest_pages(connection, page_id):
+        store.set_reason(connection, "guest", guest_pages, *REASONS["guest"], replace=False)
     if announce:
         store.announce_numbers(connection, page_id)
     connection.commit()
     # Similar artists: their totals only, and only those not read within this page's own interval.
-    for other in store.stale_pages(connection, sorted(similar_pages.values()), interval_seconds):
-        store.save_totals(connection, other["id"], _request(context, connection, lastfm.get_artist_totals, other["name"]))
-        recalculate_page(connection, other["id"])
+    for other in store.stale_pages(connection, sorted(similar_pages.values()), None if new_only else interval_seconds):
+        store.save_totals(connection, other["id"], request(context, connection, lastfm.get_artist_totals, other["name"]))
+        recalculate_totals(connection, other["id"])
         connection.commit()
 
 
 def _all_pages(context, connection: Any, read, name: str, most: int) -> list[lastfm.PageItem]:
     items, page_number, pages = [], 1, 1
     while page_number <= min(pages, most):
-        listed, pages = _request(context, connection, read, name, page_number)
+        listed, pages = request(context, connection, read, name, page_number)
         items += listed
         page_number += 1
     return items

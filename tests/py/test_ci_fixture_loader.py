@@ -1936,6 +1936,14 @@ def test_loader_reset_targets_only_application_tables_and_preserves_migration_au
     assert "schema_migrations" not in reset_statement
 
 
+def test_loader_keeps_every_table_the_isolated_databases_keep() -> None:
+    # The row migration 0189 seeds was emptied with the rest: the prune then had nowhere to note what it removed, and
+    # every page of a hosted run was told once that it had missed changes.
+    from tests.e2e.support import isolatedPostgres
+
+    assert _load_fixture_loader_module()._MIGRATION_OWNED_TABLES == isolatedPostgres._MIGRATION_OWNED_TABLES
+
+
 def test_loader_cli_exposes_explicit_replace_existing_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     loader = _load_fixture_loader_module()
     monkeypatch.setattr(

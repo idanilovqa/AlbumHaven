@@ -104,6 +104,7 @@ def _start_library_warmup(
     acquire_metadata_repair_lease=None,
     freeze_startup_objects=None,
     preload_tag_formats=None,
+    preload_cover_certificates=None,
     gallery_header_missing=None,
 ):
     stop_requested = threading.Event()
@@ -135,7 +136,10 @@ def _start_library_warmup(
         if freeze_startup_objects is None or stop_requested.is_set():
             return
         try:
-            runtime.logger.info("Start-up objects frozen for garbage collection: %s", freeze_startup_objects())
+            began = time.perf_counter()
+            frozen = freeze_startup_objects()
+            runtime.logger.info(
+                "Start-up objects frozen for garbage collection: %s elapsed_ms=%d", frozen, (time.perf_counter() - began) * 1000)
         except Exception:
             runtime.logger.exception("Freezing start-up objects failed.")
 
@@ -177,6 +181,14 @@ def _start_library_warmup(
                     runtime.logger.exception("Postgres relation warm-up failed.")
                 else:
                     _startup_timing(runtime.logger, "warmup-relations-ready")
+                if preload_cover_certificates is not None and not stop_requested.is_set():
+                    # After the first page: over a second of work on some computers, which the first remote cover
+                    # otherwise waits for. A failed load is tried again by that cover.
+                    try:
+                        preload_cover_certificates()
+                    except Exception:
+                        runtime.logger.exception("Loading the certificates for remote covers failed.")
+                    _startup_timing(runtime.logger, "warmup-cover-certificates")
                 freeze_after_warmup()
                 # /status reports it, so a measurement can start once startup work no longer competes.
                 if not stop_requested.is_set():
@@ -353,6 +365,9 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.cover_references import CoverReferenceStore
     from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
+    from music_app.services.request_shape_guard import RequestShapeGuard
+    from music_app.services.response_protection import ResponseProtection
+    from music_app.services.route_templates import describe_endpoints
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
         CompressedStaticFiles,
@@ -431,8 +446,8 @@ def _configure_asgi_app(app, runtime) -> None:
     @app.middleware("http")
     async def require_runtime_javascript_revalidation(request, call_next):
         if (
-            not request.url.path.startswith("/static/")
-            and request.url.path != "/status"
+            not request.scope["path"].startswith("/static/")
+            and request.scope["path"] != "/status"
         ):
             cover_preview_backfill = getattr(
                 app.state,
@@ -442,7 +457,7 @@ def _configure_asgi_app(app, runtime) -> None:
             if cover_preview_backfill is not None:
                 cover_preview_backfill.note_foreground_activity()
             local_cover_inventory = getattr(app.state, "local_cover_inventory", None)
-            if local_cover_inventory is not None and request.url.path not in {
+            if local_cover_inventory is not None and request.scope["path"] not in {
                 "/utilities/cover-lookup/tasks", "/utilities/cover-lookup/tasks/counts",
                 # An open lookup asks this every 3 seconds: counted as activity, it would hold back for good the
                 # re-read of the changed folder it waits for.
@@ -452,7 +467,7 @@ def _configure_asgi_app(app, runtime) -> None:
         response = await call_next(request)
         # Reads of /static/ are answered by StaticAssetFastPath before this middleware.
         cache_control = runtime_asset_cache_control(
-            request.url.path,
+            request.scope["path"],
             response.status_code,
             request.scope.get("query_string", b""),
             app.state.runtime_asset_version,
@@ -481,6 +496,8 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
+    app.add_middleware(ResponseProtection, hsts_seconds=lambda: app.state.config.get("ALBUM_HAVEN_HSTS_SECONDS") or 0)
+    app.add_middleware(RequestShapeGuard)
     app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)
@@ -501,6 +518,7 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(playback_control_router)
     app.include_router(android_artifacts_router)
     app.include_router(download_links_router)
+    describe_endpoints(app)
 
 
 def create_asgi_app():
@@ -530,6 +548,7 @@ def create_asgi_app():
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.stall_watch import start_if_enabled as start_stall_watch_if_enabled
+    from music_app.services.cover_provider_http import _http_ssl_context as load_cover_certificates
     from music_app.services.metadata import preload_tag_formats
     from music_app.services.mp3_stream_map import close_stream_map_store, configure_stream_map_store
     from music_app.services.state import (
@@ -745,6 +764,12 @@ def create_asgi_app():
         if web_hosts_background:
             _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
+        from music_app.services.lastfm_postgres import LastfmPostgresAdapter
+
+        try:
+            await run_in_threadpool(LastfmPostgresAdapter(runtime.config).seal_saved_session_keys)
+        except Exception as error:
+            runtime.logger.error("Saved Last.fm session keys were not encrypted: %s", type(error).__name__)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
             runtime,
@@ -760,6 +785,7 @@ def create_asgi_app():
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
             freeze_startup_objects=freeze_startup_objects,
             preload_tag_formats=preload_tag_formats,
+            preload_cover_certificates=load_cover_certificates,
             gallery_header_missing=_root_gallery_header_missing,
         )
         lastfm_started = False
@@ -1061,7 +1087,9 @@ def create_asgi_app():
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
                                       roles=ROLES if web_hosts_background else (), logger=runtime.logger,
-                                      announcements=announcements)
+                                      announcements=announcements,
+                                      status_check=None if web_hosts_background else library_scan_job.scan_status_check(
+                                          runtime.library_state, state_cache_lock, runtime.logger))
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
             except Exception:

@@ -176,6 +176,9 @@ async function sampleRendererRetention(cdp, phase) {
 }
 
 test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
+  // No cover bytes are checked here, and reading them would hold up the timed presses.
+  test.use({ readsCoverBytes: false });
+
   test('repeated saves leave navigation responsive', async ({
     appBarActions,
     coverLookupActions,

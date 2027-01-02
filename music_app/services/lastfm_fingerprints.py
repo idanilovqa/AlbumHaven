@@ -1,5 +1,6 @@
 """Works out what songs sound like, in the background, for the songs the matcher asked for
-(lastfm_history_store.want_fingerprints): one file at a time, a few seconds per run, resting as long as it worked.
+(lastfm_history_store.want_fingerprints): first a digest of the audio data, which shows copies of one file and takes a
+fraction of a second, then a fingerprint, which shows other encodings of it too. One file at a time, a few seconds per run, resting as long as it worked.
 
 Each finished file is one short transaction that also notes its artists as changed, so the next Last.fm refresh
 matches their plays again; the artists' listens are divided anew at the end of the run."""
@@ -9,12 +10,16 @@ import time
 from datetime import timedelta
 from typing import Any
 
+from music_app.services.audio_digest import audio_digest
 from music_app.services.audio_fingerprint import FINGERPRINT_VERSION, FingerprintUnavailable, fingerprint_file
 
 FINGERPRINT_JOB_KIND = "lastfm.fingerprints"
 # A run starts no further file after this long, or after this many.
 RUN_SECONDS = 10
 RUN_FILES = 25
+# Digests come first, for at most this part of a run.
+DIGEST_SECONDS = 6
+DIGEST_FILES = 100
 # With nothing to do, the next look is this much later.
 IDLE_SECONDS = 10 * 60
 MIN_REST_SECONDS = 1
@@ -56,10 +61,12 @@ def run_fingerprint_job(context) -> None:
     rest = IDLE_SECONDS
     started = time.monotonic()
     try:
+        digests = _make_digests(context, started)
         executable = resolve_ffmpeg_executable()
         if executable is None:
             context.logger.warning("Songs cannot be compared by sound: ffmpeg was not found.")
-        elif _work(context, executable, started):
+        fingerprints = executable is not None and _work(context, executable, started)
+        if digests or fingerprints:
             rest = max(MIN_REST_SECONDS, time.monotonic() - started)
     except JobStopped:
         raise
@@ -67,6 +74,54 @@ def run_fingerprint_job(context) -> None:
         # A failed run never ends the work: the next one starts from the stored rows.
         context.logger.exception("Working out what songs sound like failed.")
     _queue(context.config, rest)
+
+
+def _make_digests(context, started: float) -> int:
+    """Makes the digests that are missing, within a run's limits; says how many files it finished."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, database_url
+
+    tried = done = 0
+    with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
+        files = files_without_digest(connection, DIGEST_FILES)
+        connection.commit()
+        for file in files:
+            if tried and time.monotonic() - started >= DIGEST_SECONDS:
+                break
+            tried += 1
+            context.checkpoint()
+            try:
+                digest = audio_digest(file["private_path"])
+            except OSError:
+                # The drive is away or another program holds the file: it waits behind the others.
+                connection.execute("update integration.lastfm_track_fingerprints set updated_at = now() "
+                                   "where track_file_id = %s", (file["track_file_id"],))
+                connection.commit()
+                continue
+            save_digest(connection, file, digest)
+            connection.commit()
+            done += 1
+    return done
+
+
+def files_without_digest(connection: Any, limit: int) -> list[dict[str, Any]]:
+    return connection.execute(_FILES_SQL.format(where="sound_hash is null", order="sound.updated_at, track_file_id"), (limit,)).fetchall()
+
+
+def save_digest(connection: Any, file: dict[str, Any], digest: bytes) -> None:
+    """Stores a file's digest, unless the file changed while it was read. When another file has the same one, the
+    artist's plays are matched again. The caller commits."""
+    connection.execute(_LOCK_TIMEOUT)
+    copies = bool(digest) and connection.execute(
+        "select 1 from integration.lastfm_track_fingerprints where sound_hash = %s limit 1", (digest,)).fetchone()
+    connection.execute(
+        """update integration.lastfm_track_fingerprints sound set sound_hash = %s, updated_at = now()
+           from library.local_track_files files
+           where sound.track_file_id = %s and files.id = sound.track_file_id
+             and (files.file_size_bytes, files.modified_at) is not distinct from (%s::bigint, %s::timestamptz)""",
+        (digest, file["track_file_id"], file["file_size_bytes"], file["modified_at"]))
+    if copies:
+        _note_changed_artists(connection, file)
 
 
 def _work(context, executable: str, started: float) -> int:
@@ -97,29 +152,37 @@ def _work(context, executable: str, started: float) -> int:
     return tried
 
 
+_FILES_SQL = """
+    select sound.track_file_id, sound.attempts, files.private_path, files.file_size_bytes, files.modified_at,
+           tracks.library_id, tracks.artist_id, albums.artist_id as album_artist_id
+    from (select * from integration.lastfm_track_fingerprints sound where {where} order by {order} limit %s) sound
+    join library.local_track_files files on files.id = sound.track_file_id
+    join library.local_tracks tracks on tracks.id = files.track_id
+    left join library.local_albums albums on albums.id = tracks.album_id
+    order by {order}"""
+
+
 def due_files(connection: Any, limit: int) -> list[dict[str, Any]]:
     """The files to work on, each with the size and time the library knows it by."""
     return connection.execute(
-        """select sound.track_file_id, sound.attempts, files.private_path, files.file_size_bytes, files.modified_at,
-                  tracks.library_id, tracks.artist_id, albums.artist_id as album_artist_id
-           from (select track_file_id, attempts, due_at from integration.lastfm_track_fingerprints
-                 where due_at <= now() order by due_at, track_file_id limit %s) sound
-           join library.local_track_files files on files.id = sound.track_file_id
-           join library.local_tracks tracks on tracks.id = files.track_id
-           left join library.local_albums albums on albums.id = tracks.album_id
-           order by sound.due_at, sound.track_file_id""", (limit,)).fetchall()
+        _FILES_SQL.format(where="due_at <= now()", order="due_at, track_file_id"), (limit,)).fetchall()
 
 
 def save_fingerprint(connection: Any, file: dict[str, Any], fingerprint: bytes) -> set[int]:
     """Stores a file's fingerprint and notes its artists as changed; says which they are. The caller commits."""
     connection.execute(_LOCK_TIMEOUT)
+    artist_ids = _note_changed_artists(connection, file)
+    _save(connection, file, fingerprint=fingerprint, attempts=0, error=None, retry=None)
+    return artist_ids
+
+
+def _note_changed_artists(connection: Any, file: dict[str, Any]) -> set[int]:
     artist_ids = {file["artist_id"], file["album_artist_id"]} - {None}
     connection.execute(
         """insert into integration.lastfm_changed_artists (library_id, artist_id)
            select %s, artist_id from unnest(%s::bigint[]) artist_id
            on conflict (library_id, artist_id) do update set changed_at = now()""",
         (file["library_id"], sorted(artist_ids)))
-    _save(connection, file, fingerprint=fingerprint, attempts=0, error=None, retry=None)
     return artist_ids
 
 

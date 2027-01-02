@@ -122,7 +122,10 @@ async function loadProblematicFiles(force = false, options = {}) {
         const freshSelectedSummary = summaryItems.find(item => item.key === selectedKey);
         const sameProblems = (left, right) => JSON.stringify([...(left?.problem_reasons || [])].sort())
           === JSON.stringify([...(right?.problem_reasons || [])].sort());
+        // While a save of the album runs, its detail is not read: the save may be taking the album off the list.
+        // The fresh row waits for the save's end, which brings the album's own entry or reads the detail.
         const selectedDetail = selectedAlbum
+          && !problematicSaveOwnsAlbum(selectedKey)
           && (selectedAlbum.detail_loaded === true || selectedAlbum.musicbrainz_detail)
           && (!freshSelectedSummary || sameProblems(selectedAlbum, freshSelectedSummary))
           ? selectedAlbum : null;
@@ -502,6 +505,25 @@ function problematicServerQueryUrl({ q, reasons }, cursor = '') {
   return `/utilities/problematic-files?${params}`;
 }
 
+// A search's or filter's answer is newer than the rows loaded before it: an album it lists replaces its loaded row,
+// whose old problems kept the album off the filtered list (FTC-UTIL-PROBLEMS-010). As in a refresh of the list a
+// loaded detail with the same problems stays, and so does the row of an album a save still running makes.
+function replaceOlderProblematicRows(items) {
+  const saving = new Set(Object.values(state.utility.pendingProblematicSaveTasks || {})
+    .flatMap((entry) => (entry?.optimisticAlbums || []).map((album) => String(album?.key || ''))));
+  const newer = new Map(items.filter((item) => item?.key && !saving.has(String(item.key)))
+    .map((item) => [String(item.key), item]));
+  const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
+  for (const owner of ['problematicFiles', 'problematicArtistItems']) {
+    const loaded = state.utility[owner] || [];
+    const isOlder = (item) => newer.has(String(item?.key || '')) && !((item.detail_loaded === true || item.musicbrainz_detail)
+      && problems(item) === problems(newer.get(String(item.key))));
+    if (loaded.some(isOlder)) {
+      state.utility[owner] = loaded.map((item) => (isOlder(item) ? newer.get(String(item.key)) : item));
+    }
+  }
+}
+
 function scheduleProblematicServerSearch() {
   if (problematicServerSearchTimer) clearBrowserTimeout(problematicServerSearchTimer);
   problematicServerSearchTimer = 0;
@@ -563,6 +585,7 @@ async function searchProblematicFilesOnServer(query) {
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
   state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  replaceOlderProblematicRows(state.utility.problematicServerSearchItems);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -591,6 +614,7 @@ async function loadNextProblematicServerSearchPage() {
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
       const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
       const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      replaceOlderProblematicRows(pageItems);
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
         ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
@@ -610,6 +634,16 @@ async function loadNextProblematicServerSearchPage() {
   })();
   state.utility.problematicServerSearchLoadPromise = request;
   return request;
+}
+
+// The album a tag save still running was started from; the save decides whether it stays listed.
+function problematicSaveOwnsAlbum(albumKey) {
+  return Boolean(albumKey) && String(state.utility.problematicMutation?.albumKey || '') === albumKey;
+}
+
+// The album a settled save has just taken off the list, until a list read shows it evaluated.
+function problematicSaveTookAlbumOff(albumKey) {
+  return (state.utility.problematicSettledSaves || []).some((save) => save.originalKey === albumKey && !save.answer);
 }
 
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
@@ -663,7 +697,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
       } finally {
         parseMs = roundProblematicUtilityMs(getProblematicUtilityNow() - parseStartedAt);
       }
-      if (!response.ok && options.allowMissing === true && responseStatus === 404) {
+      if (responseStatus === 404 && (options.allowMissing === true || problematicSaveOwnsAlbum(normalizedKey)
+        || problematicSaveTookAlbumOff(normalizedKey))) {
         return null;
       }
       if (!response.ok) {
@@ -1560,6 +1595,19 @@ function rememberLastfmTotal(username, total) {
 function paintLastfmTotal(owner) {
   const node = document.querySelector('#utility-modal [data-lastfm-total]');
   if (node) node.textContent = `LastFM Total: ${formatLastfmTotal(owner)}`;
+  document.querySelectorAll?.('#utility-modal [data-lastfm-statistics-total]').forEach((shown) => {
+    shown.textContent = formatLastfmTotal(owner);
+  });
+}
+
+// The import's status brings the listening time: only these two numbers change.
+function paintLastfmListening() {
+  const cells = ['time', 'all'].map(name => [name, document.querySelector(`#utility-modal [data-lastfm-statistics-${name}]`)]);
+  if (!cells.some(([, shown]) => shown)) return;
+  const numbers = describeLastfmListening();
+  for (const [name, shown] of cells) {
+    if (shown && shown.textContent !== numbers[name]) shown.textContent = numbers[name];
+  }
 }
 
 // Asking Last.fm takes seconds: the page shows the last known total at once
@@ -1709,12 +1757,14 @@ function showListenStatistics(utility, owner, data) {
 
 // The import's section, read from its state row. A first import runs for minutes, so the section follows it
 // while it is on screen; `start` begins the import, or from a finished one has every play matched again.
-// `start` begins the import or matches again; `unloveRemoved` saves that choice instead.
-async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
+// `start` begins the import or matches again; `choices` saves the account's love choices instead.
+async function loadLastfmHistoryImport({ start = false, choices = null } = {}) {
   const owner = state.utility.lastfmHistory = state.utility.lastfmHistory || {};
   const section = () => document.querySelector('#utility-modal [data-lastfm-history]');
   const show = () => {
     if (section()) section().outerHTML = buildLastfmHistoryImportSection();
+    showLastfmChoices();
+    paintLastfmListening();
   };
   clearTimeout(owner.timer);
   if (start) {
@@ -1722,11 +1772,10 @@ async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
     show();
   }
   try {
-    const saving = typeof unloveRemoved === 'boolean';
-    const response = await fetch('/utilities/integrations/lastfm/history-import', start || saving ? {
+    const response = await fetch('/utilities/integrations/lastfm/history-import', start || choices ? {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: saving ? JSON.stringify({ unlove_removed: unloveRemoved }) : JSON.stringify({ rematch: owner.status?.phase === 'ready' }),
+      body: choices ? JSON.stringify(choices) : JSON.stringify({ rematch: owner.status?.phase === 'ready' }),
     } : { headers: { Accept: 'application/json' } });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the Last.fm import.');
@@ -1741,6 +1790,37 @@ async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
   if (section()?.offsetParent && ['reading', 'matching'].includes(owner.status.phase)) {
     owner.timer = setTimeout(loadLastfmHistoryImport, owner.status.error ? 30000 : 3000);
   }
+}
+
+// Redraws the choices only when what they show changed, so a status read never takes the focus off a switch.
+function showLastfmChoices() {
+  const section = document.querySelector('#utility-modal [data-lastfm-choices]');
+  if (!section) return;
+  const focused = section.contains(document.activeElement) ? document.activeElement.dataset.lastfmChoice : '';
+  section.outerHTML = buildLastfmChoicesSection();
+  if (focused) document.querySelector(`#utility-modal input[data-lastfm-choice="${focused}"]`)?.focus();
+}
+
+function chooseLastfmSetting(name, chosen) {
+  state.utility.lastfmChoices = { ...(state.utility.lastfmChoices || {}), [name]: chosen };
+  showLastfmChoices();
+}
+
+async function applyLastfmChoices() {
+  const saved = savedLastfmChoices();
+  const { show_listens: shown = saved.show_listens, show_popularity: scored = saved.show_popularity, ...loves } = state.utility.lastfmChoices || {};
+  if (shown !== saved.show_listens) setTrackListensShown(shown);
+  if (scored !== saved.show_popularity) setTrackPopularityShown(scored);
+  if (Object.keys(loves).some((name) => loves[name] !== saved[name])) {
+    state.utility.lastfmChoicesSaving = true;
+    showLastfmChoices();
+    await loadLastfmHistoryImport({ choices: loves });
+    state.utility.lastfmChoicesSaving = false;
+    // A refused save keeps the switches as chosen, so Apply can be pressed again.
+    if (state.utility.lastfmHistory.status.error) { showLastfmChoices(); return; }
+  }
+  state.utility.lastfmChoices = null;
+  showLastfmChoices();
 }
 
 async function loadUtilityIntegrations(force = false) {
@@ -2281,6 +2361,27 @@ async function saveLastfmTimeZone() {
   }
 }
 
+// Saves where scrobbles name a featured artist; the choice goes back when it could not be saved.
+async function saveLastfmFeaturedArtists(place) {
+  const item = (state.utility.integrations || []).find(entry => entry?.key === 'lastfm');
+  if (!item || item.featured_artists === place) return;
+  const before = item.featured_artists;
+  item.featured_artists = place;
+  try {
+    const response = await fetch('/utilities/integrations/lastfm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ featured_artists: place }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to save the choice.');
+  } catch (error) {
+    if (item.featured_artists === place) item.featured_artists = before;
+    renderUtilityModalContent();
+    showToast(error.message || 'Failed to save the choice.', 'error', 3600);
+  }
+}
+
 async function disconnectLastfmIntegration() {
   try {
     const response = await fetch('/utilities/integrations/lastfm', {
@@ -2440,6 +2541,7 @@ function closeUtilityModal(skipAppearanceGuard = false) {
   utilityOpenGeneration += 1;
   if (typeof disposeUtilityTabAlignment === 'function') disposeUtilityTabAlignment(els);
   if (typeof disposeProblematicFilesVirtualList === 'function') disposeProblematicFilesVirtualList();
+  if (typeof resetLastfmMatches === 'function') resetLastfmMatches();
   if (els.list) els.list.scrollTop = 0;
   state.utility.problemDropdownOpen = false;
   if (els.problemFilterMenu) {
@@ -2793,7 +2895,10 @@ function getTrackTagInitialValues(track, album) {
     custom_collection_name: String(track?.custom_collection_name || ''),
     edition: String(track?.edition || album?.edition || ''),
     album_type: String(track?.album_type || ''),
-    album_rating: String(track?.album_rating ?? album?.album_rating ?? ''),
+    // A track a CUE sheet plays has no file tag of its own: its album's rating is the account's.
+    album_rating: String((track?.cue_segment_ref || track?.cueSegmentRef
+      ? album?.album_preference?.rating
+      : track?.album_rating ?? album?.album_rating) ?? ''),
   };
 }
 

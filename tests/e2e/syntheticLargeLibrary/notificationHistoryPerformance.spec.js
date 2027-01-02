@@ -118,6 +118,9 @@ async function scrollDrawerToBoundary(page, coverLookup, direction) {
 }
 
 test.describe(`${CASE_ID} large notification history`, () => {
+  // It checks the bytes of one picture, inside a clock; every other picture would be read for nothing.
+  test.use({ readsCoverBytes: 'when asked' });
+
   test('keeps history bounded and leaves search responsive', async ({
     coverLookupActions,
     galleryActions,
@@ -355,7 +358,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
             const notificationArtEvidence = await coverLookupActions.readDisplayedImageEvidence(
               coverLookupActions.coverLookup.activeLocalCoverImage,
               'notification Cover Lookup active local cover',
-              { timeout: MEASURED_WAIT_TIMEOUT_MS },
+              { timeout: MEASURED_WAIT_TIMEOUT_MS, findsCoverFile: false },
             );
             expect(notificationArtEvidence.src).not.toBe('');
             expect(notificationArtEvidence.sha256).not.toBe('');

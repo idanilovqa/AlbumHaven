@@ -44,6 +44,7 @@ const path = require('node:path');
 
 const { BYTE_CEILINGS_PATH } = require('../performance-byte-ceilings.cjs');
 const timesContract = require('../performance-times-contract.cjs');
+const { underTodaysNames } = require('./performance-measure-names.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MAXIMA_PATH = path.join(ROOT, 'tests', 'ci', 'performance-recorded-maxima.json');
@@ -59,8 +60,8 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const round = (value) => Math.round(value * 10) / 10;
 
 // Every "ci" result the performance-result-* artifacts under a directory hold, one per measure and attempt, each with
-// the report it belongs to.
-function runReportResults(runDirectory) {
+// the report it belongs to and under the name its measure has today.
+function runReportResults(runDirectory, renamed = readJson(RULES_PATH).renamedMeasures) {
   const results = [];
   if (!fs.existsSync(runDirectory)) return results;
   for (const artifact of fs.readdirSync(runDirectory).filter((name) => name.startsWith('performance-result-')).sort()) {
@@ -72,7 +73,7 @@ function runReportResults(runDirectory) {
       for (const stamp of fs.readdirSync(runs)) {
         const file = path.join(runs, stamp, 'metrics.json');
         if (!fs.existsSync(file)) continue;
-        const metrics = readJson(file);
+        const metrics = underTodaysNames(readJson(file), renamed);
         // The measures this report says it took another way than before (its measure-method-changed checkpoint).
         const newMethodKeys = new Set((metrics.timingCheckpoints || [])
           .filter((checkpoint) => checkpoint.key === METHOD_CHANGED_CHECKPOINT_KEY)
@@ -114,8 +115,8 @@ function runMachines(runDirectory) {
 }
 
 // The time rows among them.
-function runRows(runDirectory) {
-  return runReportResults(runDirectory).filter((result) => result.units === 'ms' && result.metricId);
+function runRows(runDirectory, renamed) {
+  return runReportResults(runDirectory, renamed).filter((result) => result.units === 'ms' && result.metricId);
 }
 
 // Every time over its ceiling, whatever a later attempt of the same run took: a passing value alone would hide it.
@@ -132,11 +133,11 @@ function runByteResults(runDirectory) {
 
 // The results one run's artifacts hold: [{ metricId, actual, newMethod }] for every passing "ci" time measure, and
 // the measures the run only recorded (recordedOnly).
-function runResults(runDirectory) {
+function runResults(runDirectory, renamed) {
   return [
-    ...runRows(runDirectory).filter((row) => row.passed === true)
+    ...runRows(runDirectory, renamed).filter((row) => row.passed === true)
       .map(({ metricId, actual, newMethod }) => ({ metricId, actual, newMethod })),
-    ...runReportResults(runDirectory).filter((result) => result.recordedOnly)
+    ...runReportResults(runDirectory, renamed).filter((result) => result.recordedOnly)
       .map(({ metricId, actual, newMethod }) => ({ metricId, actual, newMethod, recordedOnly: true })),
   ];
 }

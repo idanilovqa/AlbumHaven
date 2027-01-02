@@ -1,5 +1,6 @@
-"""Trial only, never merged: a first scan of 15,000 made-up albums with 40,000 songs as the app is today, and with
-short waiting lists beside the search indexes and the new end; each twice, in both orders. Measured are the scan, its
+"""Trial only, never merged: a first scan of 15,000 made-up albums with 40,000 songs as the app is today, with short
+waiting lists beside the search indexes, and with the new end as well; each twice, in both orders, and each from the
+empty gallery a start prepares. Measured are the scan, its
 batches of 50 albums, a user's saves of one song and of 30 songs beside them and after the scan, and album and artist
 searches beside the batches and right after the scan. Beside each save and search stands a plain arithmetic loop, which
 shows how fast the computer was just then. No media is read."""
@@ -20,9 +21,8 @@ from tests.py import test_first_scan_times_postgres as times
 from tests.py.test_first_scan_end_postgres import _start_over
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
-# As the app is today, and with both changes: the scan's own transactions keep the lists short, and a new library's
-# first scan ends without publishing everything once more.
-_SETTINGS = {"today": "whole", "both changes": "short"}
+# Whether the scan's own transactions keep the lists short, and its end: today's publishes everything once more.
+_SETTINGS = {"today": (False, "whole"), "short lists": (True, "whole"), "both changes": (True, "short")}
 
 
 def _spread(values):
@@ -61,7 +61,7 @@ def _saver(config, root, answers):
     answers.put(_saves(config, root, 4000, range(20)))
 
 
-@pytest.mark.parametrize("order", [["today", "both changes", "both changes", "today"]], ids=["each twice"])
+@pytest.mark.parametrize("order", [[*_SETTINGS, *reversed(_SETTINGS)]], ids=["each twice"])
 def test_a_first_scan_today_and_with_both_changes(watcher_repair_inventory, capsys, monkeypatch, order):  # noqa: F811
     if os.environ.get("GITHUB_ACTIONS") != "true":
         pytest.skip("Measured on GitHub's runners only.")
@@ -77,8 +77,9 @@ def test_a_first_scan_today_and_with_both_changes(watcher_repair_inventory, caps
     stored, kept_short = adapter_type.stores_any_file, relations._KEEP_SEARCH_LISTS_SHORT
     for name in order:
         _start_over(fixture)
-        short = _SETTINGS[name] == "short"
-        monkeypatch.setattr(relations, "_KEEP_SEARCH_LISTS_SHORT", kept_short if short else frozenset())
+        lists_short, expected_end = _SETTINGS[name]
+        short = expected_end == "short"
+        monkeypatch.setattr(relations, "_KEEP_SEARCH_LISTS_SHORT", kept_short if lists_short else frozenset())
         monkeypatch.setattr(adapter_type, "stores_any_file", stored if short else lambda _adapter: True)
 
         def say(text, name=name):
@@ -131,7 +132,7 @@ def test_a_first_scan_today_and_with_both_changes(watcher_repair_inventory, caps
         reader.join(60)
         saves = saved.get(timeout=600)
         saver.join(60)
-        assert (set(ends), library_state["scan_outcome"], len(took)) == ({_SETTINGS[name]}, "completed", 300)
+        assert (set(ends), library_state["scan_outcome"], len(took)) == ({expected_end}, "completed", 300)
         say(f"ran {ends}; scan {scanned:.1f} s; batches of 50 albums, ms: {_spread(took)}; the last hundred: {_spread(took[200:])}")
         say("saves beside the batches, ms: " + "; ".join(f"{kind} {_spread(ms)}" for kind, ms in saves.items()))
         say("searches beside the batches, ms: " + "; ".join(f"{kind} {_spread(ms)}" for kind, ms in beside.items()))

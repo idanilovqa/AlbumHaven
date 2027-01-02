@@ -62600,10 +62600,12 @@ const EDITS_QUEUE_TABLE = {
 
 
 
+
+const EDITS_QUEUE_BY_HAND_TEXT = 'Renamed by hand: applied only when approved';
 function withStayedReasonHtml(row, change) {
-  return row.reason
-    ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: row.reason })}</span>`
-    : change;
+  const told = row.reason ? { severity: 'warning', message: row.reason }
+    : row.by_hand ? { severity: 'info', message: EDITS_QUEUE_BY_HAND_TEXT } : null;
+  return told ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
 }
 
 
@@ -62775,7 +62777,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
               : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
-              : row.kind === 'loose_track' ? withStayedReasonHtml(row, buildEditsQueueValuesHtml(row))
+              : row.kind === 'loose_track' || row.by_hand ? withStayedReasonHtml(row, buildEditsQueueValuesHtml(row))
               : buildEditsQueueValuesHtml(row);
 
   const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)

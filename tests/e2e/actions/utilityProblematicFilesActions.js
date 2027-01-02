@@ -89,6 +89,17 @@ export class UtilityProblematicFilesActions {
     });
   }
 
+  // The first list page as the server answers it: whether more pages follow, and its albums' names (the Artist
+  // rows it also carries are paged apart).
+  async readFirstListPage() {
+    const response = await authenticatedPageGet(this.utilityProblematicFilesTab.page, '/utilities/problematic-files?limit=50');
+    const body = await response.json();
+    return {
+      hasMore: body.has_more === true,
+      albumNames: (body.items || []).filter((item) => item?.entity_kind !== 'artist').map((item) => String(item?.name || '')),
+    };
+  }
+
   async waitForReady(options = {}) {
     const timeout = options.timeout || 60000;
     // A failure rethrows with a snapshot of the page and server state appended.

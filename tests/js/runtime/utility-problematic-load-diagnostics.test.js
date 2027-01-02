@@ -3425,6 +3425,45 @@ test('outside-page track opens its server-resolved album and remains pinned acro
   assert.equal(h.context.state.utility.pinnedProblematicKey, 'omega');
 });
 
+// The first page carries Artist rows from the whole alphabet beside its albums. An album opened by a song
+// was measured against the page's last row, an Artist row after it, taken for gone and dropped.
+test('a track-opened album past the first page stays open when that page ends in Artist rows', async () => {
+  const h = createTargetNavigationHarness({ previewKeys: ['alpha'], fullKeys: ['alpha', 'omega'], directKeys: ['omega'] });
+  const artistRow = { key: 'musicbrainz-artist:1', name: 'zulu', entity_kind: 'artist', detail_loaded: false };
+  const navigation = h.context.openUtilityModalForTrack(h.trackPath('omega'));
+  try {
+    await navigation;
+    h.preview.resolve(h.response({ complete: false, has_more: true, items: [h.summary('alpha'), artistRow] }));
+    await settleTargetNavigation();
+    assert.deepEqual(h.context.state.utility.problematicFiles.map((item) => item.key),
+      ['alpha', 'musicbrainz-artist:1', 'omega'], 'the page keeps the opened album');
+    assert.equal(h.context.state.utility.selectedProblematicKey, 'omega');
+    assert.equal(h.context.state.utility.pinnedProblematicKey, 'omega');
+    const shown = h.context.state.utility.problematicFiles.find((item) => item.key === 'omega');
+    assert.equal(shown.detail_loaded, true, 'its detail is the one opened');
+  } finally {
+    h.finishPreview();
+    h.finishFull();
+    await h.context.state.utility.completeLoadPromise;
+  }
+});
+
+test('an album opened by a song that sorts inside the first page and is absent from it is gone', async () => {
+  const h = createTargetNavigationHarness({ previewKeys: ['alpha', 'zeta'], fullKeys: ['alpha', 'zeta'], directKeys: ['omega'] });
+  const navigation = h.context.openUtilityModalForTrack(h.trackPath('omega'));
+  try {
+    await navigation;
+    h.preview.resolve(h.response({ complete: false, has_more: true, items: [h.summary('alpha'), h.summary('zeta')] }));
+    await settleTargetNavigation();
+    assert.deepEqual(h.context.state.utility.problematicFiles.map((item) => item.key), ['alpha', 'zeta']);
+    assert.equal(h.context.state.utility.pinnedProblematicKey, '');
+  } finally {
+    h.finishPreview();
+    h.finishFull();
+    await h.context.state.utility.completeLoadPromise;
+  }
+});
+
 test('outside-page track without a direct server match never guesses an identity', async () => {
   const h = createTargetNavigationHarness({ previewKeys: ['alpha'], fullKeys: ['alpha', 'omega'] });
   const navigation = h.context.openUtilityModalForTrack(h.trackPath('omega'));

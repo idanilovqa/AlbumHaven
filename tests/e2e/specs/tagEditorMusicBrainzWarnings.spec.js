@@ -472,10 +472,20 @@ test('FTC-MBID-088 a matched album renamed to a name of its own is listed as nam
   });
 
   await stepLogger.step("A click on a joined song's icon opens that album's entry in Problematic Files", async () => {
+    // The entry must stay open when the list's first page arrives without its album: the page once took the
+    // album for gone there. So the case holds only while that page does not list it.
+    const firstPage = await utilityProblematicFilesActions.readFirstListPage();
+    expect(firstPage.hasMore, 'more list pages follow the first').toBe(true);
+    expect(firstPage.albumNames, 'the first list page does not hold the album').not.toContain(UNMATCHED_ALBUM);
     await trackModalActions.trackModal.problemButtonByTrackTitle(`${ALBUM} Track 1`).click();
     await expect(detail).toBeVisible({ timeout: 60_000 });
     await expect(detail).toContainText(
       `This album holds songs of another album: ${ALBUM}. Move them back to it with Edit Tags.`);
     await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.listItemByTitle(UNMATCHED_ALBUM)).toBeVisible();
+    // Still open once the list has answered: the entry was dropped some 30 ms after it opened.
+    await expect.poll(async () => (await utilityProblematicFilesActions.readVisibleListItems()).length,
+      { timeout: 30_000, message: 'the first list page is listed beside the opened album' }).toBeGreaterThan(1);
+    await expect(detail).toContainText(
+      `This album holds songs of another album: ${ALBUM}. Move them back to it with Edit Tags.`);
   });
 });

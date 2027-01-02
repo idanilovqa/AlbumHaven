@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services import mixed_track_list
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
 from music_app.services.release_suggestion_rule import songs_support_sql
 from music_app.services.musicbrainz_client import (
@@ -74,14 +75,15 @@ LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
-                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL})
+                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, mixed_track_list.MIXED_TRACK_LIST_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
-                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "musicbrainz_release_candidates")
+                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "musicbrainz_release_candidates",
+                 "mixed_track_list")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
@@ -532,6 +534,9 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(bonus_disc)s::text, 1 where bonus.main is not null
                union
+               -- Songs of another album that joined this one (mixed_track_list), by this album's key (0994).
+               select %(mixed)s::text, 1 where foreign_songs.songs is not null
+               union
                select %(edition_missing)s::text, 1 where mapping.tracks is not null
                union
                select %(combine)s::text, 1 where combined.tracks is not null
@@ -576,6 +581,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
            edition_missing.discogs_release_id as edition_missing_discogs_release_id,
            edition_parts.disc_number as edition_part_disc, edition_parts.total_discs as edition_part_total_discs,
            edition_parts.others as edition_part_others, rare.suggestions as rare_suggestions,
+           foreign_songs.songs as foreign_songs,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -611,6 +617,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_ONE_FILE_SQL}) one_file on true
     left join lateral ({_EDITION_MISSING_SQL}) edition_missing on true
     left join lateral ({_EDITION_PARTS_SQL}) edition_parts on true
+    left join lateral (select {mixed_track_list.foreign_songs_sql("albums")} as songs) foreign_songs on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -640,7 +647,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_ONE_FILE_SQL})
       or exists ({_EDITION_MISSING_SQL})
       or exists ({_EDITION_PARTS_SQL})
-      or exists ({_LENGTHS_DIFFER_SQL}))
+      or exists ({_LENGTHS_DIFFER_SQL})
+      or {mixed_track_list.foreign_songs_sql("albums")} is not null)
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -659,7 +667,8 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
                     "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL,
-                    "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL}
+                    "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL,
+                    "mixed": mixed_track_list.MIXED_TRACK_LIST_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -702,6 +711,7 @@ def label_item(item: dict[str, object], album: Mapping[str, object]) -> dict[str
     if album.get("unlinked_suggestions") is not None:
         labelled["musicbrainz_unlinked"] = unlinked(str(album["album_key"]), album)
     labelled.update(edition_details(album))
+    labelled.update(mixed_track_list.details(album.get("foreign_songs")))
     return labelled
 
 
@@ -743,6 +753,7 @@ def album_item(album: Mapping[str, object]) -> dict[str, object]:
         **({"musicbrainz_unlinked": unlinked(album_key, album)} if album.get("unlinked_suggestions") is not None
            else {}),
         **edition_details(album),
+        **mixed_track_list.details(album.get("foreign_songs")),
     }
 
 

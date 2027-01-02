@@ -58,6 +58,7 @@ from music_app.services.gallery_scope import (
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
 from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
+from music_app.services import mixed_track_list
 from music_app.services.musicbrainz_cover_credits_postgres import TRACK_COVERS_SQL
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
@@ -3037,6 +3038,7 @@ class PostgresLibraryBrowseRepository:
         _annotate_album_payload_problematic_tracks(
             [detail_album], rows, duplicate_results=stored[0] if stored is not None else None,
         )
+        mixed_track_list.mark_foreign_songs(detail_album.get("tracks") or [], musicbrainz.get("foreign_songs"))
         _annotate_album_tracks_with_outside_copies(
             connection, detail_album, library_id=first_row_payload.get("album_library_id"),
             album_id=first_row_payload.get("album_id"))
@@ -12081,6 +12083,8 @@ _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
       where discogs_release.id = {_album_discogs_release_id_sql("album", decisions="album_decision")})"""
+# The album's songs that belong to another album (mixed_track_list), by the album's key (0994).
+_ALBUM_FOREIGN_SONGS_COLUMN = mixed_track_list.foreign_songs_sql("album")
 _ALBUM_SERIES_COLUMN = """(
       select jsonb_agg(jsonb_build_object(
                'series_mbid', membership.series_mbid::text, 'series_name', membership.series_name,
@@ -12096,7 +12100,8 @@ _ALBUM_SERIES_COLUMN = """(
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                               credit_keys: Iterable[str] = ()) -> dict[str, object]:
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
-    {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
+    {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "foreign_songs"}, each None
+    when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
     release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
     Kept on one plan by the setting ``_load_album_detail_rows`` makes for the page's transaction."""
@@ -12114,12 +12119,12 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
                  {shown_rows_column_sql()} as shown, {_ALBUM_CREDIT_GALLERIES_COLUMN} as credit_galleries,
-                 {_ALBUM_DISCOGS_COLUMN} as discogs
+                 {_ALBUM_DISCOGS_COLUMN} as discogs, {_ALBUM_FOREIGN_SONGS_COLUMN} as foreign_songs
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
         where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown,
-                       detail.credit_galleries, detail.discogs) is not null
+                       detail.credit_galleries, detail.discogs, detail.foreign_songs) is not null
         """,
         {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""})},
         prepare=True,

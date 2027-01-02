@@ -4660,7 +4660,7 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
-  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off', 'Mixed track list'];
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
@@ -4702,6 +4702,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
     album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
+    buildMixedTrackListHtml(album?.mixed_track_list),
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
@@ -4727,6 +4728,17 @@ function buildMusicBrainzBonusDiscHtml(bonus) {
   const discTitle = String(bonus.disc_title || '').trim();
   const link = `<button type="button" class="ui-text-link" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
   return `<p class="utility-detail-meta">Bonus disc of ${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}</p>`;
+}
+
+// "Mixed track list": the albums this album's foreign songs belong to, by name (each holds no song while its
+// songs are here, so there is nothing to open).
+function buildMixedTrackListHtml(mixed) {
+  const titles = (Array.isArray(mixed?.albums) ? mixed.albums : [])
+    .map((album) => String(album?.title || '').trim()).filter(Boolean);
+  if (!titles.length) return '';
+  return `<p class="utility-detail-meta">${escapeHtml(titles.length === 1
+    ? `This album holds songs of another album: ${titles[0]}. Move them back to it with Edit Tags.`
+    : `This album holds songs of other albums: ${titles.join(', ')}. Move them back with Edit Tags.`)}</p>`;
 }
 
 // An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file

@@ -369,6 +369,28 @@ test('PF layout rerender retains mounted disclosure for identical loaded DTO and
   assert.equal(disclosure.open, true);
 });
 
+test('PF Combine on an album in several folders, with no duplicate copies, shows the choice of the folder to keep', () => {
+  const { c, detail } = loadProblematicDisclosureLifecycle();
+  const folder = (number, ref) => ({ copy_number: number, copy_ref: ref, folder_path: `/m/Folder ${number}`,
+    folder_name: `Folder ${number}`, track_count: 1, total_duration_seconds: 60,
+    tracks: [{ title: 'One', file_name: '1.flac', track_number: 1 }] });
+  c.state.utility.problematicFiles = [{ key: 'release', detail_loaded: true,
+    allowed_actions: { 'library.files.move': true, 'library.files.edit_tags': true },
+    folder_review: [folder(1, 'dcr1.kept'), folder(2, 'dcr1.other')] }];
+  c.ButtonComponent.renderButton = ({ label, attributes = {} }) => (
+    `<button ${Object.entries(attributes).map(([key, value]) => `${key}="${escapeHtml(value)}"`).join(' ')}>${label}</button>`);
+  c.renderProblematicFiles();
+  const listed = detail.querySelector('.duplicate-copy-review');
+  assert.ok(listed);
+  assert.match(detail.innerHTML, /data-album-combine-start="1"/);
+  // The click on Combine: the same album, its folders now one choosable row each.
+  c.state.utility.albumCombine = { albumKey: 'release', keepRef: '' };
+  c.renderProblematicFiles();
+  assert.match(detail.innerHTML, /data-album-combine-keep="dcr1\.kept"[^]*data-album-combine-keep="dcr1\.other"/);
+  assert.notEqual(detail.querySelector('.duplicate-copy-review'), listed,
+    'the section listing the folders is replaced by the choice, not kept mounted over it');
+});
+
 test('PF newer DTO for the same selected album preserves the expanded disclosure', () => {
   const { c, detail, input } = loadProblematicDisclosureLifecycle();
   input.duplicate_copy_review[0].copy_ref = 'dcr1.7.first';

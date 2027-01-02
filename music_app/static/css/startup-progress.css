@@ -49,31 +49,14 @@
     0 0 6px color-mix(in srgb, var(--startup-progress-fill) 90%, transparent),
     0 0 16px color-mix(in srgb, var(--startup-progress-fill) 55%, transparent);
 }
-/* A load that failed looks like the Android app's own screen (activity_shell.xml): black, the logo, a card with the
-   reason and a dark button, whatever the account's palette. The button's colours are its component's own tokens. */
+/* A load that failed: black, the logo, the reason and its button under one another, whatever the account's palette. */
 .startup-progress:has(> [data-startup-error]:not([hidden])) { background: #000; }
 /* :not([hidden]): this rule is as specific as `.startup-progress [hidden]` and comes later, so without it
    the message and its button showed under the bar on every load. */
 .startup-progress [data-startup-error]:not([hidden]) {
-  --appearance-ink: #fff;
-  --appearance-line: #666;
-  --appearance-neutral-button-background: #181818;
-  --appearance-item-action-hover-border: #8a8a8a;
-  --appearance-item-action-hover-background: #262626;
-  --appearance-item-action-pressed: #303030;
-  --appearance-interaction-outline: #55c7ff;
-  display: grid; justify-items: center; gap: 32px; width: min(480px, 100%);
+  display: grid; justify-items: center; max-width: 100%; color: #fff; text-align: center;
 }
-.startup-progress-logo { width: 96px; height: auto; }
-.startup-progress-card {
-  display: flex; gap: 12px; width: 100%; box-sizing: border-box; padding: 16px;
-  border-radius: 16px; background: #080808; color: #fff;
-}
-.startup-progress-icon-well {
-  flex: none; display: grid; place-items: center; width: 40px; height: 40px;
-  border-radius: 10px; background: #181818; color: #55c7ff;
-}
-.startup-progress-icon-well svg { width: 24px; height: 24px; }
-.startup-progress-words { min-width: 0; }
-.startup-progress-words h1 { font-size: 1rem; font-weight: 700; }
-.startup-progress-words p { margin: 4px 0 12px; color: #b8b8b8; font-size: 0.875rem; }
+.startup-progress-logo { width: 96px; height: auto; margin-bottom: 28px; }
+.startup-progress-info { width: 28px; height: 28px; margin-bottom: 10px; color: #55c7ff; }
+.startup-progress [data-startup-error] h1 { font-size: 1.125rem; font-weight: 700; text-wrap: balance; }
+.startup-progress [data-startup-error] p { margin: 6px 0 16px; color: #b8b8b8; font-size: 0.875rem; text-wrap: balance; }

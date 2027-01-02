@@ -15,7 +15,6 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -214,28 +213,32 @@ class OpeningWithoutServerTest {
 
     /**
      * FTC-SHELL-030: with the server gone, "Can't connect to the server" shows with Retry. Held down,
-     * the button has the app's own pressed colour and nothing around it changes: no highlight of the
+     * only the button's record changes, by its arrow's turn: no fill, no border, no highlight of the
      * browser's. Once the server is back, a tap asks it at once and the library opens.
      *
      * The page is the real one, with the library already open; the test puts its start screen up as a
      * failed first load does. What the press does from there is the app's own.
      */
     @Test
-    fun ftcShell030RetryShowsOnlyTheAppsPressedColourAndATapReconnects() {
+    fun ftcShell030APressOnRetryShowsOnlyOnItsRecordAndATapReconnects() {
         val app = phone.launch().also { scenario = it }
         // The page's own start would take the start screen away again.
         waitStarted(app)
         phone.setServerGone(true)
         showFailedStart(app)
         val button = phone.placeOnScreen(phone.screen(app), RETRY)
-        val restingColour = appColour(app)
+        val record = phone.placeOnScreen(phone.screen(app), "$RETRY .ui-icon")
+        // The arrow's tip leaves its picture's corner a little while it turns.
+        val turning = Rect(record).apply { inset(-record.width() / 16, -record.width() / 16) }
+        val ground = appColour(app)
         val resting = phone.picture("retry-resting")
-        assertColour("the button at rest", restingColour, resting.inside(button))
+        assertColour("the button's ground at rest", ground, resting.inside(button))
 
-        val (held, heldColour) = heldPicture(app, button)
-        assertNotEquals("a press shows", restingColour, heldColour)
-        assertColour("the button held down", heldColour, held.inside(button))
-        assertEquals("pixels around the button changed by the press", 0, changedAround(button, resting, held))
+        val (held, heldGround) = heldPicture(app, button)
+        assertEquals("the button's ground while held down", hex(ground), hex(heldGround))
+        val turned = changedPixels(record, resting, held)
+        assertTrue("a press shows on the record: $turned pixels changed", turned > record.width())
+        assertEquals("pixels around the record changed by the press", 0, changedAround(button, resting, held, turning))
         assertTrue("the press taken back asked nothing", phone.visible(app, RETRY, "Retry"))
 
         // Shown anew, its own next check of the server is 10 s away: what asks it now is the tap.
@@ -392,12 +395,14 @@ class OpeningWithoutServerTest {
     /** A pixel of the button's own ground, left of its icon. */
     private fun Bitmap.inside(button: Rect) = getPixel(button.left + button.width() / 12, button.centerY())
 
-    private fun changedAround(button: Rect, resting: Bitmap, held: Bitmap): Int {
-        val edge = Rect(button).apply { inset(-2, -2) }
-        val area = Rect(button).apply { inset(-24, -24) }
+    /** Pixels in and near the button that the press changed, outside the [part] that may. */
+    private fun changedAround(button: Rect, resting: Bitmap, held: Bitmap, part: Rect = Rect(button).apply { inset(-2, -2) }) =
+        changedPixels(Rect(button).apply { inset(-24, -24) }, resting, held, except = part)
+
+    private fun changedPixels(area: Rect, resting: Bitmap, held: Bitmap, except: Rect = Rect()): Int {
         var changed = 0
         for (y in area.top until area.bottom) for (x in area.left until area.right) {
-            if (!edge.contains(x, y) && !alike(resting.getPixel(x, y), held.getPixel(x, y))) changed += 1
+            if (!except.contains(x, y) && !alike(resting.getPixel(x, y), held.getPixel(x, y))) changed += 1
         }
         return changed
     }

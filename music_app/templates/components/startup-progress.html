@@ -7,14 +7,10 @@
   </div>
   <div data-startup-error hidden role="alert">
     <img class="startup-progress-logo" src="/static/images/album-haven-cloud-vinyl.png?v={{ runtime_asset_version | default('') }}" alt="" width="96" height="90">
-    <div class="startup-progress-card">
-      <span class="startup-progress-icon-well" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 1-.01 0ZM12 10.5v6M12 7.5v.01"></path></svg></span>
-      <div class="startup-progress-words">
-        <h1 data-startup-error-title>Can't connect to the server</h1>
-        <p data-startup-error-message>Album Haven opens on its own as soon as it can.</p>
-        <button type="button" class="ui-button ui-button--secondary ui-button--medium" data-startup-retry><span class="ui-button__content"><svg class="ui-icon ui-icon--refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 5v6h-6"></path></svg><span data-startup-retry-label>Retry</span></span></button>
-      </div>
-    </div>
+    <svg class="startup-progress-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-.01 0ZM12 10.5v6M12 7.5v.01"></path></svg>
+    <h1 data-startup-error-title>Can't connect to the server</h1>
+    <p data-startup-error-message>Album Haven opens on its own as soon as it can.</p>
+    <button type="button" class="ui-button ui-button--record" data-startup-retry><span class="ui-button__content"><svg class="ui-icon ui-icon--record" viewBox="0 0 40 40" fill="none" aria-hidden="true"><circle class="ui-icon__disc" cx="20" cy="20" r="12.5"></circle><path class="ui-icon__grooves" d="M20 9.7a10.3 10.3 0 1 1-.01 0ZM20 11.9a8.1 8.1 0 1 1-.01 0Z"></path><path class="ui-icon__shine" d="M12.2 13.6A10.2 10.2 0 0 1 17 10.4L18.3 14.6A5.8 5.8 0 0 0 15.6 16.4ZM27.8 26.4A10.2 10.2 0 0 1 23 29.6L21.7 25.4A5.8 5.8 0 0 0 24.4 23.6Z"></path><path class="ui-icon__label" fill-rule="evenodd" d="M20 15.4a4.6 4.6 0 1 1-.01 0ZM20 18.8a1.2 1.2 0 1 0 .01 0Z"></path><path class="ui-icon__again" d="M34.9 14.2A16 16 0 1 0 36 20M35.9 7.4v7.2h-7.2"></path></svg><span data-startup-retry-label>Retry</span></span></button>
   </div>
 </section>
 <script src="/static/js/startup-progress.js?v={{ runtime_asset_version | default(app_version | default('')) }}"></script>

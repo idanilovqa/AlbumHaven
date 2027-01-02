@@ -802,6 +802,49 @@ def test_live_an_album_kept_for_its_songs_keeps_its_cover_outcomes_and_notificat
         "a notification moved to the album its songs joined")
 
 
+def test_live_two_albums_renamed_to_one_new_name_end_and_their_notifications_and_ratings_go_along(
+        watcher_repair_inventory):
+    """No album was there under the new name, so neither album is kept for its songs: one album holds all four
+    songs, with both notifications and, for an album nobody rated under that name, a rating they brought."""
+    fixture = watcher_repair_inventory
+    renamed = [*_two_track_album(fixture, "Quiet Harbour", "Quiet Harbour"),
+               *_two_track_album(fixture, "Paper Comet", "Paper Comet")]
+    fixture.seed(*renamed)
+    sources = [_album_id(fixture, "Quiet Harbour"), _album_id(fixture, "Paper Comet")]
+    _record_cover_notifications(fixture, *sources)
+    _rate(fixture, next(album["album_key"] for album in _albums(fixture) if album["id"] == sources[1]), 7,
+          "file_tag_scan")
+
+    _edit_album_tag(fixture, renamed, "Lantern Field")
+
+    (album,) = _albums(fixture)
+    assert album["track_count"] == 4 and album["album_key"].endswith("::lantern field")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album_of = {row["task_key"]: row["album_key"] for row in connection.execute(
+            "select task_key, album_key from ops.cover_lookup_tasks where task_key like 'lookup-%'")}
+    assert album_of == {f"lookup-{album_id}": album["album_key"] for album_id in sources}, (
+        "a notification stayed behind with an album that ended")
+    assert _ratings(fixture) == [(album["album_key"], 7, "file_tag_scan")]
+
+
+def test_live_an_album_edited_along_with_the_songs_that_join_it_still_keeps_its_own(watcher_repair_inventory):
+    """Both albums are selected and given the name one of them has: that album was there under its name and holds
+    songs of its own, so the other is kept, empty, with its rating, and brings none."""
+    fixture = watcher_repair_inventory
+    joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    own = _two_track_album(fixture, "Lantern Field", "Lantern Field")
+    fixture.seed(*joined, *own)
+    source = next(album for album in _albums(fixture) if album["album_key"].endswith("::quiet harbour"))
+    _rate(fixture, source["album_key"], 7, "file_tag_scan")
+
+    _edit_album_tag(fixture, [*joined, *own], "Lantern Field")
+
+    albums = {album["id"]: album for album in _albums(fixture)}
+    assert albums[source["id"]]["track_count"] == 0, "the emptied row is kept for its songs"
+    assert sorted(album["track_count"] for album in albums.values()) == [0, 4]
+    assert _ratings(fixture) == [(source["album_key"], 7, "file_tag_scan")], "the joined album took a rating"
+
+
 def test_live_backfill_finally_deletes_cover_outcomes_of_albums_already_gone(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     fixture.seed(*_two_track_album(fixture, "Lantern Field", "Lantern Field"))

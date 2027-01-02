@@ -1149,9 +1149,9 @@ class PostgresScanCacheAdapter:
 
     def _cue_sheet_under_lock(self, connection, prepared: tuple) -> tuple[str, bool] | None:
         """One sheet as ``load_active_cue_sheets`` gives it, or None without an active one. Takes the publication
-        lock, so the answer holds until the caller's transaction ends."""
+        lock, so the answer holds until the caller's transaction ends. Only a scan asks."""
         root_id, _program, source_kind, source_identity, *_rest = prepared
-        connection.execute(_inventory_publication_advisory_lock_sql(caller="cue"))
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="scan_cue"))
         row = _row_mapping(_first_row(connection.execute(_ACTIVE_CUE_SHEETS_SQL + """
               and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
               and program.source_kind = %(source_kind)s and program.source_identity = %(source_identity)s

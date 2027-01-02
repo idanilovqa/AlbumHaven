@@ -1496,6 +1496,7 @@ function invalidateLastfmScrobbleSummary() {
   owner.preSubmitSummary = null;
   owner.rememberedTotal = null;
   owner.refreshingTotal = false;
+  owner.totalCountsTo = 0;
   owner.loading = false;
   owner.loadPromise = null;
   owner.submitting = false;
@@ -1607,7 +1608,13 @@ async function refreshLastfmTotal(owner, requestGeneration, username) {
     const data = await response.json().catch(() => ({}));
     const total = data.lastfm_total == null ? NaN : Number(data.lastfm_total);
     if (!response.ok || !data.ok || !Number.isInteger(total) || total < 0 || !isCurrent() || !owner.summary) return;
-    owner.summary = { ...owner.summary, lastfm_total: total };
+    // Last.fm's own total replaces the shown one. Listens counted here after the server took its count may or may not
+    // be in it already: the shown total decides, within those listens and never above them.
+    const { scrobbled, lastfm_total: shown } = owner.summary;
+    const answeredAt = Number.isInteger(data.scrobbled) ? data.scrobbled : scrobbled;
+    const counted = shown == null ? 0 : Math.max(0, scrobbled - answeredAt);
+    owner.summary = { ...owner.summary, lastfm_total: Math.min(total + counted, Math.max(total, shown ?? 0)) };
+    owner.totalCountsTo = Math.max(owner.totalCountsTo || 0, answeredAt);
     rememberLastfmTotal(username, total);
   } catch (error) {
     console.warn('[AlbumHaven][Integrations] Failed to refresh the Last.fm total.', error);
@@ -1639,8 +1646,13 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
       if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to load Last.fm scrobble status');
       if (state.utility.lastfmScrobbles === owner && owner.requestGeneration === requestGeneration) {
         const summary = normalizeLastfmScrobbleSummary(data, lastfm);
-        if (summary.lastfm_total == null) summary.lastfm_total = owner.summary?.lastfm_total ?? owner.rememberedTotal;
-        else rememberLastfmTotal(username, summary.lastfm_total);
+        if (summary.lastfm_total == null) {
+          summary.lastfm_total = owner.summary?.lastfm_total ?? owner.rememberedTotal;
+          owner.totalCountsTo = Math.max(owner.totalCountsTo || 0, owner.summary?.scrobbled || 0);
+        } else {
+          rememberLastfmTotal(username, summary.lastfm_total);
+          owner.totalCountsTo = 0;
+        }
         // An optimistic Submit keeps its expected numbers until the run ends.
         if (!(owner.submitting && owner.preSubmitSummary)) owner.summary = summary;
         if (data.lastfm_total_current === false) void refreshLastfmTotal(owner, requestGeneration, username);
@@ -1718,6 +1730,17 @@ async function readListenStatistics(read) {
   }
 }
 
+/**
+ * Listens newly scrobbled since the shown total are added to it, so an open page asks Last.fm nothing.
+ * `totalCountsTo` is the highest Scrobbled count the total already holds: no listen is added twice.
+ */
+function countNewScrobbles(owner, summary) {
+  const held = Math.max(owner.summary.scrobbled, owner.totalCountsTo || 0);
+  owner.totalCountsTo = Math.max(held, summary.scrobbled);
+  return summary.lastfm_total == null
+    ? summary : { ...summary, lastfm_total: summary.lastfm_total + owner.totalCountsTo - held };
+}
+
 function showListenStatistics(utility, owner, data) {
   const lastfm = utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
   if (!lastfm) return;
@@ -1727,7 +1750,8 @@ function showListenStatistics(utility, owner, data) {
   if (owner.preSubmitSummary) Object.assign(owner.preSubmitSummary, { playback_statistics });
   if (owner.summary) {
     owner.summary = owner.submitting
-      ? { ...owner.summary, playback_statistics } : normalizeLastfmScrobbleSummary(data, owner.summary);
+      ? { ...owner.summary, playback_statistics }
+      : countNewScrobbles(owner, normalizeLastfmScrobbleSummary(data, owner.summary));
   }
   const detail = getUtilityModalElements().detail;
   const numbers = describeLastfmNumbers(lastfm);
@@ -1738,6 +1762,7 @@ function showListenStatistics(utility, owner, data) {
   show(listeningTime, numbers.listeningTime);
   show(detail?.querySelector('[data-lastfm-scrobbled]'), numbers.scrobbled);
   show(detail?.querySelector('[data-lastfm-pending]'), numbers.pending);
+  show(detail?.querySelector('[data-lastfm-total]'), `LastFM Total: ${formatLastfmTotal(owner)}`);
   const submit = detail?.querySelector('[data-submit-lastfm-scrobbles]');
   if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
 }

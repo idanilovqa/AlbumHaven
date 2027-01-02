@@ -735,12 +735,12 @@ function openStatisticsPage({ shown = 86, connected = false, open = true } = {})
   let nextTimer = 1, renders = 0, held = null;
   const node = (name, text) => ({ get textContent() { return text; }, set textContent(value) { text = value; writes.push(name); } });
   const nodes = { plays: node('full plays', String(shown)), partial: node('partial plays', '80'), time: node('listening time', '7 hours 21 minutes'),
-    scrobbled: node('scrobbled', 'Scrobbled: 17'), pending: node('pending', 'Pending: 0'),
+    scrobbled: node('scrobbled', 'Scrobbled: 17'), pending: node('pending', 'Pending: 0'), total: node('total', 'LastFM Total: 12000'),
     submit: { disabled: true, setAttribute() {} } };
   const detail = { scrollTop: 40,
     querySelectorAll: () => [nodes.plays, nodes.partial, nodes.time],
     querySelector: (selector) => (!connected ? null : { '[data-lastfm-scrobbled]': nodes.scrobbled,
-      '[data-lastfm-pending]': nodes.pending, '[data-submit-lastfm-scrobbles]': nodes.submit }[selector] || null) };
+      '[data-lastfm-pending]': nodes.pending, '[data-lastfm-total]': nodes.total, '[data-submit-lastfm-scrobbles]': nodes.submit }[selector] || null) };
   Object.defineProperty(detail, 'innerHTML', { set() { throw new Error('the page was drawn again'); } });
   const overlay = { hidden: !open };
   const c = loadLastfmActions({
@@ -801,6 +801,99 @@ test('a listen left unsent to Last.fm shows in Pending and makes Submit availabl
   assert.equal(page.nodes.submit.disabled, false);
   assert.equal(page.c.state.utility.lastfmScrobbles.summary.lastfm_total, 12000, 'the Last.fm total stays');
 });
+
+/** The server's count changes to [scrobbled] and the open page reads it after a saved listen. */
+async function readAfterListen(page, scrobbled) {
+  page.server.scrobbled = scrobbled;
+  page.c.refreshListenStatisticsAfterSave();
+  await page.elapse();
+}
+
+test('a listen scrobbled while the page is open counts into the Last.fm total, without a request for it', async () => {
+  const page = openStatisticsPage({ connected: true });
+  await readAfterListen(page, 18);
+  assert.equal(page.nodes.scrobbled.textContent, 'Scrobbled: 18');
+  assert.equal(page.nodes.total.textContent, 'LastFM Total: 12001');
+  await readAfterListen(page, 21);
+  assert.equal(page.nodes.total.textContent, 'LastFM Total: 12004');
+  assert.deepEqual(page.requests, [LISTEN_STATISTICS_URL, LISTEN_STATISTICS_URL], 'Last.fm is not asked');
+});
+
+test('an equal or lower Scrobbled count leaves the total, and its way back up adds nothing', async () => {
+  const page = openStatisticsPage({ connected: true });
+  await readAfterListen(page, 18);
+  for (const scrobbled of [18, 16, 18]) {
+    await readAfterListen(page, scrobbled);
+    assert.equal(page.nodes.total.textContent, 'LastFM Total: 12001');
+  }
+});
+
+test('with no total shown none is made up', async () => {
+  const page = openStatisticsPage({ connected: true });
+  const owner = page.c.state.utility.lastfmScrobbles;
+  owner.summary = { ...owner.summary, lastfm_total: null };
+  await readAfterListen(page, 18);
+  assert.equal(owner.summary.lastfm_total, null);
+  assert.equal(page.nodes.total.textContent, 'LastFM Total: Unavailable');
+});
+
+test('a total Submit already raised is not raised again by the same listens', async () => {
+  const page = openStatisticsPage({ connected: true });
+  const owner = page.c.state.utility.lastfmScrobbles;
+  owner.summary = { ...owner.summary, pending: 3 };
+  page.c.applyOptimisticLastfmSubmission(owner);
+  assert.deepEqual([owner.summary.scrobbled, owner.summary.lastfm_total], [20, 12003]);
+  // The run ended and its last read failed: the expected numbers are still the ones shown.
+  owner.preSubmitSummary = null;
+  await readAfterListen(page, 20);
+  assert.equal(owner.summary.lastfm_total, 12003);
+  await readAfterListen(page, 21);
+  assert.equal(owner.summary.lastfm_total, 12004);
+});
+
+test('a page read without a total keeps the shown one and what it already holds', async () => {
+  const page = openStatisticsPage({ connected: true });
+  const owner = page.c.state.utility.lastfmScrobbles;
+  await readAfterListen(page, 20);
+  page.server.scrobbled = 18;
+  await page.c.loadLastfmScrobbleSummary(page.c.state.utility.integrations[0], { replace: true });
+  assert.deepEqual([owner.summary.scrobbled, owner.summary.lastfm_total], [18, 12003]);
+  await readAfterListen(page, 20);
+  assert.equal(owner.summary.lastfm_total, 12003);
+  await readAfterListen(page, 21);
+  assert.equal(owner.summary.lastfm_total, 12004);
+});
+
+// Last.fm is asked at Scrobbled 17, and its answer arrives after the page has read 18 (or before it).
+for (const [name, { total, answeredAt, readFirst, expected }] of Object.entries({
+  'asked before the listen and without it, the answer keeps it counted': { total: 12000, answeredAt: 17, readFirst: true, expected: 12001 },
+  'asked before the listen but already with it, the answer is not raised': { total: 12001, answeredAt: 17, readFirst: true, expected: 12001 },
+  'asked after the listen, the answer replaces the total as it is': { total: 12001, answeredAt: 18, readFirst: true, expected: 12001 },
+  'an answer with listens of other programs replaces the total': { total: 12050, answeredAt: 17, readFirst: true, expected: 12050 },
+  'an answer lower than the shown total is raised by the listen at most': { total: 11900, answeredAt: 17, readFirst: true, expected: 11901 },
+  'an answer that came first and holds the listen leaves nothing to add': { total: 12001, answeredAt: 18, readFirst: false, expected: 12001 },
+})) {
+  test(`Last.fm's own total: ${name}`, async () => {
+    const page = openStatisticsPage({ connected: true });
+    const owner = page.c.ensureLastfmScrobbleState();
+    const remembered = [];
+    page.c.setLocalStorageItem = (_key, value) => remembered.push(value);
+    page.c.document = { querySelector: () => page.nodes.total };
+    const { fetch } = page.c;
+    let answer;
+    page.c.fetch = (url) => (url.endsWith('?refresh_total=1') ? new Promise((resolve) => {
+      answer = () => resolve({ ok: true, json: async () => ({ ok: true, scrobbled: answeredAt, lastfm_total: total }) });
+    }) : fetch(url));
+    const refresh = page.c.refreshLastfmTotal(owner, owner.requestGeneration, 'listener');
+    if (readFirst) await readAfterListen(page, 18);
+    answer();
+    await refresh;
+    assert.equal(remembered.length, 1, 'the answer was taken');
+    if (!readFirst) await readAfterListen(page, 18);
+    assert.equal(owner.summary.lastfm_total, expected);
+    assert.equal(page.nodes.total.textContent, `LastFM Total: ${expected}`);
+  });
+}
 
 test('a running Submit keeps its expected numbers, and its rollback keeps the new play', async () => {
   const page = openStatisticsPage({ connected: true });

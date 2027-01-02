@@ -525,6 +525,9 @@ def test_a_disc_folder_moves_whole_with_its_other_files_as_one_step_and_undo_put
     from music_app.services.disc_folder_moves import folder_file_moves, remove_emptied, remove_left_disc_folders
 
     store, _moves = many
+    # No album of these songs is stored here: no cover is asked to follow.
+    no_rows = type("Rows", (), {"fetchall": lambda self: [], "fetchone": lambda self: None})()
+    store._connect = lambda _url: contextlib.nullcontext(type("C", (), {"execute": lambda *_a, **_k: no_rows})())
     root = Path(store._configured_roots()[0]["path"])
     disc, new = root / "Inbox" / "Harbour Nights", root / "Mira Vale" / "2002 - Glass Harbour" / "CD2"
     (disc / "Scans").mkdir(parents=True)
@@ -573,3 +576,47 @@ def test_a_disc_folder_holding_another_albums_music_is_refused_before_any_file_m
     assert OTHER_ALBUM.startswith("This folder also holds another album")
     assert sorted(path.name for path in disc.iterdir()) == ["01 - Song 21.flac", "07 - Someone Else.mp3", "cover.jpg"]
     assert store.recorded == []
+
+
+def test_a_disc_that_is_one_file_played_by_its_sheet_moves_with_the_sheet_still_playing_it(many, monkeypatch):
+    from music_app.services import moved_cue_sheets
+    from music_app.services.disc_folder_moves import folder_file_moves, remove_emptied
+
+    store, _moves = many
+    no_rows = type("Rows", (), {"fetchall": lambda self: [], "fetchone": lambda self: None})()
+    store._connect = lambda _url: contextlib.nullcontext(type("C", (), {"execute": lambda *_a, **_k: no_rows})())
+    root = Path(store._roots[0]["path"])
+    disc, new = root / "Inbox" / "Harbour Nights", root / "Mira Vale" / "2002 - Glass Harbour" / "CD2"
+    disc.mkdir(parents=True)
+    (root / "Mira Vale").mkdir()
+    audio, sheet = disc / "Harbour Nights.flac", disc / "Harbour Nights.cue"
+    audio.write_bytes(b"one file, two songs")
+    sheet.write_bytes(b'FILE "Harbour Nights.flac" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n'
+                      b'  TRACK 02 AUDIO\r\n    INDEX 01 04:10:00\r\n')
+    (disc / "cover.jpg").write_bytes(b"picture")
+    # Both songs are played from the one file.
+    songs = [{"track_id": 21, "path": str(audio)}, {"track_id": 22, "path": str(audio)}]
+
+    def record(*, library_id, album_key, kind, moves, request_id):
+        index = type("I", (), {"execute": lambda _self, _sql, _params: type("R", (), {"fetchall": lambda _r: [
+            {"root_path": str(root), "source_identity": "Inbox/Harbour Nights/Harbour Nights.cue", "album_key": None,
+             "own_sha256": None, "own_inactive": None}]})()})()
+        moved_cue_sheets.plan_moved_sheets(index, library_id, moves)
+        store.recorded.append((kind, [dict(move) for move in moves]))
+        return 9
+
+    store.record = record
+    monkeypatch.setattr("music_app.services.cue_external_writer.discover_external_cue",
+                        lambda _config, *, source_path, **_k: str(source_path))
+    monkeypatch.setattr(steps, "record_moved_sheets", lambda _config, _connection, library_id, carried: None)
+
+    moves = folder_file_moves({"source": str(disc), "target": str(new), "tracks": songs}, [str(audio)])
+    assert sorted(Path(move["source"]).name for move in moves) == ["Harbour Nights.flac", "cover.jpg"], \
+        "the sheet is the step's to carry"
+    store.relocate_many(library_id=1, album_key="glass", moves=moves, reserved=True)
+    remove_emptied(str(disc))
+
+    assert sorted(path.name for path in new.iterdir()) == ["Harbour Nights.cue", "Harbour Nights.flac", "cover.jpg"]
+    assert (new / "Harbour Nights.cue").read_bytes().startswith(b'FILE "Harbour Nights.flac" WAVE')
+    assert (new / "Harbour Nights.flac").read_bytes() == b"one file, two songs"
+    assert not disc.exists(), "nothing of the disc stayed behind"

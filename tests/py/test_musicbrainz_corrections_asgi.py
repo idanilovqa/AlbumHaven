@@ -268,7 +268,7 @@ def test_an_approved_release_found_by_sound_wakes_the_look_ups_at_once(action, f
                                             ("undo", "applied"), ("undo", None), ("approve", None)])
 def test_all_records_a_run_wakes_the_worker_and_answers_at_once(action, section):
     corrections = Corrections()
-    built = app(corrections=corrections)
+    built = app(mover(), corrections)  # One who may move files: the run passes nothing by for that.
 
     status, payload = request(built, "POST", f"/api/musicbrainz/corrections/rows/{action}",
                               json_body={"all": True, **({"section": section} if section else {})})
@@ -1366,3 +1366,22 @@ def test_approving_a_row_that_moves_files_needs_the_move_capability_and_nothing_
     status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/undo",
                                json_body={"section": "review", "rows": [row]})
     assert status == 200
+
+
+@pytest.mark.parametrize("action,passes", [("approve", True), ("unapprove", False), ("undo", False)])
+def test_approve_all_where_moving_files_is_not_allowed_still_runs_and_passes_the_changes_that_move_files(action, passes):
+    corrections = Corrections()
+    status, _payload = request(app(owner(), corrections), "POST", f"/api/musicbrainz/corrections/rows/{action}",
+                               json_body={"all": True, "section": "review"})
+    assert status == 202, "the rest of the section is decided as before"
+    [(_name, kwargs)] = corrections.calls
+    assert ("may_move_files" in kwargs, kwargs.get("may_move_files", True)) == (passes, not passes)
+
+
+def test_a_run_started_without_the_right_to_move_files_never_approves_a_folder_row_or_a_bonus_disc():
+    from music_app.services.musicbrainz_correction_decision_runs import _passed_by
+
+    alone = ["one_file_cue", "one_file_split", "files_convert"]
+    assert _passed_by("approve") == alone and _passed_by("unapprove", True) == alone
+    assert _passed_by("approve", True) == [*alone, "album_folder", "release_folder", "bonus_disc_of_album"]
+    assert _passed_by("undo", True) == []

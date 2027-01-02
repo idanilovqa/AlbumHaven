@@ -86,11 +86,13 @@ def _kept_without_songs(fixture):
         order by albums.title""")]
 
 
-def _joined(fixture, monkeypatch):
+def _joined(fixture, monkeypatch, *, after_seed=None):
     """The saved album renamed onto another that holds a song, and the background work of that save done: its row
     is kept without songs and no page shows its card."""
     target = fixture.entry(f"Owner/{TARGET}/01.flac", album=TARGET)
     fixture.seed(*fixture.tracks, target)
+    if after_seed is not None:
+        after_seed()
     owners = _hold_background_owners(monkeypatch)
     _rename(fixture, TARGET)
     assert _kept_without_songs(fixture) == [ALBUM]
@@ -141,4 +143,39 @@ def test_live_a_full_scan_that_finds_a_file_of_an_album_kept_without_songs_shows
 
     fixture.seed(*fixture.tracks, target, found)
 
+    _assert_shown_again(fixture)
+
+
+def test_live_a_save_whose_album_is_merged_into_one_kept_without_songs_shows_that_album_again(library, monkeypatch):
+    """The kept album's stored key is not the one its tags give (an album stored by an earlier key rule), so a save
+    that names it writes a second row of the same identity, and the save's merge of the two gives the song to
+    the older row: the one kept without songs."""
+    from tests.py.test_isolated_postgres_live import _finish_live_reconciliation
+
+    fixture = library
+    kept = {}
+
+    def store_by_an_earlier_key():
+        [row] = _rows(fixture, "update library.local_albums set album_key = album_key || '::canonical-artist'"
+                               " where title = %s returning id, album_key", (ALBUM,))
+        kept.update(row)
+        _finish_live_reconciliation(fixture.config)
+        assert _shown(fixture)["gallery"] == sorted([ALBUM, TARGET]), "the fixture: both albums are shown"
+
+    target, owners = _joined(fixture, monkeypatch, after_seed=store_by_an_earlier_key)
+    previous = {target["path"]: dict(target)}
+    updated = {target["path"]: {**target, "album": ALBUM}}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"album"})
+
+    fixture.adapter.validate_structural_tag_edit(**options)
+    fixture.adapter.persist_structural_tag_edit(**options)
+    owners.run_owners()
+
+    albums = _rows(fixture, """
+        select albums.id, albums.album_key, count(tracks.id) as songs from library.local_albums albums
+        left join library.local_tracks tracks on tracks.album_id = albums.id
+        where albums.title = %s group by albums.id""", (ALBUM,))
+    assert [(row["id"], row["album_key"], row["songs"]) for row in albums] == [(kept["id"], kept["album_key"], 1)], (
+        "the two rows of one identity were merged into the older one, which was kept without songs")
     _assert_shown_again(fixture)

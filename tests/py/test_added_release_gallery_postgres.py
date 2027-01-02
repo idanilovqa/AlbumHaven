@@ -249,3 +249,57 @@ def test_live_adding_and_removing_one_album_reads_no_more_at_production_library_
 
     measure_live_scans("py:routes/home_releases_asgi.py#add_release_to_library", measured("POST"))
     measure_live_scans("py:routes/home_releases_asgi.py#remove_release_from_library", measured("DELETE"))
+
+
+def test_live_a_wanted_album_is_followed_from_its_countdown_through_its_release_day_to_its_plays_and_rating(library, release):
+    """Owner (2027-01-01): one album across a moving calendar. The calendar is the day the notice is asked for and
+    the day its plays are dated; nothing waits for a real day to pass."""
+    scope = _scope(library)
+    account, library_id = scope["account_id"], scope["library_id"]
+    owned = _rows(library, """select albums.album_key, albums.title, artists.name,
+          array(select tracks.id from library.local_tracks tracks where tracks.album_id = albums.id order by tracks.id) as tracks
+        from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
+        order by albums.id limit 1""")[0]
+    release_id = release(library, owned["name"], owned["title"])
+    key = f"added-release::{release_id}"
+    catalog = PostgresReleaseCatalog(library.config)
+    today, out = date.today(), date.today() + timedelta(days=40)
+
+    def rate(rating):
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            connection.execute(
+                """insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+                   values (%s, %s, %s, %s, 'test') on conflict (account_id, library_id, album_key)
+                   do update set rating = excluded.rating""",
+                (account, library_id, owned["album_key"], rating))
+
+    def play(day):
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            for track_id in owned["tracks"]:
+                connection.execute(
+                    "insert into integration.listen_history (library_id, account_id, track_id, played_at)"
+                    " values (%s, %s, %s, now() + %s)", (library_id, account, track_id, day - today))
+
+    want = lambda: _albums(  # noqa: E731
+        _browse(library, account).build_search_payload(query_params={"q": ":want"})).get(key)
+    noticed = lambda day: [album["id"] for album in catalog.released_albums(library_id, account, day)]  # noqa: E731
+
+    rate(None)
+    assert catalog.add_to_library(release_id, library_id=library_id, account_id=account) is True
+    # Forty days before it is out: on the want list with the day its countdown runs to, and no notice.
+    assert want()["release_date"] == out.isoformat()
+    assert noticed(today) == [] and noticed(out - timedelta(days=1)) == []
+    # Its release day, and every day after, until the notice is dismissed.
+    assert noticed(out) == [release_id] and noticed(out + timedelta(days=3)) == [release_id]
+    catalog.dismiss_released_album(release_id, library_id, account)
+    assert noticed(out + timedelta(days=3)) == []
+    assert want() and catalog.remove_finished_wants() == 0, "out, and neither rated nor played since"
+    # Played through the day after it came out: still wanted, for it is not rated.
+    play(out + timedelta(days=1))
+    assert want() and catalog.remove_finished_wants() == 0, "played, not rated"
+    # Rated a week later: it leaves the want list, and stays off it.
+    rate(8)
+    assert want() is None
+    assert catalog.remove_finished_wants() == 1
+    assert _rows(library, f"select 1 from library.added_releases where release_id = {release_id}") == []
+    assert noticed(out + timedelta(days=8)) == [] and catalog.remove_finished_wants() == 0

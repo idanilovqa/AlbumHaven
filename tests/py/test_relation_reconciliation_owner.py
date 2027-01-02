@@ -250,6 +250,7 @@ def test_readiness_refused_for_another_reason_is_not_asked_again_for_ever():
         raise relations.RelationReconciliationRequired("No stored relation rows")
 
     owner._reconciled = reconciled
+    owner._stop.is_set = lambda: bool(waits)  # a wait already fails the test: never repeat for ever here
     with pytest.raises(relations.RelationReconciliationRequired):
         owner._run()
     assert readiness == [True] and waits == []

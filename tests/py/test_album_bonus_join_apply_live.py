@@ -782,6 +782,37 @@ def test_live_the_one_time_pass_queues_a_join_stored_before_stored_joins_queued_
         connection.rollback()
 
 
+def test_live_the_one_time_pass_runs_again_for_joins_that_waited_while_their_covers_differed(pair):
+    """A library that finished the pass before covers nobody chose stopped holding a join apart runs it once more."""
+    from music_app.services import album_bonus_join_queue_pass as queue_pass
+    from music_app.services import album_separation_drain
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=False)
+        _cover(connection, bonus, BONUS_COVER, chosen=False)
+        _record(connection, library_id, main, bonus)
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("delete from library.one_time_grouping_passes where pass = 'bonus_joins'")
+        connection.execute(
+            "insert into library.one_time_grouping_passes (library_id, pass, version, status, total, done, changed)"
+            " values (%s, 'bonus_joins', 4, 'ready', 1, 1, 0)", (library_id,))
+        queue_drain, album_separation_drain.queue_drain = album_separation_drain.queue_drain, lambda _config: None
+        try:
+            result = queue_pass.apply(connection, {}, report=lambda _line: None)
+        finally:
+            album_separation_drain.queue_drain = queue_drain
+
+        assert (result["ready"], result["queued"]) == (True, 1)
+        queued = sorted(row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall())
+        assert queued == sorted((main["id"], bonus["id"]))
+        assert apply_bonus_joins(connection, library_id, queued) != ()
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _cover_of(connection, main) == MAIN_COVER
+        connection.rollback()
+
+
 def test_live_the_one_time_pass_names_the_main_songs_of_joins_applied_before_only_where_they_are_as_decided(pair):
     """0951 alone names no songs. The pass names those of a main album unchanged since its join; one changed since stays
     without and ends by the old rule when it is renamed, while the other follows."""

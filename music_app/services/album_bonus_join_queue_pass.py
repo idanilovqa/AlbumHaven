@@ -23,13 +23,17 @@ as the applied join it was. Any other join that is apart, the user's among them,
 
 Version 4 queues the main album of an applied join whose songs another applied join of that album names too: the
 separation pass ends the earlier one (album_bonus_join_apply, ``superseded``).
+
+Version 5 queues once more the joins decided and not applied: two albums whose covers differ join now unless both
+covers were chosen in the app (album_part_carry_over.BONUS_JOIN_CHOICES_DIFFER_SQL), and nothing else tells the
+separation pass to look at those again.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
 # A new version runs the pass once more.
-VERSION = 4
+VERSION = 5
 PASS = "bonus_joins"
 BATCH_JOINS = 500
 

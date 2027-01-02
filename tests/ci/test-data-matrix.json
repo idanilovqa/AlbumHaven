@@ -80590,6 +80590,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-OFFLINE: on a phone (390 px) a press with no connection says the change could not be saved, in no other words, and the row stays as it was",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-failed-press-own-words"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-OFFLINE: on desktop a press with no connection says the change could not be saved, in no other words, and the row stays as it was",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-failed-press-own-words"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileGalleryHeaderTruncation.spec.js",
     "case": "mobile gallery header truncates long artist names without truncating artist separators",
     "profile": null,
@@ -131668,6 +131698,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "pathinput-suffix-sits-on-the-typed-text-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "PathInput suffix that does not fit beside the typed text stands whole on a line under it, and goes back when it fits",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-suffix-is-never-cut"
     ],
     "ownerApproval": "approved"
   },

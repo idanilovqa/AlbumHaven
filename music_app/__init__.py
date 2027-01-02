@@ -730,7 +730,9 @@ def create_asgi_app():
         # Migration 0954: the one-time read of the stored files without a length ("Broken Files").
         from music_app.services.audio_read_check_backfill import AudioReadCheckBackfill
 
-        _app.state.audio_read_check_backfill = AudioReadCheckBackfill(runtime.config, logger=runtime.logger)
+        _app.state.audio_read_check_backfill = AudioReadCheckBackfill(
+            runtime.config, logger=runtime.logger,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")))
         _app.state.audio_read_check_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
         # Migration 0464: the one-time grouping passes (regroup, carry, copy labels), once per library.
         from music_app.services.one_time_grouping_passes import GroupingPasses

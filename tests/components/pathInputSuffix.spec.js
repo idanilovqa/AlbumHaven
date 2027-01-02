@@ -6,10 +6,10 @@ const SUFFIX = '/2021 - Harbor Lights - Harbor Field';
 
 // PathInput's suffix: dim text drawn inline right after the typed text (the placeholder when empty), on the same
 // text line, following typing, deleting and pasting, with no hover effect.
-async function field(page, { value = 'X:/Library', suffix = SUFFIX, css = '' } = {}) {
+async function field(page, { value = 'X:/Library', suffix = SUFFIX, css = '', width = 620 } = {}) {
   await page.setViewportSize({ width: 900, height: 300 });
   await page.setContent(`<!doctype html><html><body style="margin:0;padding:24px;background:#000;color:#ddd;font:14px system-ui">
-    <div id="host" style="width:620px"></div><style>${css}</style></body></html>`);
+    <div id="host" style="width:${width}px"></div><style>${css}</style></body></html>`);
   await page.addStyleTag({ path: path.join(staticRoot, 'css', 'button-component.css') });
   await page.addScriptTag({ path: path.join(staticRoot, 'js', 'button-component.js') });
   await page.addScriptTag({ path: path.join(staticRoot, 'js', 'path-input.js') });
@@ -79,6 +79,37 @@ test('PathInput suffix has no hover fill, underline or colour change, and shows 
   const hovered = await look();
   expect(hovered).toEqual(before);
   expect(hovered).toMatchObject({ background: 'rgba(0, 0, 0, 0)', decoration: 'none', cursor: 'text' });
+});
+
+// Each line of the suffix's text as drawn, beside the box and the input's own line.
+const places = (page) => page.evaluate(() => {
+  const range = document.createRange();
+  range.selectNodeContents(document.querySelector('[data-path-input-suffix]'));
+  const edges = ({ left, top, right, bottom }) => ({ left, top, right, bottom });
+  return { lines: [...range.getClientRects()].map(edges), input: edges(document.querySelector('#host input').getBoundingClientRect()),
+    box: edges(document.querySelector('#host .ui-path-input').getBoundingClientRect()) };
+});
+
+test('PathInput suffix that does not fit beside the typed text stands whole on a line under it, and goes back when it fits', async ({ page }) => {
+  const input = await field(page, { value: 'X:/Library/Fixture Avenue', width: 290 });
+  const expectUnder = async () => {
+    const { lines, input: typed, box } = await places(page);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      expect(line.top, 'under the typed text').toBeGreaterThanOrEqual(typed.bottom - 1);
+      expect(line.left).toBeGreaterThanOrEqual(box.left);
+      expect(line.right).toBeLessThanOrEqual(box.right);
+      expect(line.bottom).toBeLessThanOrEqual(box.bottom);
+    }
+  };
+  await expectUnder();
+  // A path longer than the box scrolls in its own line; the suffix does not move with it.
+  await input.fill('X:/Library/A Long Shelf of Fixture Folders/Fixture Avenue');
+  await input.press('End');
+  await expectUnder();
+  await input.fill('X:/');
+  const { lines, input: typed } = await places(page);
+  expect(lines[0].top, 'on the typed text\'s line again').toBeLessThan(typed.bottom);
 });
 
 // The ink of the typed text and of the suffix, drawn in one colour for the test, lies on the same rows: one text

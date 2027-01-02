@@ -626,13 +626,14 @@ color: var(--appearance-primary-button-ink, #fff);
 .ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) { opacity: .45; cursor: not-allowed; }
 .ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) input { cursor: not-allowed; }
 /* PathInput suffix: dim text drawn inline right after the typed text (or the placeholder), on the input's own text
-   line, by a ghost over the input (path-input.js bindSuffix gives it the input's font and scroll). The suffix is
-   plain dim text: no hover fill, underline or colour change. */
+   line, by a ghost under which the input lies (path-input.js bindSuffix gives it the input's font). Where the two do
+   not fit on that line the suffix goes whole to a line of its own under it, inside the box, and wraps there: it is
+   never cut. The suffix is plain dim text: no hover fill, underline or colour change. */
 .ui-path-input__field { position: relative; display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; }
-.ui-path-input__field input { flex: 1 1 auto; }
-.ui-path-input__ghost { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 12px; white-space: pre; pointer-events: none; }
-.ui-path-input__typed { flex: 0 0 auto; visibility: hidden; }
-.ui-path-input__suffix, .ui-path-input__suffix:hover { flex: 0 0 auto; color: var(--appearance-muted, var(--muted, currentColor)); opacity: .7; background: none; text-decoration: none; }
+.ui-path-input__field input { position: absolute; inset: 0 0 auto; box-sizing: border-box; width: 100%; height: 38px; }
+.ui-path-input__ghost { position: relative; box-sizing: border-box; display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; min-width: 0; min-height: 38px; padding: 0 12px; pointer-events: none; }
+.ui-path-input__typed { flex: 0 0 auto; max-width: 100%; height: 38px; overflow: hidden; visibility: hidden; white-space: pre; }
+.ui-path-input__suffix, .ui-path-input__suffix:hover { flex: 0 1 auto; min-width: 0; margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--appearance-muted, var(--muted, currentColor)); opacity: .7; background: none; text-decoration: none; }
 .ui-path-input__suffix[data-path-input-suffix-editable] { pointer-events: auto; cursor: text; }
 .settings-folder-list { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 

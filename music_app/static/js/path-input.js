@@ -30,8 +30,9 @@
   }
 
   /* Keeps a rendered suffix right after the typed text: the ghost takes the input's font, its typed part the
-     input's value (the placeholder when empty), and it moves with the input's horizontal scroll. A click on an
-     editable suffix makes it the user's own text. Returns the function that removes the listeners. */
+     input's value (the placeholder when empty). Text too long for the line has the suffix under it
+     (button-component.css), so the ghost never scrolls with the input. A click on an editable suffix makes it the
+     user's own text. Returns the function that removes the listeners. */
   function bindSuffix(container, { onAdopt } = {}) {
     const input = container.querySelector('input');
     const ghost = container.querySelector('.ui-path-input__ghost');
@@ -43,7 +44,6 @@
     ghost.style.letterSpacing = style.letterSpacing;
     const sync = () => {
       typed.textContent = input.value || input.placeholder || '';
-      ghost.style.transform = input.scrollLeft ? `translateX(-${input.scrollLeft}px)` : '';
     };
     const adopt = (event) => {
       if (!suffix.hasAttribute('data-path-input-suffix-editable')) return;
@@ -56,12 +56,10 @@
       if (typeof onAdopt === 'function') onAdopt(input.value);
     };
     input.addEventListener('input', sync);
-    input.addEventListener('scroll', sync);
     suffix.addEventListener('click', adopt);
     sync();
     return () => {
       input.removeEventListener('input', sync);
-      input.removeEventListener('scroll', sync);
       suffix.removeEventListener('click', adopt);
     };
   }

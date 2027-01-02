@@ -6,7 +6,8 @@ their primary key, ``BATCH_TRACKS`` at a time: a batch reads track rows only, an
 few without a length. The record goes into the file's scan entry; that write marks the file's own Problematic Files
 item and no other. The cursor stands in ``library.audio_read_check_backfill`` and the counts on /status. A file it
 cannot reach proves nothing: the pass remembers it, and each later start tries those files again, and no others, up
-to ``MAX_RETRIES`` times. Once ``completed_at`` is set it never runs again.
+to ``MAX_RETRIES`` times. Once ``completed_at`` is set it never runs again. No batch begins beside a request or a
+library scan, which reads the same disk.
 """
 
 from __future__ import annotations
@@ -115,11 +116,13 @@ class AudioReadCheckBackfill:
 
     def __init__(self, config: Mapping[str, object], *, logger: logging.Logger | None = None,
                  connect: Callable[..., Any] | None = None,
-                 read: Callable[[Path], dict[str, object] | None] = audio_read_problem_of):
+                 read: Callable[[Path], dict[str, object] | None] = audio_read_problem_of,
+                 scan_running: Callable[[], bool] = lambda: False):
         self._config = config
         self._logger = logger or _LOGGER
         self._connect = connect or pooled_connection
         self._read = read
+        self._scan_running = scan_running
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -135,7 +138,7 @@ class AudioReadCheckBackfill:
     def _run_when_quiet(self, after_seconds: float) -> None:
         if self._stop.wait(after_seconds):
             return
-        foreground_requests.wait_between_requests(self._stop)
+        foreground_requests.wait_for_requests_and_scan(self._stop, self._scan_running)
         if not self._stop.is_set():
             self.run()
 
@@ -161,7 +164,8 @@ class AudioReadCheckBackfill:
                 state = self._retry(identity, state)
             while not state["walked"] and not self._stop.is_set():
                 state = self._batch(identity, state)
-                foreground_requests.step_aside()
+                if not state["walked"]:
+                    foreground_requests.wait_for_requests_and_scan(self._stop, self._scan_running)
             if self._stop.is_set():
                 return False
             self._logger.info("Audio read check %s: checked=%s damaged=%s unreached=%s",

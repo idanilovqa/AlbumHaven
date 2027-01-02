@@ -837,8 +837,8 @@ function bindEditsQueueMoveLines(root) {
 // "Choose folder" on a "Move to" line: the folder chosen fills the box and is saved.
 async function chooseEditsQueueMoveFolder(button) {
   const input = button.closest('[data-edits-queue-move]')?.querySelector('input');
-  const chosen = input && await window.AlbumHavenPathInput.choose({ title: 'Choose folder',
-    onError: (error) => showToast(error.message, 'error') }).catch((error) => { showToast(error.message, 'error'); return null; });
+  const failed = (error) => { showToast(editsQueueFailureText(error, 'Unable to browse folders.'), 'error'); return null; };
+  const chosen = input && await window.AlbumHavenPathInput.choose({ title: 'Choose folder', onError: failed }).catch(failed);
   if (!chosen || !input.isConnected) return;
   input.value = chosen;
   input.dispatchEvent(new Event('input'));
@@ -2438,7 +2438,7 @@ async function dismissMusicBrainzWriteRun(runId) {
   } catch (error) {
     editsQueueWrite.run = previous;
     renderCoverLookupDrawer({ preserveInteraction: false });
-    showToast(error.message, 'error', 2800);
+    showToast(editsQueueFailureText(error, 'Failed to delete notification.'), 'error', 2800);
   }
 }
 
@@ -2517,7 +2517,7 @@ async function dismissMusicBrainzMatcherNotice() {
   } catch (error) {
     matcherNotice.notice = previous;
     renderCoverLookupDrawer({ preserveInteraction: false });
-    showToast(error.message, 'error', 2800);
+    showToast(editsQueueFailureText(error, 'Failed to delete notification.'), 'error', 2800);
   }
 }
 
@@ -2687,6 +2687,10 @@ function refreshEditsQueueButtons() {
 }
 
 // `hold`: what waits for the answer (editsQueue.busy), or nothing when the caller holds its own rows.
+// What a failed press says: the server's own words, or `own` where no answer came. The browser's text for a lost
+// connection (a TypeError, "Failed to fetch") is never shown.
+const editsQueueFailureText = (error, own) => (error?.name === 'TypeError' ? own : error?.message || own);
+
 async function sendEditsQueueChange(url, options, failure, hold = 'controls') {
   if (hold) {
     editsQueue.busy = hold;
@@ -2698,7 +2702,7 @@ async function sendEditsQueueChange(url, options, failure, hold = 'controls') {
     if (!response.ok) throw new Error(payload?.detail || failure);
     return payload;
   } catch (error) {
-    showToast(error?.message || failure, 'error', 3200);
+    showToast(editsQueueFailureText(error, failure), 'error', 3200);
     return null;
   } finally {
     if (hold) editsQueue.busy = '';
@@ -2995,7 +2999,7 @@ async function changeEditsQueueRows(change, release = () => {}, place = null, de
     applyEditsQueueSections(counts);
     applyEditsQueueUnsavedKind();
   } catch (error) {
-    showToast(error?.message || 'Unable to load the Edits Queue.', 'error', 3200);
+    showToast(editsQueueFailureText(error, 'Unable to load the Edits Queue.'), 'error', 3200);
   }
   if (state.utility.activeTab !== 'edits-queue') return;
   // The counts brought no kind and no row that is new or gone: the lists stand as the first drawing left them.
@@ -3040,7 +3044,7 @@ async function confirmEditsQueueSplit(row) {
       return shown.endsWith(`/${plan.file_name}`) ? { ...plan, file_name: shown } : plan;
     });
   } catch (error) {
-    showToast(error?.message || 'The split could not be read.', 'error', 3200);
+    showToast(editsQueueFailureText(error, 'The split could not be read.'), 'error', 3200);
     return;
   }
   const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -3112,7 +3116,7 @@ async function confirmEditsQueueConversion(row) {
     plan = await readEditsQueueJson(`/api/musicbrainz/corrections/convert-plan?album_key=${encodeURIComponent(row.album_key)}`);
     if (!Array.isArray(plan?.files) || !plan.files.length) throw new Error('This album has no file to convert.');
   } catch (error) {
-    showToast(error?.message || 'The conversion could not be read.', 'error', 3200);
+    showToast(editsQueueFailureText(error, 'The conversion could not be read.'), 'error', 3200);
     return;
   }
   const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;

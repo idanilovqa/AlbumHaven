@@ -41,7 +41,7 @@ function fakeField(value, placeholder = 'Folder') {
   return { container, input, typed, ghost, suffix, listeners };
 }
 
-test('the suffix follows the typed text as it changes and scrolls, and the placeholder when empty', () => {
+test('the suffix follows the typed text as it changes, and the placeholder when empty', () => {
   global.getComputedStyle = () => ({ font: '400 13.3333px Arial', letterSpacing: 'normal' });
   global.Event = class { constructor(type) { this.type = type; } };
   const field = fakeField('X:/Lib');
@@ -50,9 +50,6 @@ test('the suffix follows the typed text as it changes and scrolls, and the place
   field.input.value = 'X:/Library/Soundtracks';
   field.listeners['input:input'].forEach((handler) => handler());
   assert.equal(field.typed.textContent, 'X:/Library/Soundtracks');
-  field.input.scrollLeft = 40;
-  field.listeners['input:scroll'].forEach((handler) => handler());
-  assert.equal(field.ghost.style.transform, 'translateX(-40px)');
   field.input.value = '';
   field.listeners['input:input'].forEach((handler) => handler());
   assert.equal(field.typed.textContent, 'Folder');

@@ -1300,11 +1300,10 @@
     },
     {
       "id": "js:path-input.js#bindSuffix",
-      "action": "Typing, scrolling or a click on the suffix in one PathInput updates that field's ghost line: its typed text and offset, or adopts the suffix",
+      "action": "Typing or a click on the suffix in one PathInput updates that field's ghost line: its typed text, or adopts the suffix",
       "entrypoints": [
         "js:music_app/static/js/path-input.js#bindSuffix:event:click",
-        "js:music_app/static/js/path-input.js#bindSuffix:event:input",
-        "js:music_app/static/js/path-input.js#bindSuffix:event:scroll"
+        "js:music_app/static/js/path-input.js#bindSuffix:event:input"
       ],
       "owners": [
         "music_app/static/js/path-input.js"
@@ -20094,7 +20093,7 @@
     },
     {
       "id": "py:services/audio_read_check_backfill.py#AudioReadCheckBackfill.run",
-      "action": "Read, once, the stored files without a length to record those no sound can be read from (migration 0954): the tracks are walked by primary key, 2000 at a time, and only the few without a length have their entry and file opened, with no connection held during a file read; progress on /status; it begins after the start-up delay and once no request is in flight, and each batch steps aside for a request; a completed pass reads its marker row and stops",
+      "action": "Read, once, the stored files without a length to record those no sound can be read from (migration 0954): the tracks are walked by primary key, 2000 at a time, and only the few without a length have their entry and file opened, with no connection held during a file read; progress on /status; it begins after the start-up delay, and no batch begins while a request is in flight or a library scan is starting or running; a completed pass reads its marker row and stops",
       "entrypoints": [
         "py:music_app/services/audio_read_check_backfill.py#AudioReadCheckBackfill._run_when_quiet:background:thread"
       ],

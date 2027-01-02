@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
+require('./tests/e2e/helpers/browserProfileFolder.cjs').installBrowserProfileFolder();
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 const { CHROME_LAUNCH_ARGS } = require('./scripts/playwright-runtime-flags.cjs');
 const { withTimesReporter } = require('./scripts/ci/playwright-times-reporter.cjs');

@@ -2417,6 +2417,23 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-OFFLINE: on ${name} a press with no connection says the change could not be saved, in no other words, and the row stays as it was`, async ({ page }) => {
+    await mount(page, viewport);
+    await showQueue(page);
+    await page.evaluate(() => {
+      window.toasts = [];
+      window.showToast = (message) => window.toasts.push(message);
+      window.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    });
+    const row = kindGroup(page, 'track_title').locator('[data-edits-queue-row]').first();
+    await row.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.toasts)).toEqual(['The change could not be saved.']);
+    await expect(row.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
+    await expect(row.getByRole('button', { name: 'Redo', exact: true })).toHaveCount(0);
+  });
+}
+
 async function mountFlatQueue(page, { ready = true, albums = 150 } = {}) {
   await page.evaluate(async ([isReady, total]) => {
     document.querySelector('.utility-modal-dialog').style.height = '800px';

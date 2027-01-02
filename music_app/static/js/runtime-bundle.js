@@ -62405,7 +62405,14 @@ const editsQueueMoveFolder = (row) => (row.move_error ? '' : row.move_parent || 
 const editsQueueLacksFolder = (row) => row.field === 'folder' && row.state === 'pending' && !editsQueueMoveFolder(row);
 
 
-const editsQueueApprovable = (row) => row.section === 'review' && !editsQueueLacksFolder(row)
+const editsQueueMovesFiles = (row) => row.field === 'folder' || row.field === 'bonus_disc';
+const editsQueueMayNotMove = (row) => editsQueueMovesFiles(row)
+  && window.AlbumHavenCapabilities?.allows?.('library.files.move') !== true;
+
+const editsQueueIsDiscFolder = (row) => row.kind === 'album_folder' && /.\/CD\d+$/.test(String(row.proposed_value || ''));
+
+
+const editsQueueApprovable = (row) => row.section === 'review' && !editsQueueLacksFolder(row) && !editsQueueMayNotMove(row)
   && !(row.changes !== undefined && ['one_file_cue', 'one_file_split', 'files_convert'].includes(row.kind));
 
 const editsQueueRestChanges = (rests) => rests.reduce((sum, rest) => sum + rest.changes, 0);
@@ -62577,7 +62584,8 @@ function buildEditsQueueRowActionsHtml(row) {
   const converts = row.kind === EDITS_QUEUE_CONVERT_KIND;
   const oneFile = isOneFileRow(row);
   const needed = row.kind === 'one_file_split' || converts ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
-  const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
+  const decide = editsQueueMayNotMove(row)
+    || ((oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true) ? ''
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }, { disabled: editsQueueRowActionOff(row, 'approve') });
   const done = row.undo_ref ? ButtonComponent.renderButton({ label: 'Undo write', size: 'small',
@@ -62701,12 +62709,14 @@ function editsQueueMoveLine(row) {
   const input = window.AlbumHavenPathInput.render({ value: row.move_typed ?? editsQueueMoveFolder(row), error: row.move_error || '',
     placeholder: named, ariaLabel: named, browseLabel: 'Choose folder',
     canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
-    ...(row.kind === 'album_folder' ? {} : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
+    ...(editsQueueIsDiscFolder(row) ? { suffix: { text: `/${row.proposed_value}` } }
+      : row.kind === 'album_folder' ? {} : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
   return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }
 
-const editsQueueFolderAsked = (row) => (row.kind === 'album_folder' ? 'Folder to move the files to' : 'Folder to hold the album folder');
+const editsQueueFolderAsked = (row) => (row.kind === 'album_folder' && !editsQueueIsDiscFolder(row)
+  ? 'Folder to move the files to' : 'Folder to hold the album folder');
 const editsQueueAlbumFolderName = (row) => (row.move_folder_custom === true && row.move_folder) || row.folder_name || row.move_folder || '';
 
 

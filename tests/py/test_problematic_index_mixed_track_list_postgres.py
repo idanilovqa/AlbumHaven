@@ -25,10 +25,11 @@ MIXED = "Mixed track list"
 @pytest.fixture
 def one_folder_library(watcher_repair_inventory, monkeypatch):  # noqa: F811 (the imported fixture)
     """The two albums' songs in one folder under their own numbers, and a good cover: the album that takes the other's
-    song then holds two songs of one folder and one name, and has no problem of its own."""
+    song then holds two songs of one folder and one name, and has no problem of its own. The song that moves is
+    number 1, so its own album lacks no number when the song is back on it alone."""
     fixture = watcher_repair_inventory
-    second = {**fixture.entry("Owner/Plain Album/02.flac", album="Quiet Album"), "track_number": 2}
-    _labelled(fixture, monkeypatch, fixture.entry("Owner/Plain Album/01.flac", album="Plain Album"), second)
+    own = {**fixture.entry("Owner/Plain Album/02.flac", album="Plain Album"), "track_number": 2}
+    _labelled(fixture, monkeypatch, own, fixture.entry("Owner/Plain Album/01.flac", album="Quiet Album"))
     _sql(fixture, "update library.local_albums set cover_path = 'cover.jpg', metadata = metadata"
                   " || '{\"local_cover_width\": 1200, \"local_cover_height\": 1200}'::jsonb")
     return fixture
@@ -146,4 +147,5 @@ def test_live_the_foreign_songs_icon_opens_the_entry_of_an_album_listed_by_its_l
     # Back on its own album the song is on an album no entry lists.
     _move(fixture, song, to=quiet)
     _mark(fixture, plain)
-    assert by_track(song["private_path"], musicbrainz_owner=True) is None
+    back = by_track(song["private_path"], musicbrainz_owner=True)
+    assert back is None, f"its own album is listed: {back['problem_reasons']}"

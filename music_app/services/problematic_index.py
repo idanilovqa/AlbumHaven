@@ -2266,9 +2266,10 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
     return listed
 
 
-def album_label_entry(repository: Any, album_id: int) -> dict[str, object] | None:
-    """The entry of an album listed by its MusicBrainz labels alone, read by its key; None when the index lists
-    no such entry or cannot be read."""
+def album_entry(repository: Any, album_id: int, *, labels_alone: bool) -> dict[str, object] | None:
+    """An album's entry, read by its key: the one that lists it by its MusicBrainz labels alone
+    (``labels_alone``), else the one that lists its files' problems. None when the index lists no such entry or
+    cannot be read."""
     if not refresh(repository):
         return None
     with repository._browse_connection_context() as connection:
@@ -2278,7 +2279,7 @@ def album_label_entry(repository: Any, album_id: int) -> dict[str, object] | Non
                join library.problematic_index_items items
                  on items.library_id = albums.library_id and items.item_key = %s || albums.album_key
                where albums.id = %s""",
-            (musicbrainz_problem_labels.ALBUM_ITEM_KEY_PREFIX, album_id),
+            (musicbrainz_problem_labels.ALBUM_ITEM_KEY_PREFIX if labels_alone else "", album_id),
         ).fetchone()
     if row is None:
         return None

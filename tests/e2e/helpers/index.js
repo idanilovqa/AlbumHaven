@@ -115,6 +115,7 @@ export {
   observeSwitchPresentation,
   assertAudibleBoundaryCapture,
   assertNearEndSeekContract,
+  assertBoundaryStreamOpens,
   assertGaplessBoundaryCapture,
   assertLongWaveformTimingBudget,
   assertPersistentWaveformCacheContract,

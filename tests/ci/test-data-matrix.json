@@ -118977,8 +118977,8 @@
           "account appearance palette solid-black, not restored"
         ],
         "sessions": [
-          "worker-level only: workerAuthentication logs in once per worker (tests/e2e/support/baseFixtures.js:381-387), not per case",
-          "no playback; playbackClaimRelease auto fixture pauses the default page and DELETEs /playback/state if it holds a claim (tests/e2e/support/baseFixtures.js:550-553; tests/e2e/actions/globalPlayerActions.js:398-407); no-op when nothing plays"
+          "worker-level only: workerAuthentication logs in once per worker, not per case",
+          "no playback"
         ],
         "providers": [],
         "background": [
@@ -118988,7 +118988,7 @@
       },
       "ownedResources": [
         "media folder E2E Copy Shown Songs <random uuid> (artist of the same name)",
-        "MusicBrainz rows with md5('copy-shown-songs-…') identifiers"
+        "MusicBrainz rows with md5('copy-shown-songs-*') identifiers"
       ],
       "cleanup": {
         "owner": "tests/e2e/specs/copyShownSongs.functional.spec.js (afterEach)",
@@ -119000,7 +119000,7 @@
       "processGroup": "own-app: stops/restarts the managed app and runs whole-library Full Rescans",
       "boundary": {
         "kind": "global-isolated",
-        "reason": "Managed app process restart twice and two Full Rescans of the whole library (scan of every album, cover refresh)."
+        "reason": "Managed app process restart three times and two Full Rescans of the whole library (scan of every album, cover refresh)."
       },
       "evidence": [
         "tests/e2e/specs/copyShownSongs.functional.spec.js",
@@ -119009,13 +119009,13 @@
       "classification": "verified",
       "unverifiedReason": null,
       "matchesCurrentMatrix": false,
-      "proposedChange": "Change stateMode owned-mutation -> global-mutation with globalMutationReason \"Restarts the managed app twice and runs two Full Rescans of the functional fixture (install and uninstall of the owned media folder)\", matching the matrix convention for full-rescan cases (e.g. FTC-SEARCH-NAV-035).",
+      "proposedChange": "Change stateMode owned-mutation -> global-mutation with globalMutationReason \"Restarts the managed app three times and runs two Full Rescans of the functional fixture (install and uninstall of the owned media folder)\", matching the matrix convention for full-rescan cases (e.g. FTC-SEARCH-NAV-035).",
       "owns": {
         "tables": [
           {
             "table": "library.local_albums",
             "key": {
-              "album_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "album_key": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119029,7 +119029,7 @@
           {
             "table": "library.local_tracks",
             "key": {
-              "track_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "track_key": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119043,7 +119043,7 @@
           {
             "table": "library.local_track_files",
             "key": {
-              "private_path": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "private_path": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119057,7 +119057,7 @@
           {
             "table": "library.local_artists",
             "key": {
-              "artist_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "artist_key": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119070,7 +119070,7 @@
           {
             "table": "library.local_album_featured_artists",
             "key": {
-              "album_id": "<albums under media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "album_id": "<albums under media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119106,6 +119106,71 @@
             ],
             "shared": true,
             "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "mbid": "md5('copy-shown-songs-group-')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "mbid": "md5('copy-shown-songs-release-')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_mbid": "md5('copy-shown-songs-release-')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_recording_covers",
+            "key": {
+              "recording_mbid": "md5('copy-shown-songs-recording-<1..3>')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_work_originals",
+            "key": {
+              "work_mbid": "md5('copy-shown-songs-work-1')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
           }
         ],
         "reads": {
@@ -119114,7 +119179,7 @@
         "files": [
           {
             "root": "media",
-            "path": "E2E Album Source Ownership */**",
+            "path": "E2E Copy Shown Songs */**",
             "ops": [
               "write",
               "delete"
@@ -119124,8 +119189,8 @@
         "users": [],
         "settings": [
           {
-            "key": "shellLayoutPreferences.artistTreeFolded (web_desktop)",
-            "table": "app.user_client_layout_preferences",
+            "key": "appearance palette (solid-black)",
+            "table": "app.user_appearance_preferences",
             "scope": "account:worker",
             "ops": [
               "update"

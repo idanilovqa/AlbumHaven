@@ -155,19 +155,21 @@ for (const client of clients) {
   });
 }
 
-const focusedIn = (page) => page.evaluate(() => document.activeElement?.closest('#app-confirm-modal, #utility-modal')?.id || document.activeElement?.tagName);
+const focusedIn = (page) => page.evaluate(() => document.activeElement?.closest('#repair-confirm-modal, #utility-modal')?.id || document.activeElement?.tagName);
 
 test('a window found open together with the one under it takes the focus from a control of the lower one', async ({ page }) => {
   await openRules(page);
   const revert = page.locator(cases[0].button);
   await revert.focus();
   await expect(revert).toBeFocused();
-  // A window that opens without choosing a control of its own.
-  await page.evaluate(() => { document.getElementById('app-confirm-modal').hidden = false; });
-  await expect.poll(() => focusedIn(page)).toBe('app-confirm-modal');
+  // The confirmation, which stands above Settings, opens without choosing a control of its own.
+  await page.evaluate(() => { document.getElementById('repair-confirm-modal').hidden = false; });
+  await expect.poll(() => focusedIn(page)).toBe('repair-confirm-modal');
 });
 
 test('a redraw that removes the focused control leaves the keyboard with the window at the next key', async ({ page }) => {
+  // Wider than a phone's pages, which keep their own focus.
+  await page.setViewportSize({ width: 1280, height: 860 });
   await openRules(page);
   const revert = page.locator(cases[0].button);
   await revert.focus();

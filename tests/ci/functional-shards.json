@@ -4051,7 +4051,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
-      "case": "FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a phone, and a tap still switches tabs",
+      "case": "FTC-MBID-086 the next album opens at the top after one was scrolled down, on desktop and on a phone",
       "area": "album-details",
       "suite": "playback-utilities"
     },
@@ -4059,7 +4059,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
-      "case": "FTC-MBID-086 the next album opens at the top after one was scrolled down, on desktop and on a phone",
+      "case": "FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a phone, and a tap still switches tabs",
       "area": "album-details",
       "suite": "playback-utilities"
     },

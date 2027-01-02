@@ -139,6 +139,57 @@ def test_a_start_up_refusal_with_no_stored_rows_hands_the_replay_to_the_owner(mo
     assert "before editing tags" in app.library_state["last_error"]
 
 
+def test_a_library_change_during_start_up_readiness_hands_the_journal_to_the_owner(monkeypatch):
+    """Another writer's commit refuses the batch being replayed. Nothing is wrong with the library and nobody has to
+    do anything, so the status shows no error."""
+    from music_app.services import state
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    def conflict(_config, **_kwargs):
+        raise GalleryPublicationConflict("Library sources changed during scoped publication; retry reconciliation.")
+
+    requests = []
+    monkeypatch.setattr(state, "ensure_relation_projection_ready", conflict)
+    app = SimpleNamespace(config={}, library_state={}, logger=logging.getLogger("test"),
+                          relation_reconciliation=SimpleNamespace(request=lambda: requests.append(True)))
+
+    with pytest.raises(relations.RelationReconciliationRequired):
+        state.ensure_runtime_relation_projection_ready(app)
+
+    assert requests == [True]
+    assert app.library_state["relation_projection_rebuild_reason"] == "reconciliation_required"
+    assert not app.library_state.get("last_error") and "relation_projection_failure" not in app.library_state
+
+
+def test_a_library_change_during_the_queued_drain_hands_the_journal_to_the_owner(monkeypatch):
+    from music_app.services import gallery_projection_postgres, relation_reconciliation, scoped_relation_projection
+
+    def conflict(_config, **_kwargs):
+        raise gallery_projection_postgres.GalleryPublicationConflict("Library sources changed")
+
+    requests = []
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready", conflict)
+    monkeypatch.setattr(relation_reconciliation, "request_relation_reconciliation", requests.append)
+
+    assert gallery_projection_postgres.drain_journaled_relations({"made": "up"})["reconciliation_requested"]
+    assert requests == [{"made": "up"}]
+
+
+def test_a_library_change_while_readiness_runs_again_is_replayed_too_after_a_wait():
+    """Readiness cannot hand it to this owner then: the owner is running."""
+    readiness, waits = [], []
+    owner = _owner([True, True], None, waits)
+
+    def reconciled():
+        readiness.append(True)
+        if len(readiness) == 1:
+            raise relations.RelationReconciliationRequired("Library sources changed")
+
+    owner._reconciled = reconciled
+    owner._run()
+    assert readiness == [True, True] and waits == [30.0]
+
+
 def test_a_parked_owner_is_never_requested_again_in_this_process():
     """No loop once parked: neither a later save's hand-over nor a readiness check runs it again."""
     from music_app.services import relation_reconciliation

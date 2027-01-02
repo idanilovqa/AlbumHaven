@@ -42,6 +42,8 @@ def session_pool_class(pool_class):
             super().__init__(**options)
 
         def putconn(self, conn) -> None:
+            # The return, and so the mark, stays on this thread. A pool with a `reset` function would return the
+            # connection on a worker, and its replacement would open at once again.
             self._returning.now = True
             try:
                 super().putconn(conn)
@@ -72,18 +74,19 @@ def session_pool_class(pool_class):
             AddConnection(self)._run(self)  # on this worker, so the next one waits until it is open
             self.run_task(task)
 
-        def _fill_one_now(self) -> None:
+        def _fill_one_now(self) -> bool:
             with self._places_lock:
                 if not self._empty_places:
-                    return
+                    return False
                 self._empty_places.popleft()
             self.run_task(AddConnection(self))
+            return True
 
         def _maybe_grow_pool(self) -> None:
-            # The pool calls this for a lease that found no connection. A full pool would not grow for it: it counts
-            # the empty places.
-            self._fill_one_now()
-            super()._maybe_grow_pool()
+            # The pool calls this for a lease that found no connection. An empty place is filled before the pool grows:
+            # one lease needs one connection, and a full pool, which counts its empty places, would not grow at all.
+            if not self._fill_one_now():
+                super()._maybe_grow_pool()
 
         def check(self) -> None:
             self._fill_one_now()  # asked for by a lease on a pool that has no live connection left

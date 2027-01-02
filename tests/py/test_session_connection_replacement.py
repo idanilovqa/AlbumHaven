@@ -116,9 +116,13 @@ def test_a_lease_that_finds_none_has_one_opened_at_once(driver):  # noqa: F811
     with _listener(), foreground_requests.foreground_request():
         _save()
         assert _idle() == 0
+        opened = driver.attempts
         started = time.monotonic()
         _save()
         assert time.monotonic() - started < 0.5
+        time.sleep(0.3)
+        assert driver.attempts == opened + 2, "one for each of the save's two leases"
+        assert _pool().get_stats()["pool_size"] == 3, "and the pool did not grow for them"
 
 
 def test_a_full_pool_with_empty_places_still_serves_at_once(driver):  # noqa: F811

@@ -459,6 +459,11 @@ cursor: pointer;
 /* As a Button label: the capitals, not the font box, are centred; min-height keeps the switch's size. */
 text-box: trim-both cap alphabetic;
 }
+/* Light: a light step of the text's own colour over whatever the switch lies on, so the unselected word stays readable
+   on a light page and in a dialog that a light palette keeps dark. */
+:root[data-appearance-mode='light'] .ui-text-switch--full { background: color-mix(in srgb, var(--appearance-ink, var(--text)) 10%, transparent); }
+/* This palette's muted word is too pale for so small a text on its light page. */
+:root[data-appearance-palette='parchment-pine'] :is(.ui-text-switch__option, .ui-text-switch--compact) { color: color-mix(in srgb, var(--appearance-ink) 70%, var(--appearance-muted)); }
 :root .ui-text-switch__option { border: 0 !important; }
 :root .ui-text-switch--compact { flex: 0 0 auto; border: 1px solid var(--appearance-line, var(--border)) !important; }
 :root :is(.ui-text-switch__option, .ui-text-switch--compact):not(:disabled):not([aria-pressed="true"]):hover { color: var(--appearance-ink, var(--text)); }

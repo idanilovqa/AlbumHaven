@@ -120129,6 +120129,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "the unselected word of a text switch is readable in every light palette, on a page, in a dialog and on a phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-unselected-word-of-a-text-switch-is-readable-in-every-light-palette-on-a-page-in-a-dialog-and-on-a-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/looseTracksFoundRowBlink.spec.js",
     "case": "the found track row blinks exactly twice, 1.2 s each, and then shows no highlight",
     "profile": null,

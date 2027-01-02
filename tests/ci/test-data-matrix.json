@@ -128331,6 +128331,37 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-091 an album titled by its own name joins the album titled as their release as its second disc, headed by that name, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-two-discs-of-one-release"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "an-album-under-its-own-name-joins-the-album-titled-as-the-release",
+      "second-disc-headed-by-its-albums-own-name",
+      "second-disc-songs-numbered-from-one",
+      "rescan-brings-no-second-card",
+      "log-history-names-the-joined-disc",
+      "pictures-in-solid-black-at-both-widths"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-091",
+      "filesystemCopy": "media/cases/ftc-mbid-091"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/discJoinTime.functional.spec.js",
     "case": "FTC-MBID-078 two folders the matcher finds to be the two discs of one release become one card on the open gallery page, with no half-joined frame between",
     "profile": "functional-core",

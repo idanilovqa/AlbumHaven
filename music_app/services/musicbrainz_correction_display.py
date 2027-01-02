@@ -139,6 +139,9 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             changed = [track] if track is not None else []
         else:
             changed = _same_song(placed.get((_number(correction["disc_number"]), _number(correction["track_number"]))))
+            if field == "file":
+                # A broken file names only its place and is one file: never its sound copy in another folder too.
+                changed = changed[-1:]
         for track in changed:
             if field == "file":  # A broken file proposed for deletion: listed apart until it is removed.
                 track["display_local_only"] = True

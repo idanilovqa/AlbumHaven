@@ -59,6 +59,7 @@ from music_app.services.artist_credits import deduplicate_repeated_album_artist_
 from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services import mixed_track_list
+from music_app.services.empty_local_album_retirement import KEPT_WITHOUT_SONGS_SQL as _KEPT_WITHOUT_SONGS_SQL
 from music_app.services.musicbrainz_cover_credits_postgres import TRACK_COVERS_SQL
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
@@ -14022,12 +14023,9 @@ def _artist_musicbrainz_projection_joins_sql(
                 select 1 from library.album_bonus_joins joins
                 where joins.library_id = identity_album.library_id and joins.bonus_album_key = identity_album.album_key
                   and joins.state = 'joined' and joins.applied_at is not null)
-              -- Nor an album kept, empty, for songs renamed onto another album's name (local_album_song_returns).
-              and not exists (
-                select 1 from library.local_album_song_returns awaited
-                where awaited.library_id = identity_album.library_id and awaited.album_key = identity_album.album_key
-                  and not awaited.origin_only
-                  and not exists (select 1 from library.local_tracks own where own.album_id = identity_album.id))
+              -- Nor an album kept without songs for songs renamed onto another album's name (0994).
+              and not {_KEPT_WITHOUT_SONGS_SQL.format(
+                  library_id="identity_album.library_id", album_key="identity_album.album_key")}
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true
@@ -14276,6 +14274,9 @@ def _root_gallery_page_rows_sql(*, named_artists: bool = False, facts: frozenset
            and library.local_artists.id = featured.artist_id
           where library.local_albums.id = any(%(gallery_album_ids)s::bigint[])
             and ({_visible_album_clause("library.local_albums")})
+            -- Not an album kept without songs (0994): its card goes with its songs, whatever is published yet.
+            and not {_KEPT_WITHOUT_SONGS_SQL.format(
+                library_id="library.local_albums.library_id", album_key="library.local_albums.album_key")}
             {artist_clause}
         )
         select

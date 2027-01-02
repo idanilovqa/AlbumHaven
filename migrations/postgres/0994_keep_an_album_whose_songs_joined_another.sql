@@ -9,10 +9,14 @@
 -- A song that leaves an album which keeps other songs is no foreign song where it goes. Only where it came from
 -- is kept then (origin_only): renamed back, it is its album's own again, and no row is kept for it.
 --
+-- An album kept so holds no song, and no list of albums may show it. That fact is stored for the lists, which
+-- read no song: one row per album kept without songs (local_albums_without_songs), written where the album is
+-- kept and deleted by the gallery publication of an album that holds songs again.
+--
 -- The row is kept and read by empty_local_album_retirement. No stored row changes here: albums emptied before
 -- this migration were retired then and stay so.
 --
--- Rollback: drop the table. Rows kept empty by it are then retired by the next change that names them.
+-- Rollback: drop both tables. Rows kept empty by it are then retired by the next change that names them.
 create table if not exists library.local_album_song_returns (
   library_id bigint not null,
   album_key text not null,
@@ -33,16 +37,30 @@ create index if not exists local_album_song_returns_track_idx
 comment on table library.local_album_song_returns is
   'Songs that left an album for one that already held songs; while one is still there, their album''s row is kept.';
 
-revoke all on table library.local_album_song_returns from public;
+create table if not exists library.local_albums_without_songs (
+  library_id bigint not null,
+  album_key text not null,
+  created_at timestamptz not null default now(),
+  primary key (library_id, album_key),
+  foreign key (library_id, album_key) references library.local_albums(library_id, album_key)
+    on update cascade on delete cascade
+);
+comment on table library.local_albums_without_songs is
+  'Albums kept without songs for songs that joined another album; no list of albums shows one.';
+
+revoke all on table library.local_album_song_returns, library.local_albums_without_songs from public;
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'album_haven_readonly') then
-    grant select on table library.local_album_song_returns to album_haven_readonly;
+    grant select on table library.local_album_song_returns, library.local_albums_without_songs
+      to album_haven_readonly;
   end if;
   if exists (select 1 from pg_roles where rolname = 'album_haven_app') then
-    grant select, insert, update, delete on table library.local_album_song_returns to album_haven_app;
+    grant select, insert, update, delete on table library.local_album_song_returns,
+      library.local_albums_without_songs to album_haven_app;
   end if;
   if exists (select 1 from pg_roles where rolname = 'album_haven_migrator') then
-    grant select, insert, update, delete on table library.local_album_song_returns to album_haven_migrator;
+    grant select, insert, update, delete on table library.local_album_song_returns,
+      library.local_albums_without_songs to album_haven_migrator;
   end if;
 end $$;

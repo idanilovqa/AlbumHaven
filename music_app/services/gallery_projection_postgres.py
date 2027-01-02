@@ -12,6 +12,7 @@ from threading import Lock
 from psycopg.types.json import Jsonb
 
 from music_app.services import foreground_requests
+from music_app.services.empty_local_album_retirement import forget_albums_holding_songs_again
 from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
 from music_app.services.keyset_pages import pages_by_key
 from music_app.services.library_roots import library_category_slugs
@@ -233,6 +234,8 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
         targets = [(header, expected, dict(header["view_state"])) for header, expected in targets]
         if not targets:
             return []
+        # Before anything is read to publish: an album of this batch that holds a song again is shown again.
+        forget_albums_holding_songs_again(connection, album_ids)
         # Every candidate row once, unfiltered by category; each header's visible albums then come from the
         # same visibility predicate the membership query applies, with that header's category set.
         rows = connection.execute(
@@ -398,6 +401,7 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     from music_app.services import library_browse_postgres as browse
     from music_app.services.relation_projection_postgres import json_by_item
 
+    forget_albums_holding_songs_again(connection)
     missing_rows = repository._load_missing_album_rows(connection=connection)
     differing = []
     for header in headers:
@@ -980,6 +984,8 @@ def _servable_previous_scope_keys():
 def _publish_gallery_projection_on_connection(
     connection, context, view_state, snapshot,
 ):
+    # A publication of the whole library: every album that holds a song again is shown again.
+    forget_albums_holding_songs_again(connection)
     if context.get("incremental_membership"):
         state = {key: view_state.get(key) for key in ("gallery_scope", "visible_library_categories")}
         row = _first(connection.execute("""

@@ -2067,8 +2067,6 @@ def test_every_sign_in_asset_carries_the_live_token_and_is_cached_until_the_next
         "/static/css/runtime/alert-components.css",
         "/static/css/scrollbar.css",
         "/static/css/startup-progress.css",
-        # The form's logo, and the start screen's.
-        "/static/images/album-haven-cloud-vinyl.png",
         "/static/images/album-haven-cloud-vinyl.png",
         "/static/js/login.js",
         "/static/js/startup-progress.js",

@@ -213,7 +213,7 @@ class OpeningWithoutServerTest {
 
     /**
      * FTC-SHELL-030: with the server gone, "Can't connect to the server" shows with Retry. Held down,
-     * only the button's record changes, by its arrow's turn: no fill, no border, no highlight of the
+     * only the button's record changes, by growing: no fill, no border, no highlight of the
      * browser's. Once the server is back, a tap asks it at once and the library opens.
      *
      * The page is the real one, with the library already open; the test puts its start screen up as a
@@ -228,17 +228,17 @@ class OpeningWithoutServerTest {
         showFailedStart(app)
         val button = phone.placeOnScreen(phone.screen(app), RETRY)
         val record = phone.placeOnScreen(phone.screen(app), "$RETRY .ui-icon")
-        // The arrow's tip leaves its picture's corner a little while it turns.
-        val turning = Rect(record).apply { inset(-record.width() / 16, -record.width() / 16) }
+        // The pressed record grows by a fifth, a tenth on each side.
+        val grown = Rect(record).apply { inset(-record.width() / 8, -record.width() / 8) }
         val ground = appColour(app)
         val resting = phone.picture("retry-resting")
         assertColour("the button's ground at rest", ground, resting.inside(button))
 
         val (held, heldGround) = heldPicture(app, button)
         assertEquals("the button's ground while held down", hex(ground), hex(heldGround))
-        val turned = changedPixels(record, resting, held)
-        assertTrue("a press shows on the record: $turned pixels changed", turned > record.width())
-        assertEquals("pixels around the record changed by the press", 0, changedAround(button, resting, held, turning))
+        val changed = changedPixels(record, resting, held)
+        assertTrue("a press shows on the record: $changed pixels changed", changed > record.width())
+        assertEquals("pixels around the record changed by the press", 0, changedAround(button, resting, held, grown))
         assertTrue("the press taken back asked nothing", phone.visible(app, RETRY, "Retry"))
 
         // Shown anew, its own next check of the server is 10 s away: what asks it now is the tap.

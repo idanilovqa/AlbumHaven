@@ -49,14 +49,15 @@
     0 0 6px color-mix(in srgb, var(--startup-progress-fill) 90%, transparent),
     0 0 16px color-mix(in srgb, var(--startup-progress-fill) 55%, transparent);
 }
-/* A load that failed: black, the logo, the reason and its button under one another, whatever the account's palette. */
+/* A load that failed: black, the reason and its button under one another, whatever the account's palette. */
 .startup-progress:has(> [data-startup-error]:not([hidden])) { background: #000; }
 /* :not([hidden]): this rule is as specific as `.startup-progress [hidden]` and comes later, so without it
    the message and its button showed under the bar on every load. */
 .startup-progress [data-startup-error]:not([hidden]) {
   display: grid; justify-items: center; max-width: 100%; color: #fff; text-align: center;
+  /* Above the middle of the screen; less so on a low one. */
+  padding-bottom: min(118px, 14vh);
 }
-.startup-progress-logo { width: 96px; height: auto; margin-bottom: 28px; }
 .startup-progress-info { width: 28px; height: 28px; margin-bottom: 10px; color: #55c7ff; }
 .startup-progress [data-startup-error] h1 { font-size: 1.125rem; font-weight: 700; text-wrap: balance; }
 .startup-progress [data-startup-error] p { margin: 6px 0 16px; color: #b8b8b8; font-size: 0.875rem; text-wrap: balance; }

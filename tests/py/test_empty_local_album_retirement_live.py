@@ -779,9 +779,10 @@ def _cover_notification_keys(fixture):
             "select task_key from ops.cover_lookup_tasks where task_key like 'lookup-%' or task_key like 'archived-%'")}
 
 
-def test_live_an_album_kept_for_its_songs_keeps_its_cover_outcomes(watcher_repair_inventory):
-    """The album's row stays while its songs are on the album they joined, and so does what was found for its
-    cover. (A retired album's outcomes go with it: the backfill test below and the kept row's own retirement.)"""
+def test_live_an_album_kept_for_its_songs_keeps_its_cover_outcomes_and_notification(watcher_repair_inventory):
+    """The album's row stays while its songs are on the album they joined, and so do what was found for its
+    cover and its Cover Look Up notification: the album that was joined takes neither. (A retired album's
+    outcomes go with it: the backfill test below and the kept row's own retirement.)"""
     fixture = watcher_repair_inventory
     joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
     fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
@@ -792,13 +793,13 @@ def test_live_an_album_kept_for_its_songs_keeps_its_cover_outcomes(watcher_repai
     _edit_album_tag(fixture, joined, "Lantern Field")
 
     assert _cover_outcome_album_ids(fixture) == {source_id, kept_id}
-    # The save moves the merged album's notification onto the album it joined, so none is left pointing at it.
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        album_keys = {row["album_key"] for row in connection.execute(
-            "select album_key from ops.cover_lookup_tasks where task_key like 'lookup-%'")}
-        kept_key = connection.execute(
-            "select album_key from library.local_albums where id = %s", (kept_id,)).fetchone()["album_key"]
-    assert album_keys == {kept_key}
+        album_of = {row["task_key"]: row["album_key"] for row in connection.execute(
+            "select task_key, album_key from ops.cover_lookup_tasks where task_key like 'lookup-%'")}
+        key_of = {row["id"]: row["album_key"] for row in connection.execute(
+            "select id, album_key from library.local_albums where id = any(%s)", ([source_id, kept_id],))}
+    assert album_of == {f"lookup-{album_id}": key_of[album_id] for album_id in (source_id, kept_id)}, (
+        "a notification moved to the album its songs joined")
 
 
 def test_live_backfill_finally_deletes_cover_outcomes_of_albums_already_gone(watcher_repair_inventory):

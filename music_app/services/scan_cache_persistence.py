@@ -3552,8 +3552,12 @@ class PostgresScanCacheAdapter:
                 for row in destination_credits:
                     connection.execute(_upsert_local_album_featured_artist_sql(), row)
             rebind = None
+            # Not onto another album that was there before the save: the renamed album's row is kept for its
+            # songs, and its Cover Look Up notification stays with it, like its cover.
+            joins_a_stored_album = (
+                source_album_id != destination_album_id and not result.get("inserted_destination_album"))
             if (
-                rebind_cover_lookup_tasks and source_album_id
+                rebind_cover_lookup_tasks and source_album_id and not joins_a_stored_album
                 and source_album_track_file_count == input_path_count
             ):
                 rebind = {

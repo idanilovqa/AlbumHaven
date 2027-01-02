@@ -401,6 +401,8 @@ def joined_albums(
             "title": str((albums.get(destination) or {}).get("title") or ""),
             "emptied_keys": [key_of[album_id] for album_id in sorted(sources)],
             "moved_paths": sorted(path for album_id in sources for path in by_source[album_id]),
+            # The destination is an album that was there before this save, first of ``album_keys``.
+            "onto_stored": destination < _NEW_ALBUM_IDS,
         })
     return joins
 

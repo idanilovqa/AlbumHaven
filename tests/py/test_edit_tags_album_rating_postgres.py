@@ -14,6 +14,7 @@ from tests.py.test_edit_tags_rating_choice_postgres import (  # noqa: F401 (live
     _rate,
     _ratings,
     _rule,
+    anew,
     joined,
     watcher_repair_inventory,
 )
@@ -63,34 +64,54 @@ def test_live_a_cleared_rating_stays_cleared_when_a_scan_reads_the_files_rating(
     assert _ratings(joined)[joined.joining] == (None, "user"), "the scan brought the file's rating back"
 
 
-def test_live_a_typed_rating_on_a_join_asks_nothing_and_the_carry_never_overwrites_it(joined):
+def _save_typed(joined, rating):
     """The save task's order: the typed rating held on every joined album right after the inventory lock, so the
-    join drops nothing, then written last on the album the tracks end in."""
+    join drops nothing, then written last on the album the tracks end in. Returns the plan the check gave."""
     from music_app.services.edit_tags_rating_choice import confirm_in_transaction, hold_in_transaction
     from music_app.services.scan_cache_persistence import SaveTransactionHook
 
-    _rate(joined, {joined.kept: 6, joined.joining: 9})
     previous, updated = _entries(joined.edited, joined.changes)
-    typed = {path: 8 for path in updated}
+    typed = {path: rating for path in updated}
     plan = _rule(joined).check(account_id=joined.account_id, previous_entries=previous, updated_entries=updated,
                                changed_fields=set(joined.changes), choice=None, typed_ratings=typed)
-
     writer, written = _writer(joined), []
 
     def last(connection):
-        confirm_in_transaction(connection, plan, written)
+        if plan:
+            confirm_in_transaction(connection, plan, written)
         writer.write(typed, connection=connection)
 
     joined.fixture.adapter.persist_structural_tag_edit(
         changed_paths=set(updated), previous_file_entries=previous, updated_file_entries=updated,
         changed_field_names=set(joined.changes), rebuild_relation_projection=True,
-        before_commit=SaveTransactionHook(lambda connection: written.extend(hold_in_transaction(connection, plan)),
-                                          last))
+        before_commit=SaveTransactionHook(
+            lambda connection: written.extend(hold_in_transaction(connection, plan) if plan else ()), last))
+    return plan
+
+
+def test_live_a_typed_rating_on_a_join_asks_nothing_and_the_carry_never_overwrites_it(anew):
+    _rate(anew, {anew.kept: 6, anew.joining: 9})
+
+    assert _save_typed(anew, 8), "the typed rating was not taken as the choice"
+
+    destination = _keys_by_path(anew.fixture)[anew.edited[0]["path"]]
+    assert _keys_by_path(anew.fixture)[anew.edited[1]["path"]] == destination
+    assert _ratings(anew) == {destination: (8, "user")}
+    assert _entries_of(anew, "album_rating_dropped") == []
+    assert len(_entries_of(anew, "album_rating_chosen")) == 1 and _set_entries(anew) == []
+
+
+def test_live_a_typed_rating_on_songs_renamed_onto_an_album_that_holds_songs_rates_that_album_only(joined):
+    """Nothing is chosen for such a save, so the typed rating is written once, on the album the songs end in; the
+    renamed album's own rating stays with its row, kept for its songs."""
+    _rate(joined, {joined.kept: 6, joined.joining: 9})
+
+    assert _save_typed(joined, 8) is None
 
     assert _keys_by_path(joined.fixture)[joined.edited[0]["path"]] == joined.kept
-    assert _ratings(joined) == {joined.kept: (8, "user")}
+    assert _ratings(joined) == {joined.kept: (8, "user"), joined.joining: (9, "file_tag_scan")}
     assert _entries_of(joined, "album_rating_dropped") == []
-    assert len(_entries_of(joined, "album_rating_chosen")) == 1 and _set_entries(joined) == []
+    assert _entries_of(joined, "album_rating_chosen") == [] and len(_set_entries(joined)) == 1
 
 
 def test_live_an_edit_of_two_albums_rates_each_album_its_tracks_are_in(joined):

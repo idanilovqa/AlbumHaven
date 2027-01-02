@@ -1,6 +1,9 @@
 """Which rating stays when an Edit Tags save joins albums.
 
 A save joins albums when it leaves an album with no tracks, all of them going to one album (``joined_albums``).
+Only albums that end with the save are asked about: those emptied into a new album, or into a stored one that
+holds no songs. Songs renamed onto an album that holds songs of its own change no rating: that album keeps its
+own, and their album's row is kept, empty, with its rating, for the songs to come back to.
 When this account rates the joined albums differently, the save asks which rating to keep before any file is
 written (``check``, the same 409 and dialog as Combine). The choice is written inside the structural save's own
 transaction, before any track moves or album retires (``hold_in_transaction``), once this account's ratings are
@@ -156,6 +159,11 @@ class EditTagsRatingChoice:
                 if len(set(rating_of.values()) - {None}) < 2:
                     continue
                 read = {row["album_key"]: row for row in connection.execute(_ALBUMS_SQL, parameters)}
+                if join.get("onto_stored") and int((read.get(keys[0]) or {}).get("tracks") or 0):
+                    # Songs renamed onto an album that holds songs of its own bring it nothing: it keeps its
+                    # rating, and theirs stays with their album, kept for them (empty_local_album_retirement).
+                    # So there is nothing to choose, and a typed rating goes to the album the songs end in.
+                    continue
                 copies = [self._copy(key, read.get(key) or {}, rating_of.get(key)) for key in keys]
                 typed = [typed_ratings[path] for path in join["moved_paths"] if path in typed_ratings]
                 if typed:

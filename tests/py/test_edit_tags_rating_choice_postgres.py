@@ -1,7 +1,9 @@
 """Edit Tags asks which rating to keep when a save joins albums, on real Postgres.
 
 An album is joined only when the save leaves it with no tracks, all of them going to one album: an album that
-already exists, or a new one that two or more emptied albums make. Tracks that split off ask nothing. The choice is
+already exists, or a new one that two or more emptied albums make. Tracks that split off ask nothing. Only albums
+that end with the save are asked about: songs renamed onto an album that holds songs of its own ask nothing and
+change no rating, as that album keeps its own and theirs stays with their album, kept for them. The choice is
 checked against this account's ratings once more inside the structural save's own transaction, before any album
 retires, and written there; a rating changed in between writes no choice, so the destination keeps the rating it
 has. The emptied albums' rows go with the albums (their foreign key cascades).
@@ -101,6 +103,32 @@ def joined(watcher_repair_inventory):  # noqa: F811 - fixture
                            library_id=owner["id"], kept=keys[seeded[0]["path"]], joining=keys[edited[0]["path"]])
 
 
+def _owned(fixture, edited, changes, kept, joining):
+    keys = _keys_by_path(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
+                                   " where name = 'Local Library'").fetchone()
+    return SimpleNamespace(fixture=fixture, edited=edited, changes=changes, account_id=owner["account_id"],
+                           library_id=owner["id"], kept=keys[kept[0]["path"]], joining=keys[joining[0]["path"]])
+
+
+@pytest.fixture
+def anew(watcher_repair_inventory):  # noqa: F811 - fixture
+    """Two albums the save empties into one new album, the join that asks: ``kept`` and ``joining`` are the two."""
+    fixture = watcher_repair_inventory
+    seeded, edited, changes, _expected = _two_emptied_into_a_new_album(fixture)
+    fixture.seed(*seeded)
+    return _owned(fixture, edited, changes, edited[:1], edited[1:])
+
+
+def _not_all_saved(fixture):
+    """As ``anew``, with a second track on the second album: left unsaved, that album is not emptied after all."""
+    first = _album(fixture, "A", "Loud Winter", titles=ONE_TRACK)
+    second = _album(fixture, "B", "Cold Spring", titles=(("Fifth Song", 200), ("Sixth Song", 180)))
+    fixture.seed(*first, *second)
+    return _owned(fixture, first + second, {"album": "New Harbor"}, first, second), second[1]["path"]
+
+
 def _rate(joined, ratings, account_id=None, provenance="file_tag_scan"):
     with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
         for key, rating in ratings.items():
@@ -154,11 +182,12 @@ def _save(joined, plan, *, tags=None, unsaved=()):
     for entry in (*previous.values(), *updated.values()):
         entry.update(tags or {})
     written = []
+    hook = SaveTransactionHook(lambda connection: written.extend(hold_in_transaction(connection, plan)),
+                               lambda connection: confirm_in_transaction(connection, plan, written))
     joined.fixture.adapter.persist_structural_tag_edit(
         changed_paths=set(updated), previous_file_entries=previous, updated_file_entries=updated,
         changed_field_names=set(joined.changes), rebuild_relation_projection=True,
-        before_commit=SaveTransactionHook(lambda connection: written.extend(hold_in_transaction(connection, plan)),
-                                          lambda connection: confirm_in_transaction(connection, plan, written)))
+        **({"before_commit": hook} if plan else {}))  # a save that asked nothing has no choice to hold
     return _keys_by_path(joined.fixture)[joined.edited[0]["path"]]
 
 
@@ -239,7 +268,9 @@ def test_live_a_save_no_second_rating_can_meet_pays_one_keyed_read_and_never_the
 
 
 @pytest.mark.parametrize("stored", ["as saved", "other title", "other key"])
-def test_live_a_second_rating_is_found_by_the_destinations_key_and_by_its_title(joined, monkeypatch, stored):
+def test_live_a_second_rating_on_an_album_that_holds_songs_is_found_and_asks_nothing(joined, monkeypatch, stored):
+    """The one statement finds the second rating by the destination's key and by its title; the whole question,
+    worked out once, then asks nothing: the album the songs are renamed onto holds songs of its own."""
     with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
         if stored == "other title":
             connection.execute("update library.local_albums set title = 'Another Name' where album_key = %s",
@@ -250,58 +281,53 @@ def test_live_a_second_rating_is_found_by_the_destinations_key_and_by_its_title(
                 " returning album_key", (joined.kept,)).fetchone()["album_key"]
     _rate(joined, {joined.kept: 6, joined.joining: 8})
 
-    assert _asked_by_the_route(joined, monkeypatch) == ([6, 8], 1)
+    assert _asked_by_the_route(joined, monkeypatch) == (None, 1)
 
 
-def test_live_the_chosen_rating_commits_with_the_join_and_this_account_keeps_one_entry(joined):
+def test_live_songs_renamed_onto_an_album_that_holds_songs_ask_nothing_and_change_no_rating(joined):
     listener = _account(joined.fixture)
     _rate(joined, {joined.kept: 6, joined.joining: 8})
     _rate(joined, {joined.joining: 4}, account_id=listener)
 
-    payload, plan = _choose(joined, joined.joining)
-    assert sorted(copy["rating"] for copy in payload["copies"]) == [6, 8]
-    assert _ratings(joined)[joined.kept] == (6, "file_tag_scan"), "asking wrote a rating"
-    destination = _save(joined, plan)
+    assert _check(joined) is None, "the save asked which rating to keep"
+    destination = _save(joined, None)
 
     assert destination == joined.kept
-    assert _ratings(joined) == {joined.kept: (8, CHOSEN_PROVENANCE)}, "the emptied album's row was left"
-    # Owed after Grouping's _log_dropped_ratings is merged: with it active, still this one entry.
-    assert _rating_entries(joined) == ["Rating chosen"], "the user was told twice about one choice"
-    # Another account's rating of the emptied album is carried as the join always carried it.
-    assert _ratings(joined, listener)[joined.kept] == (4, "file_tag_scan")
+    # The album keeps its own rating; the renamed album's stays with its row, kept for its songs.
+    assert _ratings(joined) == {joined.kept: (6, "file_tag_scan"), joined.joining: (8, "file_tag_scan")}
+    assert _rating_entries(joined) == [], "a rating was chosen or dropped"
+    assert _ratings(joined, listener) == {joined.joining: (4, "file_tag_scan")}, "another account's rating moved"
 
 
-def test_live_a_rating_changed_after_the_check_writes_no_choice_and_the_destination_keeps_its_own(joined):
-    _rate(joined, {joined.kept: 6, joined.joining: 8})
-    _payload, plan = _choose(joined, joined.joining)
-    _rate(joined, {joined.kept: 3}, provenance="user")
+def test_live_the_chosen_rating_commits_with_the_join_and_this_account_keeps_one_entry(anew):
+    listener = _account(anew.fixture)
+    _rate(anew, {anew.kept: 6, anew.joining: 8})
+    _rate(anew, {anew.joining: 4}, account_id=listener)
 
-    _save(joined, plan)
+    payload, plan = _choose(anew, anew.joining)
+    assert sorted(copy["rating"] for copy in payload["copies"]) == [6, 8]
+    assert _ratings(anew)[anew.kept] == (6, "file_tag_scan"), "asking wrote a rating"
+    destination = _save(anew, plan)
 
-    # The emptied album's row goes with it (and, with the retirement's hook merged, is logged as dropped).
-    assert _ratings(joined) == {joined.kept: (3, "user")}
-    assert _chosen_entries(joined) == []
+    assert _keys_by_path(anew.fixture)[anew.edited[1]["path"]] == destination
+    assert _ratings(anew) == {destination: (8, CHOSEN_PROVENANCE)}, "an emptied album's row was left"
+    assert _rating_entries(anew) == ["Rating chosen"], "the user was told twice about one choice"
+    # Another account's rating of an emptied album is carried as the join always carried it.
+    assert _ratings(anew, listener)[destination] == (4, "file_tag_scan")
 
 
-def test_live_two_albums_emptied_into_a_new_album_take_the_chosen_rating(watcher_repair_inventory):
-    fixture = watcher_repair_inventory
-    seeded, edited, changes, _expected = _two_emptied_into_a_new_album(fixture)
-    fixture.seed(*seeded)
-    keys = _keys_by_path(fixture)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
-                                   " where name = 'Local Library'").fetchone()
-    first, second = keys[edited[0]["path"]], keys[edited[1]["path"]]
-    joined = SimpleNamespace(fixture=fixture, edited=edited, changes=changes, account_id=owner["account_id"],
-                             library_id=owner["id"], kept=first, joining=second)
-    _rate(joined, {first: 5, second: 9})
+def test_live_a_rating_changed_after_the_check_writes_no_choice(anew):
+    _rate(anew, {anew.kept: 6, anew.joining: 8})
+    _payload, plan = _choose(anew, anew.joining)
+    _rate(anew, {anew.kept: 3}, provenance="user")
 
-    _payload, plan = _choose(joined, second)
-    destination = _save(joined, plan)
+    destination = _save(anew, plan)
 
-    assert _keys_by_path(fixture)[edited[1]["path"]] == destination
-    assert _ratings(joined) == {destination: (9, CHOSEN_PROVENANCE)}
-    assert len(_chosen_entries(joined)) == 1
+    # The join carries ratings as it always has; no rating is written as chosen, and none is logged so.
+    ratings = _ratings(anew)
+    assert destination in ratings
+    assert CHOSEN_PROVENANCE not in {provenance for _rating, provenance in ratings.values()}
+    assert _chosen_entries(anew) == []
 
 
 def _rate_discs(joined, ratings):
@@ -319,75 +345,55 @@ def _disc_ratings(joined):
             (joined.account_id,))}
 
 
-def test_live_each_disc_keeps_the_chosen_albums_rating_and_a_disc_only_the_other_rates_carries(joined):
-    _rate(joined, {joined.kept: 6, joined.joining: 8})
-    _rate_discs(joined, {(joined.kept, "1"): 7, (joined.joining, "1"): 9, (joined.joining, "2"): 4,
-                         (joined.kept, "3"): 5})
-    _payload, plan = _choose(joined, joined.joining)
+def test_live_each_disc_keeps_the_chosen_albums_rating_and_a_disc_only_the_other_rates_carries(anew):
+    _rate(anew, {anew.kept: 6, anew.joining: 8})
+    _rate_discs(anew, {(anew.kept, "1"): 7, (anew.joining, "1"): 9, (anew.joining, "2"): 4, (anew.kept, "3"): 5})
+    _payload, plan = _choose(anew, anew.joining)
 
-    _save(joined, plan)
+    destination = _save(anew, plan)
 
-    assert _disc_ratings(joined) == {(joined.kept, "1"): 9, (joined.kept, "2"): 4, (joined.kept, "3"): 5}
-    assert len(_chosen_entries(joined)) == 1
-    assert "disc 1: 7" in _chosen_entries(joined)[0], "the replaced disc rating is not named"
-
-
-def test_live_a_tag_rating_on_the_moved_files_never_replaces_the_chosen_one(joined):
-    _rate(joined, {joined.kept: 6, joined.joining: 8})
-    _payload, plan = _choose(joined, joined.joining)
-
-    _save(joined, plan, tags={"album_rating": 3})
-
-    assert _ratings(joined) == {joined.kept: (8, CHOSEN_PROVENANCE)}
+    assert _disc_ratings(anew) == {(destination, "1"): 9, (destination, "2"): 4, (destination, "3"): 5}
+    assert len(_chosen_entries(anew)) == 1
+    assert "disc 1: 7" in _chosen_entries(anew)[0], "the replaced disc rating is not named"
 
 
-def _joining_two_tracks(fixture):
-    kept = _album(fixture, "One", PLAIN)
-    joining = _album(fixture, "Two", "Loud Winter", titles=(("Fourth Song", 190), ("Fifth Song", 200)))
-    return kept, joining
+def test_live_a_tag_rating_on_the_moved_files_never_replaces_the_chosen_one(anew):
+    _rate(anew, {anew.kept: 6, anew.joining: 8})
+    _payload, plan = _choose(anew, anew.joining)
+
+    destination = _save(anew, plan, tags={"album_rating": 3})
+
+    assert _ratings(anew) == {destination: (8, CHOSEN_PROVENANCE)}
 
 
 def test_live_a_join_one_of_whose_moved_files_is_not_saved_keeps_both_ratings_and_logs_nothing(
         watcher_repair_inventory):
-    fixture = watcher_repair_inventory
-    kept, joining = _joining_two_tracks(fixture)
-    fixture.seed(*kept, *joining)
-    keys = _keys_by_path(fixture)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
-                                   " where name = 'Local Library'").fetchone()
-    joined = SimpleNamespace(fixture=fixture, edited=joining, changes={"album": PLAIN},
-                             account_id=owner["account_id"], library_id=owner["id"],
-                             kept=keys[kept[0]["path"]], joining=keys[joining[0]["path"]])
+    joined, unsaved = _not_all_saved(watcher_repair_inventory)
     _rate(joined, {joined.kept: 6, joined.joining: 8})
     _payload, plan = _choose(joined, joined.joining)
 
-    _save(joined, plan, unsaved={joining[1]["path"]})
+    _save(joined, plan, unsaved={unsaved})
 
-    assert _keys_by_path(fixture)[joining[1]["path"]] == joined.joining, "the unsaved file left its album"
-    assert _ratings(joined) == {joined.kept: (6, "file_tag_scan"), joined.joining: (8, "file_tag_scan")}
+    assert _keys_by_path(joined.fixture)[unsaved] == joined.joining, "the unsaved file left its album"
+    ratings = _ratings(joined)
+    assert sorted(ratings.values()) == [(6, "file_tag_scan"), (8, "file_tag_scan")]
+    assert ratings[joined.joining] == (8, "file_tag_scan")
     assert _chosen_entries(joined) == []
 
 
 def test_live_a_rating_changed_after_the_check_of_a_join_not_made_stays_as_it_is(watcher_repair_inventory):
-    fixture = watcher_repair_inventory
-    kept, joining = _joining_two_tracks(fixture)
-    fixture.seed(*kept, *joining)
-    keys = _keys_by_path(fixture)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
-                                   " where name = 'Local Library'").fetchone()
-    joined = SimpleNamespace(fixture=fixture, edited=joining, changes={"album": PLAIN},
-                             account_id=owner["account_id"], library_id=owner["id"],
-                             kept=keys[kept[0]["path"]], joining=keys[joining[0]["path"]])
+    joined, unsaved = _not_all_saved(watcher_repair_inventory)
     _rate(joined, {joined.kept: 6, joined.joining: 8})
     _payload, plan = _choose(joined, joined.joining)
     _rate(joined, {joined.kept: 3}, provenance="user")
 
-    _save(joined, plan, unsaved={joining[1]["path"]})
+    _save(joined, plan, unsaved={unsaved})
 
-    assert _keys_by_path(fixture)[joining[0]["path"]] == joined.kept, "the save did not complete"
-    assert _ratings(joined) == {joined.kept: (3, "user"), joined.joining: (8, "file_tag_scan")}
+    keys = _keys_by_path(joined.fixture)
+    assert keys[joined.edited[0]["path"]] == keys[joined.edited[1]["path"]], "the save did not complete"
+    ratings = _ratings(joined)
+    assert sorted(ratings.values()) == [(3, "user"), (8, "file_tag_scan")]
+    assert ratings[joined.joining] == (8, "file_tag_scan")
     assert _chosen_entries(joined) == []
 
 
@@ -396,22 +402,22 @@ def test_live_of_two_joins_in_one_save_only_the_complete_one_keeps_its_choice(wa
     from music_app.services.scan_cache_persistence import SaveTransactionHook
 
     fixture = watcher_repair_inventory
-    first_kept, first_joining = _album(fixture, "One", PLAIN), _album(fixture, "Two", "Loud Winter",
-                                                                       titles=ONE_TRACK)
-    second_kept = _album(fixture, "Three", "Cold Spring", artist="Other Artist", titles=(("Sixth Song", 180),))
-    second_joining = _album(fixture, "Four", "Warm Field", artist="Other Artist",
-                            titles=(("Seventh Song", 170), ("Eighth Song", 160)))
-    fixture.seed(*first_kept, *first_joining, *second_kept, *second_joining)
+    first = [_album(fixture, "A", "Loud Winter", titles=ONE_TRACK),
+             _album(fixture, "B", "Cold Spring", titles=(("Fifth Song", 200),))]
+    second = [_album(fixture, "C", "Warm Field", artist="Other Artist", titles=(("Sixth Song", 180),)),
+              _album(fixture, "D", "Far Field", artist="Other Artist",
+                     titles=(("Seventh Song", 170), ("Eighth Song", 160)))]
+    fixture.seed(*first[0], *first[1], *second[0], *second[1])
     keys = _keys_by_path(fixture)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
                                    " where name = 'Local Library'").fetchone()
     joined = SimpleNamespace(fixture=fixture, account_id=owner["account_id"], library_id=owner["id"])
-    k1, j1, k2, j2 = (keys[album[0]["path"]] for album in (first_kept, first_joining, second_kept, second_joining))
+    k1, j1, k2, j2 = (keys[album[0]["path"]] for album in (*first, *second))
     _rate(joined, {k1: 6, j1: 8, k2: 3, j2: 9})
-    previous = {entry["path"]: dict(entry) for entry in (*first_joining, *second_joining)}
-    updated = {**{entry["path"]: {**entry, "album": PLAIN} for entry in first_joining},
-               **{entry["path"]: {**entry, "album": "Cold Spring"} for entry in second_joining}}
+    previous = {entry["path"]: dict(entry) for album in (*first, *second) for entry in album}
+    updated = {**{entry["path"]: {**entry, "album": "New Harbor"} for album in first for entry in album},
+               **{entry["path"]: {**entry, "album": "New Meadow"} for album in second for entry in album}}
     rule = _rule(joined)
 
     def check(choice):
@@ -427,7 +433,7 @@ def test_live_of_two_joins_in_one_save_only_the_complete_one_keeps_its_choice(wa
     plan = check(answers)
     assert len(plan["joins"]) == 2
 
-    unsaved = second_joining[1]["path"]
+    unsaved = second[1][1]["path"]
     saved = {path: entry for path, entry in updated.items() if path != unsaved}
     written = []
     fixture.adapter.persist_structural_tag_edit(
@@ -437,29 +443,24 @@ def test_live_of_two_joins_in_one_save_only_the_complete_one_keeps_its_choice(wa
                                           lambda connection: confirm_in_transaction(connection, plan, written)))
 
     ratings = _ratings(joined)
-    assert ratings[k1] == (8, CHOSEN_PROVENANCE) and j1 not in ratings
-    assert (ratings[k2], ratings[j2]) == ((3, "file_tag_scan"), (9, "file_tag_scan"))
+    made = _keys_by_path(fixture)[first[0][0]["path"]]
+    assert ratings[made] == (8, CHOSEN_PROVENANCE) and j1 not in ratings
+    assert ratings[j2] == (9, "file_tag_scan")
+    assert sorted(value for key, value in ratings.items() if key not in (made, j2)) == [(3, "file_tag_scan")]
     assert len(_chosen_entries(joined)) == 1
 
 
 def test_live_a_join_with_disc_ratings_not_made_after_all_leaves_every_disc_row_as_it_was(watcher_repair_inventory):
-    fixture = watcher_repair_inventory
-    kept, joining = _joining_two_tracks(fixture)
-    fixture.seed(*kept, *joining)
-    keys = _keys_by_path(fixture)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
-                                   " where name = 'Local Library'").fetchone()
-    joined = SimpleNamespace(fixture=fixture, edited=joining, changes={"album": PLAIN},
-                             account_id=owner["account_id"], library_id=owner["id"],
-                             kept=keys[kept[0]["path"]], joining=keys[joining[0]["path"]])
+    joined, unsaved = _not_all_saved(watcher_repair_inventory)
     _rate(joined, {joined.kept: 6, joined.joining: 8})
-    discs = {(joined.kept, "1"): 7, (joined.joining, "1"): 9, (joined.joining, "2"): 4}
-    _rate_discs(joined, discs)
+    _rate_discs(joined, {(joined.kept, "1"): 7, (joined.joining, "1"): 9, (joined.joining, "2"): 4})
     _payload, plan = _choose(joined, joined.joining)
 
-    _save(joined, plan, unsaved={joining[1]["path"]})
+    _save(joined, plan, unsaved={unsaved})
 
-    assert _disc_ratings(joined) == discs, "a disc row changed or was added for a join that was not made"
-    assert _ratings(joined) == {joined.kept: (6, "file_tag_scan"), joined.joining: (8, "file_tag_scan")}
+    discs = _disc_ratings(joined)
+    assert sorted(discs.values()) == [4, 7, 9], "a disc row changed or was added for a join that was not made"
+    assert {key: rating for key, rating in discs.items() if key[0] == joined.joining} == {
+        (joined.joining, "1"): 9, (joined.joining, "2"): 4}
+    assert sorted(_ratings(joined).values()) == [(6, "file_tag_scan"), (8, "file_tag_scan")]
     assert _chosen_entries(joined) == []

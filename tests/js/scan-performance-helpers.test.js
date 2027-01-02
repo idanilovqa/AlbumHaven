@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  attachScanStatusRequests,
   buildScanSampleMetrics,
   buildFolderMilestoneText,
   createScanStatusSampler,
@@ -25,6 +26,30 @@ test('folder milestone text formats measured throughput and rejects incomplete s
     },
   }, 100), '100 folders in 2000 ms, 50.0 folders/s, ETA 18.3s');
   assert.equal(buildFolderMilestoneText({ folders100Ms: 0 }, 100), '');
+});
+
+test('only a failed case keeps its status requests, one line each, without the rest of the answer', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-status-requests-'));
+  const samplesPath = path.join(root, 'status.jsonl');
+  const attached = [];
+  const attach = async (name, { body }) => attached.push([name, body]);
+  const status = { scan_in_progress: true, scan_phase: 'discovering', scan_current: 'not for the record' };
+  try {
+    fs.writeFileSync(samplesPath, `${JSON.stringify({
+      recordedAtEpochMs: 1466, startedAtEpochMs: 1000, durationMs: 466, status,
+    })}\n{"recordedAtEpochMs":2,"event":"error","error":"not for the record"}\n{"unfin`);
+    await attachScanStatusRequests({ status: 'passed', expectedStatus: 'passed', attach }, samplesPath);
+    assert.deepEqual(attached, []);
+    await attachScanStatusRequests({ status: 'failed', expectedStatus: 'passed', attach }, samplesPath);
+    assert.deepEqual(attached, [['scan-status-requests.txt', [
+      'started (UTC), ms until answered, scan running, phase',
+      '00:00:01.000 466 true discovering', 'sampler error', 'unfinished line',
+    ].join('\n')]]);
+    await attachScanStatusRequests({ status: 'failed', expectedStatus: 'passed', attach }, path.join(root, 'gone.jsonl'));
+    assert.equal(attached[1][1], 'The status requests could not be read: ENOENT');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('terminal scan status assertion enforces exact idle counts and an empty error', () => {

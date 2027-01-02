@@ -1406,3 +1406,154 @@ test('references that never answer stop holding the row after fifteen seconds', 
 
   assert.equal(asked, 2);
 });
+
+// One song whose file is gone (moved, renamed by a tag save, or on a drive that is off) must not stop the
+// others. The server answers it without a reference; a request for gone songs alone is refused with 404.
+function goneSongHarness(gone, queueTracks = tracks) {
+  const harness = createHarness({
+    refs: body => (body.tracks.every(track => gone.has(track.path || track.cueSegmentRef)) ? null : {
+      protocol: 1,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      tracks: body.tracks.map((track) => {
+        const identity = track.path || track.cueSegmentRef;
+        const index = queueTracks.findIndex(item => item.path === identity);
+        return gone.has(identity) ? { clientKey: track.clientKey, playbackRef: null }
+          : { clientKey: track.clientKey, playbackRef: `ref-${index}`, resumeToken: `resume-${index}` };
+      }),
+    }),
+  });
+  const { context } = harness;
+  const issue = context.fetch;
+  context.fetch = async (url, init) => {
+    const response = await issue(url, init);
+    return url === '/playback/refs' && await response.json() === null
+      ? { ok: false, status: 404, json: async () => ({}) } : response;
+  };
+  context.state.player.playbackQueue = { tracks: queueTracks, currentIndex: 0 };
+  // The page's own queue steps, and the player that follows them.
+  const queueSource = fs.readFileSync(path.join(runtimeDir, 'tag-editor-and-optimistic-updates.js'), 'utf8').replace(/\r\n/g, '\n');
+  for (const name of ['nextQueuedPlace', 'peekNextQueuedTrack', 'getNextQueuedTrack']) {
+    const source = queueSource.match(new RegExp(`^function ${name}\\([\\s\\S]*?\\n}\\n`, 'm'));
+    if (source) vm.runInContext(source[0], context);
+  }
+  context.resolveNextPlaybackContextQueue = () => null;
+  context.setCurrentPlayerTrack = track => { context.state.player.current = track; };
+  context.unplayable = [];
+  context.showUnplayablePlayerTrack = track => { context.unplayable.push(track.path); };
+  return { ...harness, gone };
+}
+const loadedTitles = bridge => commands(bridge, 'playback.loadQueue').map(load => load.payload.items.map(item => item.title));
+
+test('a gone song in the middle of the queue is passed: the chosen song plays and the one after it follows', async () => {
+  const { api, bridge, context } = goneSongHarness(new Set([tracks[1].path]));
+  context.state.player.current = tracks[0];
+  const role = await api.start(tracks[0]);
+  assert.equal(role.track, tracks[0]);
+  assert.deepEqual(loadedTitles(bridge), [['Signal A', 'Signal C']]);
+  assert.equal(commands(bridge, 'playback.loadQueue')[0].payload.currentIndex, 0);
+  assert.deepEqual(context.unplayable, []);
+
+  // The page agrees with Android on what comes next, so it does not send the queue again.
+  assert.equal(context.peekNextQueuedTrack(), tracks[2]);
+  await api.continuity(context.peekNextQueuedTrack());
+  assert.equal(commands(bridge, 'playback.loadQueue').length, 1);
+  assert.equal(context.getNextQueuedTrack(), tracks[2]);
+  assert.equal(context.state.player.playbackQueue.currentIndex, 2);
+  assert.deepEqual(context.state.player.playbackQueue.tracks, tracks, 'the gone song keeps its place in the queue');
+});
+
+test('a CUE track whose key changed is passed as any other gone song', async () => {
+  const cue = { path: 'cue:old-key', cueSegmentRef: 'cue:old-key', title: 'Old key' };
+  const { api, bridge, context } = goneSongHarness(new Set([cue.path]), [tracks[0], cue, tracks[2]]);
+  context.state.player.current = tracks[0];
+  await api.start(tracks[0]);
+  assert.deepEqual(loadedTitles(bridge), [['Signal A', 'Signal C']]);
+  assert.equal(context.peekNextQueuedTrack(), tracks[2]);
+});
+
+test('references that expired after a day come back for the songs still there, at the heard place', async () => {
+  const { api, bridge, context, gone } = goneSongHarness(new Set());
+  context.state.player.current = tracks[0];
+  await api.start(tracks[0]);
+  bridge.event('playback.state', state(1, 'playing', 42000));
+  gone.add(tracks[1].path);
+  bridge.event('playback.referenceExpired', state(1, 'error', 42000, 0));
+  await settle();
+  assert.deepEqual(loadedTitles(bridge).at(-1), ['Signal A', 'Signal C']);
+  assert.equal(commands(bridge, 'playback.loadQueue').at(-1).payload.positionMs, 42000);
+  assert.deepEqual(context.unplayable, []);
+});
+
+test('a gone song before the chosen one moves the place of the chosen one in the queue Android gets', async () => {
+  const { api, bridge } = goneSongHarness(new Set([tracks[0].path]));
+  await api.start(tracks[2]);
+  assert.deepEqual(loadedTitles(bridge), [['Signal B', 'Signal C']]);
+  assert.equal(commands(bridge, 'playback.loadQueue')[0].payload.currentIndex, 1);
+  assert.equal(api.native.index, 1);
+});
+
+test('a gone song asked for alone leaves the queue whose references are held', async () => {
+  const { api, bridge, gone } = goneSongHarness(new Set());
+  await api.start(tracks[0]);
+  api.native.refs.delete(tracks[1].path);
+  gone.add(tracks[1].path);
+  await api.start(tracks[2]);
+  assert.deepEqual(loadedTitles(bridge).at(-1), ['Signal A', 'Signal C']);
+});
+
+test('a queue change around a playing song reaches Android although a gone song stands between', async () => {
+  const added = { ...tracks[2], path: 'C:/Music/Android Acceptance/04 Signal D.flac', src: '/track?id=3', title: 'Signal D' };
+  const queueTracks = [...tracks, added];
+  const { api, bridge, context } = goneSongHarness(new Set([tracks[1].path]), queueTracks);
+  context.state.player.current = tracks[0];
+  await api.start(tracks[0]);
+  context.state.player.playbackQueue.tracks = [tracks[0], tracks[1], added, tracks[2]];
+  assert.equal(context.peekNextQueuedTrack(), added);
+  let leftOutWhenDrawn = null;
+  context.updatePlayerUi = () => { leftOutWhenDrawn = [...api.native.leftOut]; };
+  await api.continuity(added);
+  assert.equal(leftOutWhenDrawn?.length, 1, 'the player is drawn again once the songs left out are known');
+  const [, changed] = commands(bridge, 'playback.loadQueue');
+  assert.deepEqual(changed.payload.items.map(item => item.title), ['Signal A', 'Signal D', 'Signal C']);
+  assert.equal(changed.payload.keepCurrent, true);
+});
+
+test('the last song of a queue whose end is gone ends the playback instead of starting the gone one', async () => {
+  const { api, bridge, calls, context } = goneSongHarness(new Set([tracks[2].path]));
+  context.state.player.current = tracks[1];
+  await api.start(tracks[1]);
+  bridge.event('playback.state', state(1, 'ended', 180000, 1));
+  await settle();
+  assert.equal(calls.find(([name]) => name === 'ended')[1].startNextTrackPath, '');
+});
+
+test('a song that is back plays from its old place at the next start', async () => {
+  const { api, bridge, context, gone } = goneSongHarness(new Set([tracks[1].path]));
+  context.state.player.current = tracks[0];
+  await api.start(tracks[0]);
+  gone.clear();
+  await api.start(tracks[0]);
+  assert.deepEqual(loadedTitles(bridge).at(-1), ['Signal A', 'Signal B', 'Signal C']);
+  assert.equal(context.peekNextQueuedTrack(), tracks[1]);
+});
+
+test('a chosen song that is gone says so, as in a browser, and starts nothing', async () => {
+  const { api, bridge, context } = goneSongHarness(new Set([tracks[1].path]));
+  await api.start(tracks[0]);
+  await assert.rejects(api.start(tracks[1]), /Playback track is unavailable/);
+  assert.deepEqual(context.unplayable, [tracks[1].path]);
+  assert.equal(commands(bridge, 'playback.loadQueue').length, 1);
+  // The song before it stops, as a browser's does, so the player does not turn back to it.
+  assert.equal(commands(bridge, 'playback.stop').length, 1);
+  assert.equal(api.native.ownerIntent, false);
+});
+
+test('a saved song restored without playing keeps Play, and a later start clears the message', async () => {
+  const { api, context, gone } = goneSongHarness(new Set(tracks.map(track => track.path)));
+  await assert.rejects(api.start(tracks[0], { autoplay: false }), /Playback track is unavailable/);
+  assert.deepEqual(context.unplayable, []);
+  gone.clear();
+  context.state.player.unplayableTrackPath = tracks[0].path;
+  await api.start(tracks[0]);
+  assert.equal(context.state.player.unplayableTrackPath, '');
+});

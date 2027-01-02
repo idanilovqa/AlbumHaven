@@ -1122,12 +1122,17 @@ class ProductionStatusFileSampler:
         try:
             with self.samples_path.open("a", encoding="utf-8", buffering=1) as stream:
                 while not self._stop.is_set():
+                    started_at = time.time()
+                    started = time.perf_counter()
                     try:
                         payload = self._read_status()
+                        duration_ms = round((time.perf_counter() - started) * 1000)
                         self._observed_response = True
                         consecutive_transient_errors = 0
                         stream.write(json.dumps({
                             "recordedAtEpochMs": int(time.time() * 1000),
+                            "startedAtEpochMs": int(started_at * 1000),
+                            "durationMs": duration_ms,
                             "status": payload,
                         }, separators=(",", ":")) + "\n")
                     except (urllib.error.URLError, TimeoutError, ConnectionError):

@@ -24,14 +24,15 @@ PATCH_STATEMENT = "library.patch_gallery_membership("
 
 
 class _RaceBeforePatch:
-    """The replay's connection: right before its first membership patch, another writer commits."""
+    """The replay's connection: right before its first membership patch (or ``before``), another writer commits."""
 
-    def __init__(self, connection, race):
+    def __init__(self, connection, race, before=PATCH_STATEMENT):
         self._connection = connection
         self._race = race
+        self._before = before
 
     def execute(self, query, *args, **kwargs):
-        if self._race is not None and PATCH_STATEMENT in str(query):
+        if self._race is not None and self._before in str(query):
             race, self._race = self._race, None
             race()
         return self._connection.execute(query, *args, **kwargs)

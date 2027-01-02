@@ -19,6 +19,7 @@ import { startProgramTimes } from '../helpers/programTimes.js';
 
 import {
   createPerformanceCheckpointRecorder,
+  attachScanStatusRequests,
   createScanStatusSampler,
   formatMegabytes,
   sampleMemoryPoint,
@@ -972,12 +973,13 @@ export const test = base.extend({
     await use(Object.freeze({ ...fixture, manifestPath, tracks: Object.freeze(tracks) }));
   },
 
-  scanStatusSampler: async ({}, use) => {
+  scanStatusSampler: async ({}, use, testInfo) => {
     const sampler = createScanStatusSampler();
     try {
       await use(sampler);
     } finally {
       await sampler.stop();
+      await attachScanStatusRequests(testInfo);
     }
   },
 

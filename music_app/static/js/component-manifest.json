@@ -1559,6 +1559,7 @@
         "js/runtime/album-details-components.js",
         "js/runtime/album-track-table.js",
         "js/runtime/alert-components.js",
+        "js/runtime/android-bridge-client.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/client-preferences-helpers.js",
@@ -1718,6 +1719,7 @@
     },
     "js/runtime/compact-player-controller.js": {
       "requires": [
+        "js/runtime/android-bridge-client.js",
         "js/runtime/compact-player-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",

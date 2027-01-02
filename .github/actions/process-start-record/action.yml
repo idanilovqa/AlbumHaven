@@ -1,0 +1,8 @@
+name: Record which programs still start
+description: >-
+  For a failed Windows job: one log line with free memory, process counts and the exit codes of starting cmd, Windows
+  PowerShell and PowerShell 7. Run by the runner's own Node, which still starts when PowerShell 7 does not
+  (0xC0000142 in every later step). It changes no result.
+runs:
+  using: node24
+  main: record.cjs

@@ -92,15 +92,68 @@ def test_a_stop_during_the_wait_ends_the_start_and_reads_nothing(monkeypatch):
     assert not runner._thread.is_alive()
 
 
-def test_every_batch_of_a_pass_steps_aside_for_a_request_in_flight(monkeypatch):
+def _run_of_batches(monkeypatch, batches, before_batch, scan_running=lambda: False):
+    """A run over ``batches`` batches: what it did, in order. ``before_batch(number)`` happens as a pass asks."""
     from music_app.services import foreground_requests
 
-    asides = []
-    monkeypatch.setattr(foreground_requests, "step_aside", lambda: asides.append(1) or 0.0)
-    monkeypatch.setattr(passes, "run_passes", lambda _config, _connection, *, stopped, **_rest: [stopped(), stopped()] == [False, False])
-    runner = passes.GroupingPasses({"ALBUM_HAVEN_APP_DATABASE_URL": "x"}, connect=lambda _url: Connection([]))
-    assert runner.run() is True
-    assert len(asides) == 2
+    events, done = [], []
+
+    class Held(Connection):
+        def __enter__(self):
+            events.append("connected")
+            return self
+
+        def __exit__(self, *_exc):
+            events.append("released")
+            return False
+
+    def run_passes(_config, _connection, *, stopped, **_rest):
+        while len(done) < batches:
+            before_batch(len(done))
+            if stopped():
+                return False
+            done.append(1)
+            events.append("batch")
+        return True
+
+    monkeypatch.setattr(passes, "run_passes", run_passes)
+    monkeypatch.setattr(foreground_requests, "wait_for_requests_and_scan",
+                        lambda _stop, _scan_running: events.append("waited"))
+    runner = passes.GroupingPasses({"ALBUM_HAVEN_APP_DATABASE_URL": "x"}, connect=lambda _url: Held([]),
+                                   scan_running=scan_running)
+    return runner.run(), events
+
+
+def test_a_pass_ends_its_transaction_before_the_run_waits_for_a_request_in_flight(monkeypatch):
+    """It waited for the request with the batch's publication locks taken, which a save's request needs."""
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(foreground_requests, "busy", lambda: True)
+    ready, events = _run_of_batches(monkeypatch, 2, lambda _number: None)
+    assert ready is True
+    assert events == ["connected", "batch", "waited", "batch", "released"], (
+        "one batch after each bounded wait, so steady requests never hold the passes for good")
+
+
+def test_a_run_makes_way_for_a_library_scan_and_goes_on_after_it(monkeypatch):
+    asked = []
+
+    def scan_running():
+        asked.append(1)
+        return len(asked) == 2  # a scan starts after the first batch and has ended after the wait
+
+    ready, events = _run_of_batches(monkeypatch, 3, lambda _number: None, scan_running)
+    assert ready is True
+    assert events == ["connected", "batch", "waited", "batch", "batch", "released"], "on one connection"
+
+
+def test_a_pass_that_ends_not_ready_by_itself_ends_the_run(monkeypatch):
+    opened = []
+    monkeypatch.setattr(passes, "run_passes", lambda *_a, **_k: False)
+    runner = passes.GroupingPasses({"ALBUM_HAVEN_APP_DATABASE_URL": "x"},
+                                   connect=lambda _url: opened.append(1) or Connection([]))
+    assert runner.run() is False
+    assert opened == [1]
 
 
 def test_a_pass_of_an_older_version_or_not_yet_run_is_pending_in_order():

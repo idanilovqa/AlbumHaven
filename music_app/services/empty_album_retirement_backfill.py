@@ -9,7 +9,8 @@ rule, then the automatic cover-provider outcomes and cover-lookup notifications 
 (deleting an album deletes its own since 0431). It walks each in keyed batches by id,
 each batch one transaction under the inventory publication lock, and records its cursors and counts in
 ``library.empty_album_retirement_backfill`` (shown on /status while it runs). Once ``completed_at`` is set it
-never runs again: a start reads that one row and stops.
+never runs again: a start reads that one row and stops. No batch begins beside a request or a library scan: a
+scan's publication takes the same lock and retires the albums it empties itself, so the pass waits for its end.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from collections.abc import Callable, Mapping
 import logging
 import os
 import threading
+from time import perf_counter
 from typing import Any
 
 from music_app.services import foreground_requests
@@ -28,6 +30,8 @@ from music_app.services.relation_projection_postgres import inventory_publicatio
 _LOGGER = logging.getLogger(__name__)
 
 BATCH_SIZE = 500
+# A batch's rest, as long as its work, ends here.
+REST_MAX_SECONDS = 1.0
 # On unless set to 0; the Python test suite turns it off (backfill tests run it directly).
 ENABLED_KEY = "ALBUM_HAVEN_EMPTY_ALBUM_RETIREMENT_ENABLED"
 _IN_FLIGHT_TAG_EDIT_STATUSES = ["prepared", "files_verified"]
@@ -249,17 +253,18 @@ class EmptyAlbumRetirementBackfill:
     """Starts the pass on a thread of its own at app start; it stops at once when the marker is set."""
 
     def __init__(self, config: Mapping[str, object], *, logger: logging.Logger | None = None,
-                 connect: Callable[..., Any] | None = None):
+                 connect: Callable[..., Any] | None = None, scan_running: Callable[[], bool] = lambda: False):
         self._config = config
         self._logger = logger or _LOGGER
-        # One connection for the whole pass, from the maintenance pool.
+        self._scan_running = scan_running
+        # One connection for the whole pass, from the maintenance pool, which is sized for it.
         self._connect = connect or (lambda url: pooled_connection(url, workload=MAINTENANCE_WORKLOAD))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def start(self, *, after_seconds: float = 0) -> None:
-        """The pass begins ``after_seconds`` from now and between requests, so an app start's first pages never
-        compete with it."""
+        """The pass begins ``after_seconds`` from now, between requests and while no scan runs, so neither an app
+        start's first pages nor a scan's start compete with it."""
         enabled = str(self._config.get(ENABLED_KEY, os.environ.get(ENABLED_KEY, "1"))).strip()
         if (enabled == "0" or self._thread is not None or self._config.get("SHARED_LIBRARY_BROWSE_ONLY")
                 or not str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
@@ -271,7 +276,7 @@ class EmptyAlbumRetirementBackfill:
     def _run_when_quiet(self, after_seconds: float) -> None:
         if self._stop.wait(after_seconds):
             return
-        foreground_requests.wait_between_requests(self._stop)
+        foreground_requests.wait_for_requests_and_scan(self._stop, self._scan_running)
         if not self._stop.is_set():
             self.run()
 
@@ -288,25 +293,32 @@ class EmptyAlbumRetirementBackfill:
                 state = connection.execute(_STATE_SQL).fetchone()
                 if state is not None and state["completed_at"] is not None:
                     return True
+                # Ends the read's transaction. Inside it every batch was only a savepoint, and the publication lock
+                # of the first one stayed taken until the pass had finished.
+                connection.commit()
                 self._logger.info("Empty album and artist retirement started.")
                 step = None
-                while not self._stop.is_set() and (batch := retire_batch(connection)) is not None:
+                while not self._stop.is_set():
+                    started = perf_counter()
+                    batch = retire_batch(connection)
+                    if batch is None:
+                        break
                     step = batch
-                    # Between batches, each its own transaction: the next never starts beside a request in flight.
-                    foreground_requests.step_aside()
                     with _PROGRESS_LOCK:
                         _PROGRESS[identity] = step
                     if step["completed"]:
                         break
-                if step is not None:
-                    self._logger.info(
-                        "Empty album and artist retirement %s: CUE tracks retired=%s, albums checked=%s retired=%s, "
-                        "artists checked=%s retired=%s kept=%s, cover outcomes retired=%s",
-                        "finished" if step["completed"] else "paused", step["retired_cue_tracks"],
-                        step["checked"], step["retired"],
-                        step["checked_artists"], step["retired_artists"], step["kept_artists"],
-                        step["retired_cover_outcomes"])
-                return bool(step and step["completed"])
+                    self._stop.wait(min(perf_counter() - started, REST_MAX_SECONDS))
+                    foreground_requests.wait_for_requests_and_scan(self._stop, self._scan_running)
+            if step is not None:
+                self._logger.info(
+                    "Empty album and artist retirement %s: CUE tracks retired=%s, albums checked=%s retired=%s, "
+                    "artists checked=%s retired=%s kept=%s, cover outcomes retired=%s",
+                    "finished" if step["completed"] else "paused", step["retired_cue_tracks"],
+                    step["checked"], step["retired"],
+                    step["checked_artists"], step["retired_artists"], step["kept_artists"],
+                    step["retired_cover_outcomes"])
+            return bool(step and step["completed"])
         except Exception:
             self._logger.warning("Empty album retirement failed; it resumes at the next start.", exc_info=True)
             return False

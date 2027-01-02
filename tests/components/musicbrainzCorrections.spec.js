@@ -2323,6 +2323,100 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
+// The two disc folders of a joined album: each goes to "<year> - <album>/CD<n>" in a folder the user may change.
+const DISC_STAYS = 'This folder also holds another album\'s files, so the disc stays where it is.';
+async function mountDiscFolders(page, viewport, { allowed = ['library.files.move', 'library.filesystem.browse'], second = {} } = {}) {
+  await mount(page, viewport);
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+  await page.evaluate(async ([actions, changed]) => {
+    window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', ...actions].includes(action) };
+    const disc = (number, from, values = {}) => ({ field: 'folder', disc_number: 0, track_number: 0, state: 'pending', mode: 'review',
+      source: 'musicbrainz', kind: 'album_folder', current_value: from, proposed_value: `2002 - Glass Harbour/CD${number}`,
+      local_track_id: 20 + number, move_from: from, move_home: 'X:/Music/Mira Vale', ...values });
+    const albums = [{ album_key: 'glass harbour', album_title: 'Glass Harbour', artist_name: 'Mira Vale', year: 2002,
+      source: 'musicbrainz', release_mbid: '00000000-0000-4000-8000-0000000000c3', track_count: 9,
+      rows: [disc(1, 'Harbour Mornings'), disc(2, 'Harbour Nights', changed)] }];
+    window.sent = [];
+    window.fetch = async (url, options = {}) => {
+      if (options.method) window.sent.push([options.method, url, JSON.parse(options.body)]);
+      return { ok: true, status: 200, json: async () => (options.method === 'PUT' ? { saved: true, folder_name: '.' }
+        : options.method ? { decided: 1 } : { write_count: 0, settings: {}, sections: { applied: { kinds: [], pages: {} },
+          review: { kinds: [{ kind: 'album_folder', albums: 1, rows: 2 }], pages: { album_folder: { albums, next_after: null } } } } }) };
+    };
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  }, [allowed, second]);
+  const group = kindGroup(page, 'album_folder');
+  await expect(group.locator('[data-edits-queue-row]')).toHaveCount(2);
+  return { group, row: (folder) => group.locator('[data-edits-queue-row]').filter({ hasText: folder }),
+    boxes: group.getByRole('textbox', { name: 'Folder to hold the album folder' }) };
+}
+const onScreen = async (page, viewport, parts) => {
+  for (const part of parts) {
+    const box = await part.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+};
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-DISCS: on ${name} each disc folder names the folder it goes to, its album folder and disc fixed after the box, and another folder is saved for that disc`, async ({ page }) => {
+    const { group, row, boxes } = await mountDiscFolders(page, viewport);
+    const rest = group.locator('[data-path-input-suffix]');
+    await expect(boxes).toHaveCount(2);
+    await expect(rest).toHaveText(['/2002 - Glass Harbour/CD1', '/2002 - Glass Harbour/CD2']);
+    for (const at of [0, 1]) await expect(boxes.nth(at)).toHaveValue('X:/Music/Mira Vale');
+    await expect(row('Harbour Nights').getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
+    await onScreen(page, viewport, await group.locator('.edits-queue-move__field').all());
+
+    await boxes.nth(1).fill('Y:/Shelf/Mira Vale');
+    await boxes.nth(1).press('Tab');
+    await expect.poll(() => page.evaluate(() => window.sent.map(([method, url, body]) => [method, url, body.local_track_id, body.parent_path])))
+      .toEqual([['PUT', '/api/musicbrainz/corrections/move-target', 22, 'Y:/Shelf/Mira Vale']]);
+    await expect(boxes.nth(1)).toHaveValue('Y:/Shelf/Mira Vale');
+    await expect(rest.nth(1)).toHaveText('/2002 - Glass Harbour/CD2');
+  });
+
+  test(`EQ-DISCS: on ${name} a disc folder with no folder to go to says so and cannot be approved until one is named`, async ({ page }) => {
+    const { row, boxes } = await mountDiscFolders(page, viewport, { second: { move_home: null } });
+    const approve = row('Harbour Nights').getByRole('button', { name: 'Approve', exact: true });
+    await expect(boxes.nth(1)).toHaveValue('');
+    await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder to hold the album folder');
+    await expect(approve).toBeDisabled();
+    const reason = row('Harbour Nights').getByText('Choose a folder first').filter({ visible: true });
+    await expect(reason).toHaveCount(1);
+    await onScreen(page, viewport, [reason]);
+    await expect(row('Harbour Mornings').getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
+
+    await boxes.nth(1).fill('X:/Music/Mira Vale');
+    await boxes.nth(1).press('Tab');
+    await expect(approve).toBeEnabled();
+    await expect(reason).toHaveCount(0);
+  });
+
+  test(`EQ-DISCS: on ${name} a disc folder that stays because of another album's files says why in its own row, inside the screen`, async ({ page }) => {
+    const { group, row } = await mountDiscFolders(page, viewport, { second: { reason: DISC_STAYS } });
+    const said = row('Harbour Nights').getByRole('status', { name: DISC_STAYS, exact: true }).filter({ visible: true });
+    await expect(said).toHaveCount(1);
+    await onScreen(page, viewport, [said]);
+    await expect(row('Harbour Mornings').getByText(DISC_STAYS)).toHaveCount(0);
+    await expect(row('Harbour Nights').getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
+    await expect(group.locator('[data-edits-queue-move]')).toHaveCount(2);
+  });
+
+  test(`EQ-DISCS: on ${name} disc folders are read but not approved where moving files is not allowed`, async ({ page }) => {
+    const { group, row, boxes } = await mountDiscFolders(page, viewport, { allowed: [] });
+    for (const folder of ['Harbour Mornings', 'Harbour Nights']) {
+      await expect(row(folder).getByText(folder).filter({ visible: true })).toHaveCount(1);
+      await expect(row(folder).getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+    }
+    await expect(boxes).toHaveCount(0);
+    await expect(group).not.toContainText('Move to');
+    await onScreen(page, viewport, [row('Harbour Mornings'), row('Harbour Nights')]);
+  });
+}
+
 async function mountFlatQueue(page, { ready = true, albums = 150 } = {}) {
   await page.evaluate(async ([isReady, total]) => {
     document.querySelector('.utility-modal-dialog').style.height = '800px';

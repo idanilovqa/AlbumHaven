@@ -1554,6 +1554,16 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
             """
         ).format(deletes=deletes)
     )
+    _reset_generated_preview_storage(connection)
+    # Autovacuum decides from per-table counters (rows changed since an analyze, dead and inserted rows) that a
+    # replay starts at zero. Kept, they make autovacuum analyze a later test's half-written tables at a moment a
+    # replayed baseline never would, and a statement then plans for one row (the 15,000-album clone ran for
+    # minutes). This session's own deletes are counted at its commit, so they are committed and flushed first.
+    # The truncate and the counters' reset then share one transaction: its locks keep autovacuum off the tables
+    # until the counters are zero. Committed before that, the empty tables still carried the last test's
+    # changes, and a worker that came by analyzed them, so that the next test found them analyzed with no rows.
+    connection.execute("select pg_catalog.pg_stat_force_next_flush()")
+    connection.commit()
     if truncated:
         connection.execute(
             sql.SQL("truncate table {} restart identity cascade").format(
@@ -1580,14 +1590,7 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     )
     if reanalyzed and not _reanalyze_empty(connection, reanalyzed):
         return "planner statistics (analyze)"
-    _reset_generated_preview_storage(connection)
-    # Autovacuum decides from per-table counters (rows changed since an analyze, dead and inserted rows) that a
-    # replay starts at zero. Kept, they make autovacuum analyze a later test's half-written tables at a moment a
-    # replayed baseline never would, and a statement then plans for one row (the 15,000-album clone ran for
-    # minutes). This session's own deletes are counted at its commit, so they are flushed first, then every
-    # owned table's counters, its indexes' and its TOAST relation's start over.
-    connection.execute("select pg_catalog.pg_stat_force_next_flush()")
-    connection.commit()
+    # Every owned table's counters, its indexes' and its TOAST relation's start over.
     connection.execute(
         """
         with owned as materialized (
@@ -1605,6 +1608,7 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         """,
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
+    connection.commit()
     return None
 
 

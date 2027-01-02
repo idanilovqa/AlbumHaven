@@ -723,7 +723,9 @@ def create_asgi_app():
         # Migration 0431: the one-time retirement of the empty album and artist rows earlier code left behind.
         from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
 
-        _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
+        _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(
+            runtime.config, logger=runtime.logger,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")))
         _app.state.empty_album_retirement_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
         # Migration 0954: the one-time read of the stored files without a length ("Broken Files").
         from music_app.services.audio_read_check_backfill import AudioReadCheckBackfill
@@ -733,7 +735,9 @@ def create_asgi_app():
         # Migration 0464: the one-time grouping passes (regroup, carry, copy labels), once per library.
         from music_app.services.one_time_grouping_passes import GroupingPasses
 
-        _app.state.grouping_passes = GroupingPasses(runtime.config, logger=runtime.logger)
+        _app.state.grouping_passes = GroupingPasses(
+            runtime.config, logger=runtime.logger,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")))
         _app.state.grouping_passes.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
         from music_app.worker import web_runs_background
 

@@ -118,6 +118,48 @@ def test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test(replayed_b
     ), "autovacuum's counters start over, as after a replay"
 
 
+def test_autovacuum_finds_nothing_to_analyze_whenever_a_reset_commits(replayed_baseline, monkeypatch):
+    """A worker may come by at any commit of a reset. Here one does, at each: it analyzes the inventory tables whose
+    counters still hold changes, as autovacuum does past its threshold. The reset leaves them never analyzed."""
+    fixture, replayed = replayed_baseline
+    fixture.seed(fixture.entry("Owner/Left Behind/01.flac", album="Left Behind"))
+    connect, analyzed = isolatedPostgres._connect, []
+
+    def autovacuum():
+        with connect(fixture.setup_url) as worker:
+            due = [row["name"] for row in worker.execute(
+                """
+                select c.oid::regclass::text as name
+                from pg_catalog.pg_class c
+                where c.oid = any(array['library.local_albums', 'library.local_tracks',
+                                        'library.local_track_files']::regclass[])
+                  and pg_catalog.pg_stat_get_mod_since_analyze(c.oid) > 0
+                order by 1
+                """).fetchall()]
+            if due:
+                worker.execute("analyze " + ", ".join(due))
+        analyzed.extend(due)
+
+    def connect_beside_autovacuum(database_url):
+        connection = connect(database_url)
+        commit = connection.commit
+
+        def commit_then_autovacuum():
+            commit()
+            autovacuum()
+
+        connection.commit = commit_then_autovacuum
+        return connection
+
+    _refuse_replay(monkeypatch)
+    with monkeypatch.context() as beside:
+        beside.setattr(isolatedPostgres, "_connect", connect_beside_autovacuum)
+        isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
+
+    assert analyzed, "the seed left changes for autovacuum to act on"
+    assert _owned_state(fixture.setup_url) == replayed
+
+
 @pytest.mark.parametrize(
     "change",
     [

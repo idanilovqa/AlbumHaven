@@ -7,7 +7,9 @@ this version resumes; a ready row of this version is done. Each pass moves its r
 
 The runner (``GroupingPasses``) starts with the app: in worker mode it queues one keyed job, otherwise it runs on a
 thread of its own. A library whose passes are all ready at this version costs one read and queues nothing. It is on
-unless ``ENABLED_KEY`` is 0, and stops between batches; a stopped run resumes at the next start. Its progress is
+unless ``ENABLED_KEY`` is 0, and stops between batches; a stopped run resumes at the next start. A request or a
+library scan also ends a pass between batches, and it resumes once they have ended: a pass asks with its batch's
+publication locks taken, so it gives them back instead of waiting with them. Its progress is
 on the job row (worker mode) or in ``progress`` (shown on /status).
 """
 from __future__ import annotations
@@ -152,10 +154,12 @@ def _enabled(config: Mapping[str, object]) -> bool:
 class GroupingPasses:
     """Starts the passes with the app, once per library (see the module)."""
 
-    def __init__(self, config: Mapping[str, object], *, logger: logging.Logger | None = None, connect=None):
+    def __init__(self, config: Mapping[str, object], *, logger: logging.Logger | None = None, connect=None,
+                 scan_running: Callable[[], bool] = lambda: False):
         self._config = config
         self._logger = logger or _LOGGER
         self._connect = connect
+        self._scan_running = scan_running
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -165,13 +169,13 @@ class GroupingPasses:
         database_url = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
         if self._connect is not None:
             return self._connect(database_url)
-        # One connection for the run, from the maintenance pool: every batch commits on it, and takes only
-        # transaction locks.
+        # One connection for the run, from the maintenance pool, which is sized for it: every batch commits on it and
+        # takes only transaction locks, so it holds nothing while the run waits.
         return leased_connection(database_url, workload=MAINTENANCE_WORKLOAD)
 
     def start(self, *, after_seconds: float = 0) -> None:
         """Checks for pending passes and runs (or queues) them on a thread of its own, so the caller, an app
-        start, reads nothing; the thread begins ``after_seconds`` from now and between requests."""
+        start, reads nothing; the thread begins ``after_seconds`` from now, between requests and while no scan runs."""
         if (not _enabled(self._config) or self._thread is not None
                 or not str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
             return
@@ -182,7 +186,7 @@ class GroupingPasses:
     def _check_and_run(self, after_seconds: float) -> None:
         if self._stop.wait(after_seconds):
             return
-        foreground_requests.wait_between_requests(self._stop)
+        foreground_requests.wait_for_requests_and_scan(self._stop, self._scan_running)
         if self._stop.is_set():
             return
         try:
@@ -214,10 +218,20 @@ class GroupingPasses:
             report: Callable[[str], None] | None = None,
             finished: Callable[[str, float, Mapping[str, object]], None] | None = None) -> bool:
         identity = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
-        def stop_requested() -> bool:
-            # Each pass asks once per batch: a batch never starts beside a request in flight.
-            foreground_requests.step_aside()
+        batch_owed = made_way = False
+
+        def ended() -> bool:
             return self._stop.is_set() or (stopped is not None and stopped())
+
+        def stop_requested() -> bool:
+            # Each pass asks once per batch, its locks taken. One batch after each wait runs whatever requests are in
+            # flight, so steady traffic never holds the passes for good.
+            nonlocal batch_owed, made_way
+            if ended():
+                return True
+            made_way = self._scan_running() or (foreground_requests.busy() and not batch_owed)
+            batch_owed = False
+            return made_way
 
         with _PROGRESS_LOCK:
             _PROGRESS[identity] = "Starting"
@@ -237,8 +251,15 @@ class GroupingPasses:
 
         try:
             with self._connection() as connection:
-                return run_passes(self._config, connection, report=reported, stopped=stop_requested,
-                                  finished=pass_finished)
+                while not ended():
+                    batch_owed, made_way = True, False
+                    ready = run_passes(self._config, connection, report=reported, stopped=stop_requested,
+                                       finished=pass_finished)
+                    if ready or not made_way:
+                        return ready
+                    # The pass rolled its transaction back, and its locks with it, before it returned.
+                    foreground_requests.wait_for_requests_and_scan(self._stop, self._scan_running)
+            return False
         except Exception:
             self._logger.warning("The grouping passes failed; they resume at the next start.", exc_info=True)
             return False

@@ -21780,7 +21780,7 @@
     },
     {
       "id": "py:services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill.run",
-      "action": "Retire, once, in keyed batches of 500 ids, the empty album rows that hold no user decision, then the artists left with no album, track, credit or owner choice, then the automatic cover-provider outcomes of albums already gone (migration 0431), with progress on /status; it begins after the start-up delay and once no request is in flight, and each batch steps aside for a request; a completed pass reads its marker row and stops",
+      "action": "Retire, once, in keyed batches of 500 ids, the empty album rows that hold no user decision, then the artists left with no album, track, credit or owner choice, then the automatic cover-provider outcomes of albums already gone (migration 0431), with progress on /status; it begins after the start-up delay, and no batch begins while a request is in flight or a library scan is starting or running; the pass keeps one connection of the maintenance pool, each batch commits on it and is followed by a rest as long as its work, one second at most; a completed pass reads its marker row and stops",
       "entrypoints": [
         "py:music_app/services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill._run_when_quiet:background:thread"
       ],
@@ -24337,7 +24337,7 @@
     },
     {
       "id": "py:services/one_time_grouping_passes.py#GroupingPasses.run",
-      "action": "Run the one-time grouping passes (regroup, carry, copy labels; 0464) in process: keyed batches by id, each committed with its resume point; the pending check and the passes begin on their own thread after the start-up delay and once no request is in flight, and each batch steps aside for a request; a library with all passes ready reads one row set and stops",
+      "action": "Run the one-time grouping passes (regroup, carry, copy labels; 0464) in process: keyed batches by id, each committed with its resume point; the pending check and the passes begin on their own thread after the start-up delay; they begin and go on only while no library scan is starting or running and, but for one batch after each bounded wait, no request is in flight; one connection of the maintenance pool serves the run, and it holds no transaction or lock while they wait; a library with all passes ready reads one row set and stops",
       "entrypoints": [
         "py:music_app/services/one_time_grouping_passes.py#GroupingPasses._check_and_run:background:thread"
       ],

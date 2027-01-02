@@ -344,6 +344,22 @@ def wait_between_requests(stop=None) -> None:
     wait_until_idle(BACKGROUND_WAIT_SECONDS, stop=stop)
 
 
+# How often a waiting one-time pass looks whether the library scan it waits for has ended.
+SCAN_POLL_SECONDS = 1.0
+
+
+def wait_for_requests_and_scan(stop, scan_running) -> None:
+    """Hold a one-time pass until no request is in flight and no library scan is starting or running. The request that
+    starts a scan marks it before it is answered: a pass that waited for requests alone was let go by that very
+    answer and worked beside the scan's start."""
+    while not stop.is_set():
+        while scan_running() and not stop.wait(SCAN_POLL_SECONDS):
+            pass
+        wait_between_requests(stop)
+        if not scan_running():
+            return
+
+
 class RequestOrStop:
     """A cancellation flag for one background read: set once `stop` is, or once a request is in flight before
     the read `settle`s. The read cancels itself and runs again after the request (11-30)."""

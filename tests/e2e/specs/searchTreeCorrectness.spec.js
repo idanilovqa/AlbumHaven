@@ -565,7 +565,10 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
   });
 
   await stepLogger.step('Restore the manual family selection before validating clear-search retention', async () => {
-    await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
+    await searchToolbarActions.selectArtistAndKeepRememberedGallery(
+      () => navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST),
+      ONE_FAMILY_QUERY,
+    );
     await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
     await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, {
       queryValue: ONE_FAMILY_QUERY,

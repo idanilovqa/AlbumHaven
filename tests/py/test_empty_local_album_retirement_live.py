@@ -675,6 +675,52 @@ def test_live_backfill_retires_every_empty_row_once(watcher_repair_inventory, mo
     assert albums["lantern field"]["id"] in {album["id"] for album in _albums(fixture)}
 
 
+def _lock_free_at_each_wait(fixture, monkeypatch):
+    """Whether another session could take the publication lock, at each wait of a pass."""
+    from music_app.services import foreground_requests
+
+    free = []
+
+    def wait(_stop, _scan_running):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            free.append(connection.execute(
+                "select pg_try_advisory_xact_lock(hashtext('album-haven:local-inventory-publication')) as free"
+            ).fetchone()["free"])
+
+    monkeypatch.setattr(foreground_requests, "wait_for_requests_and_scan", wait)
+    return free
+
+
+def test_live_backfill_leaves_the_publication_lock_free_while_it_waits(watcher_repair_inventory, monkeypatch):
+    """Its first read opened a transaction, and every batch's lock stayed taken until the whole pass had ended."""
+    from music_app.services import empty_album_retirement_backfill as backfill
+
+    fixture = watcher_repair_inventory
+    _empty_rows_left_by_earlier_code(fixture)
+    monkeypatch.setattr(backfill, "BATCH_SIZE", 2)
+    free = _lock_free_at_each_wait(fixture, monkeypatch)
+
+    assert _backfill(fixture) is True
+    assert free == [True] * 5, "after each of the six batches but the last"
+
+
+def test_live_grouping_passes_leave_the_publication_lock_free_while_a_scan_holds_them(
+        watcher_repair_inventory, monkeypatch):
+    from music_app.services.one_time_grouping_passes import GroupingPasses
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*_two_track_album(fixture, "Quiet Harbour", "Lantern Field"))
+    free, asked = _lock_free_at_each_wait(fixture, monkeypatch), []
+
+    def scan_running():
+        asked.append(1)
+        return len(asked) % 2 == 0  # a scan starts after every batch
+
+    runner = GroupingPasses(fixture.config, connect=isolatedPostgres._connect, scan_running=scan_running)
+    assert runner.run() is True
+    assert free and all(free)
+
+
 def test_live_backfill_waits_for_an_in_flight_tag_edit(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     albums = _empty_rows_left_by_earlier_code(fixture)

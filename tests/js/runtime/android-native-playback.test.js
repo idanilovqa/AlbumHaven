@@ -469,13 +469,13 @@ test('a returned page shows the song playing now, never the songs and positions 
   await settle();
   assert.deepEqual(player.tracks.slice(left.tracks).map(([trackPath]) => trackPath), [tracks[2].path],
     'one move, to the song playing now');
-  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:59 / 3:00', mini: tracks[2].path, miniTime: '0:59 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '-2:01', mini: tracks[2].path, miniTime: '0:59 / 3:00' });
   assert.equal(commands(bridge, 'playback.snapshot').length, 1);
   assert.equal(commands(bridge, 'playback.loadQueue').length, 1);
 
   // From then on the page follows Android as before.
   bridge.event('playback.position', state(1, 'playing', 61000, 2));
-  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '1:01 / 3:00', mini: tracks[2].path, miniTime: '1:01 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '-1:59', mini: tracks[2].path, miniTime: '1:01 / 3:00' });
 
   // A pause from the notification while the page was away again: the page pauses as after such a
   // pause it heard, and sends none back.

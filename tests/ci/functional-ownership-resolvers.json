@@ -927,14 +927,6 @@
         ]
       ]
     },
-    "integration.lastfm_play_transfers": {
-      "owner": [
-        [
-          "album_id",
-          "album"
-        ]
-      ]
-    },
     "integration.lastfm_strays": {
       "owner": [
         [

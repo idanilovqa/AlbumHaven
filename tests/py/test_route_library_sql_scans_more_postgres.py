@@ -301,6 +301,18 @@ def _uncounted_song(library) -> None:
                            (library.track_id,))
 
 
+def _counted_album(library) -> None:
+    """The album and its artist have a number: without one the plan reads nothing, or the album, as it pleases."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute(
+            """insert into integration.lastfm_popularity (kind, local_id, plays, estimated, score, score_version)
+               select kind, local_id, 500, false, 50, 1
+               from library.local_albums album
+               cross join lateral (values ('album', album.id), ('artist', album.artist_id)) as counted(kind, local_id)
+               where album.id = %s and counted.local_id is not null
+               on conflict (kind, local_id) do nothing""", (library.album_id,))
+
+
 def _unread_artist(library) -> None:
     """The album's artist has a Last.fm page that was not read for a day."""
     with isolatedPostgres._connect(library.fixture.setup_url) as connection:
@@ -368,6 +380,7 @@ REQUESTS = {
 
 # Uncounted setup before each measured request.
 SETUPS = {
+    "py:routes/api_wave_b_asgi_routes.py#lastfm_listens_read": _counted_album,
     "py:routes/api_wave_b_asgi_routes.py#lastfm_visit_write": _unread_artist,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_choose_match": _played_name,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_match_songs": _played_name,

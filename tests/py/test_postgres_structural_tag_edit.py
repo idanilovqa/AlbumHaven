@@ -2387,7 +2387,11 @@ def test_structural_edit_reports_the_source_album_it_emptied_as_retired(monkeypa
         def execute(self, sql, params=None):
             if "from unnest(%(album_ids)s::bigint[]) as candidate(album_id)" in _normalized_sql(sql):
                 self.executed.append((sql, params))
-                assert params == {"album_ids": [17]}
+                # The same read keeps where the songs came from, for an album that still holds songs.
+                assert params == {"album_ids": [17], "origin_album_ids": [17, 17],
+                                  "origin_new_album_ids": [41, 41], "origin_paths": [
+                                      "C:/Music/Artist/Old Album/01 First.flac",
+                                      "C:/Music/Artist/Old Album/02 Second.flac"]}
                 return FakeCursor([] if source_still_holds_tracks else [{"album_id": 17}])
             return super().execute(sql, params)
 
@@ -2828,7 +2832,10 @@ def test_identity_edit_reports_the_albums_its_merge_retired_and_follows_the_kept
                 }])
             if "as candidate(album_id)" in normalized_sql:
                 self.executed.append((sql, params))
-                assert params == {"album_ids": [17, 41]}
+                assert params == {"album_ids": [17, 41], "origin_album_ids": [17, 17],
+                                  "origin_new_album_ids": [12, 12], "origin_paths": [
+                                      "C:/Music/Artist/Old Album/01 First.flac",
+                                      "C:/Music/Artist/Old Album/02 Second.flac"]}
                 return FakeCursor([{"album_id": 17}, {"album_id": 41}])
             return super().execute(sql, params)
 

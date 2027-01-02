@@ -1034,6 +1034,12 @@ def create_asgi_app():
                     # After the first pages, like the relation warm-up.
                     after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS,
                 )
+                # Albums queued for separation while the application was down are decided now, not beside the
+                # first save.
+                from music_app.services import album_separation_drain
+
+                album_separation_drain.queue_drain_after_start(
+                    runtime.config, after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
                 # Worker mode: the worker hosts both (music_app.worker.kinds); web only wakes the sync.
                 if web_hosts_background:

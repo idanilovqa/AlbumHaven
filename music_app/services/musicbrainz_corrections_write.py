@@ -253,11 +253,12 @@ def album_folder_moves(album: Mapping[str, object],
     album apart moves nothing, nor does one of copies, of another disc or with a song at a taken place
     (``album_folder_rows``' rules): its outside folder's first track and why are added to ``stays``."""
     from music_app.services.album_separation import FOLDER_IS_A_DISC, FOLDER_PLACE_TAKEN, why_folder_stays
-    from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND, folder_base_name
+    from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND, disc_folder_place, folder_base_name
 
     wanted = None if picked is None else {row_identity(row) for row in picked}
+    # A joined disc's folder is moved whole, under the album folder it names (disc_folder_moves), not into this one.
     rows = [row for row in album.get("rows") or () if row.get("kind") == ALBUM_FOLDER_KIND
-            and (wanted is None or row_identity(row) in wanted)]
+            and disc_folder_place(row) is None and (wanted is None or row_identity(row) in wanted)]
     tracks = with_folders(album.get("tracks") or ())
     if not rows or not tracks:
         return []

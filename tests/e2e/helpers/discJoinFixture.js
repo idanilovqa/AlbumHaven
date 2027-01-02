@@ -4,8 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { isRetryableStatusProbeError } from '../actions/appBarActions.js';
+import { authenticatedPageGet } from './authenticatedPageRequest.js';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
-import { holdStructuralSavePersistence } from './structuralSavePollWindowHelpers.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -34,29 +35,6 @@ export const BEHIND = [
   ['Kester Valemont', 'The Milk Train', [['Platform Nine Frost', 22], ['Churn', 26]]],
   ['Lumi Strandvik', 'Birch Telegraph', [['White Relay', 23], ['Snowed Under Ada', 27]]],
 ].map(([artist, album, songs]) => ({ artist, album, songs, year: '1998' }));
-
-// Started while the scan runs. As soon as the scan has stored the two albums, an uncommitted record of each is
-// written, so that the matcher, which asks MusicBrainz first, waits with its own answer for just these two. A lock on
-// the whole table would hold up the scan as well. Taken back on release.
-export const holdJoinDecision = () => holdStructuralSavePersistence({
-  lockSql: `DO $hold$
-    DECLARE held integer; deadline timestamptz := clock_timestamp() + interval '14 seconds';
-    BEGIN
-      LOOP
-        INSERT INTO library.album_bonus_joins (library_id, bonus_album_key, state, reason, bonus_track_ids,
-                                               bonus_signature)
-        SELECT albums.library_id, albums.album_key, 'apart', 'uncertain_match', '{}'::bigint[], 'held by a test'
-        FROM library.local_albums albums JOIN library.local_artists artists ON artists.id = albums.artist_id
-        WHERE artists.name = '${ARTIST}';
-        GET DIAGNOSTICS held = ROW_COUNT;
-        EXIT WHEN held = ${TWO_DISCS.albums.length};
-        IF held > 0 THEN RAISE EXCEPTION 'The scan stored % of the albums', held; END IF;
-        IF clock_timestamp() > deadline THEN RAISE EXCEPTION 'The scan stored no album of the two folders'; END IF;
-        PERFORM pg_sleep(0.02);
-      END LOOP;
-    END $hold$;`,
-  releaseSql: 'ROLLBACK;',
-});
 
 const CONNECT = `
 import json, os, sys, time
@@ -117,6 +95,93 @@ if "applied" not in seen:
     raise RuntimeError(f"The join was not applied while it was watched; seen: {seen}")
 print(json.dumps(seen))
 `;
+
+// Holds the matcher's answer for the two albums: as soon as the scan has stored them, an uncommitted record of each
+// is written, so that the matcher, which asks MusicBrainz first, waits with its own answer for just these two. A lock
+// on the whole table would hold up the scan as well. It looks until it holds both or is told the scan has ended, and
+// then looks once more. Taken back when it is told to release, or when its input closes.
+const HOLD = `${CONNECT}
+import threading
+told = []
+def listen():
+    for line in sys.stdin:
+        told.append(line.strip())
+    told.append("release")
+threading.Thread(target=listen, daemon=True).start()
+artist, wanted = sys.argv[3], int(sys.argv[4])
+with connect() as connection:
+    connection.execute("begin")
+    while True:
+        ended = "ended" in told
+        held = connection.execute("""
+            insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, bonus_track_ids,
+                                                   bonus_signature)
+            select albums.library_id, albums.album_key, 'apart', 'uncertain_match', '{}'::bigint[], 'held by a test'
+            from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
+            where artists.name = %s""", (artist,)).rowcount
+        if held == wanted:
+            break
+        if held or ended or "release" in told:
+            connection.execute("rollback")
+            raise RuntimeError(f"The scan stored {held} of the {wanted} albums of the two folders")
+        time.sleep(0.02)
+    print("HELD", flush=True)
+    while "release" not in told:
+        time.sleep(0.02)
+    connection.execute("rollback")
+`;
+
+// How the scan ended, or null while it runs, by the status the page's scan indicator follows and the rescan itself
+// is waited for with.
+async function scanEnd(page) {
+  let response;
+  try {
+    response = await authenticatedPageGet(page, '/status');
+  } catch (error) {
+    if (!isRetryableStatusProbeError(error)) throw error;
+    return null;
+  }
+  if (!response.ok()) throw new Error(`The scan stopped reporting its status: HTTP ${response.status()}.`);
+  const status = await response.json();
+  if (status.scan_in_progress || status.relations_in_progress || status.roots_reconciling) return null;
+  return [status.scan_outcome, status.last_error].filter(Boolean).join(': ') || 'ended';
+}
+
+// Started while the scan runs; returns once the two albums are stored and held. It follows the scan itself: when
+// the scan has ended without both albums, it fails saying how many were stored and how the scan ended.
+export async function holdJoinDecision(page) {
+  const holder = startOnLibrary(HOLD, [ARTIST, String(TWO_DISCS.albums.length)]);
+  const { child } = holder;
+  let failure = null;
+  const exited = holder.then(() => {}, (error) => {
+    failure = String(error.stderr || '').trim().split(/\r?\n/u).at(-1) || error.message;
+  });
+  const held = new Promise((resolve) => {
+    child.stdout.on('data', (chunk) => { if (String(chunk).includes('HELD')) resolve('held'); });
+  });
+  // The holder ends by itself once told; a write to one that has ended is nothing to report.
+  child.stdin.on('error', () => {});
+  const close = async () => { child.stdin.end('release\n'); await exited; };
+  const release = async () => {
+    await close();
+    if (failure) throw new Error(`The matcher's answer was not held to its release: ${failure}.`);
+  };
+  let end = null;
+  try {
+    for (;;) {
+      const state = await Promise.race([held, exited.then(() => 'exited'),
+        new Promise((resolve) => { setTimeout(resolve, 250, 'running'); })]);
+      if (state === 'held') return { release, dispose: release };
+      if (state === 'exited') {
+        throw new Error(`The matcher's answer was not held: ${failure}${end ? `; the scan's outcome: ${end}` : ''}.`);
+      }
+      if (end === null && (end = await scanEnd(page)) !== null) child.stdin.write('ended\n');
+    }
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
 
 function startOnLibrary(script, args) {
   resolveIsolatedE2ESetupConnection(String(process.env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL || '').trim());

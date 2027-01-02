@@ -448,3 +448,83 @@ def test_the_apps_own_sheet_is_read_by_its_files_path_and_its_record_follows_the
     assert (row["cue_path"], row["audio_path"], bytes(row["content"])) == (
         str(folder / "Opening.cue"), str(folder / "Opening.flac"), content.replace(b"01.flac", b"Opening.flac"))
     assert not (folder / "01.cue").exists() and not (folder / "Opening.cue.inactive").exists()
+
+
+def test_a_folder_moved_whole_takes_the_albums_chosen_covers_and_its_cover_before_the_join_along(monkeypatch, tmp_path):
+    # A joined disc's folder moves with everything in it. The album's chosen cover and ordered covers lay in it, and
+    # so did the cover the album showed before the join: each path follows its file, and what the join shows stays
+    # what the row shows, so taking the join apart still gives the old cover back.
+    import hashlib
+    import json
+
+    from music_app.services.disc_folder_moves import folder_file_moves, remove_emptied
+
+    setup_url, *_rest = _seed(monkeypatch)
+    disc, new = tmp_path / "Inbox" / "Harbour Nights", tmp_path / "Mira Vale" / "2002 - Glass Harbour" / "CD2"
+    disc.mkdir(parents=True)
+    (tmp_path / "Mira Vale").mkdir()
+    cover, older = disc / "cover.jpg", disc / "older cover.jpg"
+    cover.write_bytes(b"the chosen picture")
+    older.write_bytes(b"the picture shown before the join")
+    chosen = [{"kind": "local", "path": str(cover)}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.library_id, tracks.album_id from library.local_tracks tracks"
+            " join library.local_albums albums on albums.id = tracks.album_id where albums.album_key = 'rel-cedar'"
+            " order by tracks.track_number limit 2").fetchall()
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active, metadata)"
+            " values (%s, %s, 'main_library', true, '{\"root_id\": \"main\"}'::jsonb) returning id",
+            (tracks[0]["library_id"], str(tmp_path))).fetchone()["id"]
+        songs = []
+        for index, track in enumerate(tracks, start=1):
+            source = disc / f"{index:02} - Song {index}.flac"
+            source.write_bytes(b"audio %d" % index)
+            songs.append({"track_id": int(track["id"]), "path": str(source)})
+            connection.execute("update library.local_tracks set track_key = %s where id = %s", (str(source), track["id"]))
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, relative_path,"
+                " metadata) values (%s, %s, %s, %s, '{}'::jsonb)",
+                (track["id"], root_id, str(source), f"Inbox\\Harbour Nights\\{source.name}"))
+        connection.execute(
+            "update library.local_albums set cover_path = %(cover)s, metadata = metadata || %(fields)s::jsonb"
+            " where id = %(album_id)s",
+            {"cover": str(cover), "album_id": tracks[0]["album_id"], "fields": json.dumps({
+                "cover_selection_origin": "user", "cover_selection_provenance": "explicit",
+                "cover_revision": hashlib.sha256(cover.read_bytes()).hexdigest(), "selected_covers": chosen,
+                "cover_before_join": {"join": "harbour-nights", "cover_path": str(older),
+                                      "fields": {"selected_local_cover_source_path": str(older),
+                                                 "selected_covers": [{"kind": "local", "path": str(older)}]},
+                                      "shown": [str(cover), None, chosen]}})})
+    service = _steps_service(setup_url, tmp_path, [], None)
+    service._count = lambda _moved: None
+    moves = folder_file_moves({"source": str(disc), "target": str(new), "tracks": songs},
+                              [song["path"] for song in songs])
+
+    service.relocate_many(library_id=int(tracks[0]["library_id"]), album_key="rel-cedar", moves=moves, reserved=True)
+    remove_emptied(str(disc))
+
+    def album():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute("select cover_path, metadata from library.local_albums where id = %s",
+                                      (tracks[0]["album_id"],)).fetchone()
+
+    moved = album()
+    there = [{"kind": "local", "path": str(new / "cover.jpg")}]
+    assert not disc.exists() and (new / "cover.jpg").read_bytes() == b"the chosen picture"
+    assert moved["cover_path"] == str(new / "cover.jpg")
+    assert moved["metadata"]["selected_covers"] == there
+    before = moved["metadata"]["cover_before_join"]
+    assert before["shown"] == [str(new / "cover.jpg"), None, there], "still what the row shows: the join can be taken apart"
+    assert before["cover_path"] == str(new / "older cover.jpg")
+    assert before["fields"] == {"selected_local_cover_source_path": str(new / "older cover.jpg"),
+                                "selected_covers": [{"kind": "local", "path": str(new / "older cover.jpg")}]}
+    assert before["join"] == "harbour-nights"
+
+    # Undo: the same files back, and every path with them.
+    back = [{"source": move["target"], "target": move["source"], "track_id": move["track_id"]} for move in moves]
+    service.relocate_many(library_id=int(tracks[0]["library_id"]), album_key="rel-cedar", moves=back, reserved=True)
+    again = album()
+    assert again["cover_path"] == str(cover) and again["metadata"]["selected_covers"] == chosen
+    assert again["metadata"]["cover_before_join"]["shown"] == [str(cover), None, chosen]
+    assert again["metadata"]["cover_before_join"]["cover_path"] == str(older)

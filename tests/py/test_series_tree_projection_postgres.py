@@ -301,3 +301,57 @@ def test_with_the_musicbrainz_worker_off_the_tree_fills_in_the_background_pass_a
         assert connection.execute("select count(*) as marks from library.series_tree_dirty_albums").fetchone()[
             "marks"] == 0
     assert _counts(setup_url)[CORVA] == 2
+
+
+_MARK_AGAIN = ("insert into library.series_tree_dirty_albums (library_id, album_id)"
+               " select library_id, id from library.local_albums where id = %s"
+               " on conflict (library_id, album_id) do update set marked_xid = excluded.marked_xid")
+
+
+def _marked(connection):
+    return [row["album_id"] for row in connection.execute(
+        "select album_id from library.series_tree_dirty_albums order by album_id").fetchall()]
+
+
+def _two_marked_albums(monkeypatch):
+    setup_url, albums = _seed_library(monkeypatch)
+    _backfill(setup_url)
+    first, second = sorted((albums["islet"], albums["rock"]))
+    with isolatedPostgres._connect(setup_url) as connection:
+        for album_id in (first, second):
+            connection.execute(_MARK_AGAIN, (album_id,))
+    return setup_url, first, second
+
+
+def _drainer(setup_url):
+    """A connection whose every transaction is the drain's own, and that fails where it would wait for a row."""
+    connection = isolatedPostgres._connect(setup_url)
+    connection.autocommit = True
+    connection.execute("set lock_timeout = '5s'")
+    return connection
+
+
+def test_a_drain_never_waits_for_a_mark_that_an_open_transaction_holds(monkeypatch):
+    """A save marks its albums in its own order in one transaction. A drain that had cleared one mark and then
+    waited for another, which that save was writing again, stood in the save's way when it marked the first."""
+    setup_url, first, second = _two_marked_albums(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as saver, _drainer(setup_url) as drainer:
+        saver.execute(_MARK_AGAIN, (second,))
+        assert _projection().drain(drainer) == 2
+        assert _marked(drainer) == [second], "the held mark stays; the other is cleared"
+        # The crossing order: the save now marks the album whose mark the drain cleared, and is not held up.
+        saver.execute(_MARK_AGAIN, (first,))
+        saver.commit()
+        assert _marked(drainer) == [first, second]
+        assert _projection().drain(drainer) == 2
+        assert _marked(drainer) == []
+
+
+def test_a_batch_whose_marks_are_all_held_ends_the_pass_and_keeps_them(monkeypatch):
+    setup_url, first, second = _two_marked_albums(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as saver, _drainer(setup_url) as drainer:
+        for album_id in (second, first):
+            saver.execute(_MARK_AGAIN, (album_id,))
+        assert _projection().drain(drainer) == 0
+        saver.commit()
+        assert _marked(drainer) == [first, second]

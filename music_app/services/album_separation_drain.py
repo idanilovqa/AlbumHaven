@@ -533,6 +533,34 @@ def queue_drain(config: Mapping[str, object]) -> None:
     _EXECUTOR.submit(_drain_in_process, dict(config), database_url)
 
 
+def queue_drain_after_start(config: Mapping[str, object], *, after_seconds: float = 0) -> None:
+    """The application's start: albums queued while it was down (a migration's marks, a stopped pass) are decided
+    ``after_seconds`` from now and between requests, as the other warm-ups are. Left to the first save's request for
+    the pass, the whole queue was first taken beside that save's own publications. Constant work here."""
+    from music_app.worker import web_runs_background
+
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+    if not database_url or config.get("SHARED_LIBRARY_BROWSE_ONLY") or not _enabled(config):
+        return
+    if not web_runs_background(config):
+        queue_drain(config)  # the worker's job: it paces itself
+        return
+    with _QUEUED_LOCK:
+        if database_url in _QUEUED:
+            return
+        _QUEUED.add(database_url)  # a save's request meanwhile is taken by this pass
+    _EXECUTOR.submit(_drain_after_start, dict(config), database_url, after_seconds)
+
+
+def _drain_after_start(config: dict[str, object], database_url: str, after_seconds: float) -> None:
+    from music_app.services import foreground_requests
+
+    if after_seconds:
+        time.sleep(after_seconds)
+    foreground_requests.wait_between_requests()
+    _drain_in_process(config, database_url)
+
+
 def _drain_in_process(config: dict[str, object], database_url: str) -> None:
     with _QUEUED_LOCK:
         _QUEUED.discard(database_url)  # from now on a request queues another pass for albums queued meanwhile

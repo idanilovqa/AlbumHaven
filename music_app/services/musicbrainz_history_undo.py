@@ -944,6 +944,7 @@ class HistoryUndo:
         return None
 
     def _move_back(self, record, work) -> str | None:
+        from music_app.services.disc_folder_moves import remove_left_disc_folders
         from music_app.services.musicbrainz_file_steps import UNDO_RENAME, FileStepFailed, plan_moves
 
         moves = work["moves"]
@@ -960,6 +961,8 @@ class HistoryUndo:
                 steps.relocate_many(library_id=library_id, album_key=album_key, moves=moves)
             except FileStepFailed as error:
                 return str(error)
+            # A disc folder made for a joined album goes once its files are back.
+            remove_left_disc_folders(str(move["source"]) for move in moves)
             return None
         planned = plan_moves([(move["source"], move["target"]) for move in moves])
         for move, plan in zip(moves, planned):

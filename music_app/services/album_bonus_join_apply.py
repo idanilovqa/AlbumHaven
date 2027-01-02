@@ -13,7 +13,10 @@ keeps its id when its key changes in place).
   place, the bonus songs with it); the user's Undo (``back``) takes every one.
 - Ratings. The bonus album's row keeps everything it holds (album and disc ratings among it) for as long as the
   row exists; the join only copies its album rating to a main album that holds none for that account
-  (``carried``). When the join is no longer applied, that copy leaves the main album if it is unchanged and the
+  (``carried``), and shows its cover on the main album when that one was chosen in the app and the main album's
+  was not, or when the main album has none (COVER_ON_BONUS_JOIN_SQL); where both were chosen in the app, the main
+  album shows both (album_bonus_join_covers). No cover is marked chosen by it, no cover holds a join apart, and
+  the main album shows its own again when the join is no longer applied. When the join is no longer applied, that copy leaves the main album if it is unchanged and the
   bonus row still holds the original. A bonus row left without a song is then: retired into the one album all
   its songs are on (its ratings follow them, by the retirement's own carry); kept, when its songs are on several
   albums (no successor is guessed here); retired alone only when none of its songs exists any more. So no step
@@ -23,7 +26,7 @@ keeps its id when its key changes in place).
 
 - ``join``: a joined record not applied yet, whose two sides are still the songs decided (songs_signature), with
   every bonus song on the bonus album, moves the bonus songs onto the main album. While the two albums hold user
-  choices that differ (CHOICES_DIFFER_SQL) or the songs changed, it stays decided and not applied; the pass looks
+  choices that differ (BONUS_JOIN_CHOICES_DIFFER_SQL) or the songs changed, it stays decided and not applied; the pass looks
   again when either album changes or the matcher decides it again (0484).
 - An applied join stands while its main album holds a song of its own with a file and at least one bonus song is
   on the joined row or on the bonus album. The matcher does not decide it again: the emptied bonus album is in
@@ -192,7 +195,7 @@ def _as_decided(record: Mapping[str, object], songs: list[Mapping[str, object]])
 # main album that name one of its songs: the same songs joined before, under another title.
 def _records_sql() -> str:
     from music_app.services.album_bonus_joins import disc_of_release_sql
-    from music_app.services.album_part_carry_over import CHOICES_DIFFER_SQL
+    from music_app.services.album_part_carry_over import BONUS_JOIN_CHOICES_DIFFER_SQL
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
     return f"""
@@ -251,7 +254,7 @@ select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins
   array(select own.id
         from (select tracks.id from library.local_tracks tracks where tracks.album_id = main.id offset 0) own
         where own.id <> all(joins.bonus_track_ids) and own.id <> all(aside.track_ids) order by own.id) as main_own_ids,
-  bonus.id is not null and main.id is not null and {CHOICES_DIFFER_SQL} as choices_differ
+  bonus.id is not null and main.id is not null and {BONUS_JOIN_CHOICES_DIFFER_SQL} as choices_differ
 from library.album_bonus_joins joins
 left join library.local_albums main
   on main.library_id = joins.library_id and main.album_key = joins.main_album_key
@@ -343,6 +346,12 @@ where joins.library_id = %(library_id)s and joins.bonus_album_key = any(%(keys)s
 # Joined: its album ratings carried to the main album, which holds none for that account (one statement for the
 # batch). The main album takes one rating per account: of several bonus albums joined to it in one batch, the first
 # by key carries its rating, and that record alone names it (it leaves with that record's songs).
+def _joined_sql() -> str:
+    from music_app.services.album_part_carry_over import COVER_ON_BONUS_JOIN_SQL
+
+    return _JOINED_SQL.replace("__COVER__", COVER_ON_BONUS_JOIN_SQL)
+
+
 _JOINED_SQL = """
 with joined as (
   select joins.library_id, joins.bonus_album_key, joins.main_album_key
@@ -363,6 +372,8 @@ with joined as (
   insert into app.album_ratings (account_id, library_id, album_key, rating, provenance, metadata)
   select account_id, library_id, main_album_key, rating, provenance, metadata from carrying
   returning id, account_id, album_key, rating, updated_at
+), covered as (
+  __COVER__
 )
 update library.album_bonus_joins joins
 set applied_at = now(),
@@ -385,7 +396,8 @@ where joins.library_id = joined.library_id and joins.bonus_album_key = joined.bo
 # scan took it while the album held no song, and the Gallery lists an album by its credits.
 _NOT_APPLIED_SQL = """
 with ended as (
-  select joins.library_id, joins.bonus_album_key, joins.main_album_key, joins.carried, given.reason
+  select joins.library_id, joins.bonus_album_key, joins.main_album_key, joins.main_album_id, joins.carried,
+         given.reason
   from unnest(%(keys)s::text[], %(reasons)s::text[]) given(bonus_album_key, reason)
   join library.album_bonus_joins joins
     on joins.library_id = %(library_id)s and joins.bonus_album_key = given.bonus_album_key
@@ -398,6 +410,8 @@ with ended as (
     and ratings.rating is not distinct from carried.rating and ratings.updated_at = carried.updated_at
     and exists (select 1 from library.local_albums bonus where bonus.library_id = ended.library_id
                 and bonus.album_key = ended.bonus_album_key)
+), uncovered as (
+  __COVER__
 ), credited as (
   insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
   select ended.library_id, bonus.id, bonus.artist_id, 'owner', '{"source": "runtime_scan_cache"}'::jsonb
@@ -418,6 +432,14 @@ set state = 'apart', reason = coalesce(ended.reason, joins.reason),
 from ended
 where joins.library_id = ended.library_id and joins.bonus_album_key = ended.bonus_album_key
 """
+
+
+def _not_applied_sql() -> str:
+    from music_app.services.album_part_carry_over import COVER_BACK_SQL
+
+    return _NOT_APPLIED_SQL.replace("__COVER__", COVER_BACK_SQL)
+
+
 _MOVE_SQL = "select library.move_album_part_tracks(%(library_id)s, %(track_ids)s::bigint[], %(keys)s::text[]) as key"
 
 
@@ -460,6 +482,7 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
     lines."""
     from psycopg.rows import dict_row
 
+    from music_app.services.album_bonus_join_covers import show_both_chosen_covers
     from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
     from music_app.services.log_history_postgres import append_many
 
@@ -476,7 +499,7 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         follows = [step for step in steps if step.kind == "follow"]
         not_applied = [step for step in steps if step.kind not in ("join", "again", "follow")]
         if not_applied:
-            cursor.execute(_NOT_APPLIED_SQL, {**parameters, "keys": [step.bonus_key for step in not_applied],
+            cursor.execute(_not_applied_sql(), {**parameters, "keys": [step.bonus_key for step in not_applied],
                                               "reasons": [step.reason for step in not_applied]})
         moves = [(track_id, step.target_key or (str(records[step.bonus_key]["main_album_key"])
                                                 if step.kind in ("join", "again") else step.bonus_key))
@@ -486,7 +509,8 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         } if moves else set()
         joined = [step.bonus_key for step in steps if step.kind == "join"]
         if joined:
-            cursor.execute(_JOINED_SQL, {**parameters, "keys": joined})
+            cursor.execute(_joined_sql(), {**parameters, "keys": joined})
+            show_both_chosen_covers(cursor, int(library_id), joined)
         # A join no longer applied: the bonus album left without a song follows the rating rule (the module's),
         # and a main album left without a song is retired. The retirement's own rule (no track, no applied join)
         # decides; a row that holds a track stays.

@@ -598,7 +598,8 @@ _EDITION_TITLES_SQL = """(select json_agg(json_build_object('track_id', placed -
 # index. A disc whose own album is matched to the release the album is matched to brings that match's pairing: its
 # songs are corrected as before the join. Null without a joined disc.
 _JOINED_DISCS_SQL = f"""(select json_agg(json_build_object(
-              'track_ids', joins.bonus_track_ids, 'disc_title', medium.title, 'bonus_title', bonus.title,
+              'track_ids', joins.bonus_track_ids, 'disc', joins.bonus_disc, 'disc_title', medium.title,
+              'bonus_title', bonus.title,
               'main_title', albums.title, 'joined_under', joins.main_title, 'pairing', own.track_pairing,
               'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
               order by joins.id)
@@ -754,6 +755,7 @@ _MOVED = tuple((_TAKE_MOVED_SQL.format(table=table, track=track), _PUT_MOVED_SQL
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            albums.metadata ->> 'edition' as edition,
+           coalesce(albums.corrected_release_year, albums.release_year) as shown_year,
            {_ARTIST_MBID_SQL} as artist_mbid, {_ARTIST_NAMES_SQL} as artist_names,
            releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
            releases.artist_credit, releases.media, decision.disc_position,
@@ -2902,6 +2904,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         remote.get("release_title"), remote.get("release_group_title")), title=row.get("title"))
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "edition": row.get("edition"), "artist_name": row.get("artist_name"),
+        "year": row.get("shown_year"),
         "artist_mbid": _named_artist(row),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": tracks, "exceptions": exceptions, "approved": approved,
@@ -3325,7 +3328,9 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Each listed row of files outside their album folder names that folder's path (``move_home``) and, by a name
         that tells the two apart, the folder they leave (``move_from``), found from the files as Write to files finds
         them: one read of those albums' files by key, none for other rows."""
-        from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND
+        from music_app.services.disc_folder_moves import disc_folder_plans
+        from music_app.services.musicbrainz_correction_kinds import (
+            ALBUM_FOLDER_KIND, disc_folder_place, folder_base_name)
         from music_app.services.musicbrainz_corrections_write import (
             album_folder_members, folder_row_ends, with_folders)
 
@@ -3338,7 +3343,15 @@ class MusicBrainzCorrectionsPostgresRepository:
             track = _row_mapping(track)
             files.setdefault(str(track["album_key"]), []).append(track)
         members = {key: album_folder_members(with_folders(tracks)) for key, tracks in files.items()}
+        # A joined disc's folder: the folder that is to hold its album folder, and the folder it leaves.
+        discs = {id(plan["row"]): plan for key in files for plan in disc_folder_plans(
+            {"rows": [row for row_key, row in rows if row_key == key], "tracks": files[key]})}
         for key, row in rows:
+            if disc_folder_place(row):
+                if plan := discs.get(id(row)):
+                    row["move_home"] = plan["home"] or None
+                    row["move_from"] = folder_base_name(plan["source"])
+                continue
             outside, home = folder_row_ends(row, members.get(key, {}))
             row["move_home"] = home
             if outside is not None and home is not None:

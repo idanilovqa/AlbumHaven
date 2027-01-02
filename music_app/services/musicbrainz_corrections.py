@@ -309,7 +309,8 @@ class MusicBrainzCorrectionService:
     def start_decision_run(self, *, action: str, section: str | None, actor_account_id: int | None,
                            rests: list[Mapping[str, object]] | None = None,
                            seen: tuple[int, datetime] | None = None,
-                           wanted: QueueFilter | None = None) -> dict[str, object] | None:
+                           wanted: QueueFilter | None = None,
+                           may_move_files: bool = True) -> dict[str, object] | None:
         """Approve, unapprove or undo every change of one Edits Queue section, or with None of each section that
         has this action, as one run in the background; None while another goes, or with nothing to decide. With
         ``rests``, only what follows a page's place (``after``: sort title and key, None for all) in each of these
@@ -318,6 +319,8 @@ class MusicBrainzCorrectionService:
         only the changes the filtered queue lists."""
         sections = list(ROW_ACTIONS[action][1]) if section is None else [section]
         selected = {} if wanted is None else {"queue_filter": wanted}
+        if not may_move_files:
+            selected["may_move_files"] = False  # An approval passes the changes that move files by.
         if rests is not None:
             from music_app.services.musicbrainz_loose_track_edits import track_id_of
 

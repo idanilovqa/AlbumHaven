@@ -2397,3 +2397,91 @@ def test_a_song_tagged_as_nobody_takes_the_artists_of_the_track_it_pairs_with(ta
     listed["artist_credit"] = [{"name": "Robin Example", "join_phrase": " & "}, {"name": "Casey Sample"}]
 
     assert [row for row in _rows(album) if row[0] == "artist"] == [("artist", 5, "Robin Example & Casey Sample", kind, mode)]
+
+
+from music_app.services.musicbrainz_correction_kinds import disc_folder_place, disc_folder_rows  # noqa: E402
+
+
+def _joined(first="X:/Music/Glass Harbour", second="X:/Inbox/Harbour Nights", *, disc=2, tagged=1, year=2002,
+            title="Glass Harbour", joined=True):
+    """Glass Harbour: songs 11-13 its own, songs 21-22 a disc joined from an album of its own, still tagged disc 1."""
+    def track(track_id, number, folder, disc_number):
+        return {"track_id": track_id, "disc_number": disc_number, "track_number": number, "title": f"Song {track_id}",
+                "folder": folder, "root_kind": "main_library"}
+    return {"title": title, "year": year,
+            "tracks": [track(10 + n, n, first, 1) for n in (1, 2, 3)] + [track(20 + n, n, second, tagged) for n in (1, 2)],
+            "joined_discs": [{"track_ids": [21, 22], "disc": disc}] if joined else []}
+
+
+def _disc_rows(album, exceptions=None):
+    return [(row["current_value"], row["proposed_value"], row["kind"], row["mode"], row["local_track_id"])
+            for row in disc_folder_rows(album, source="musicbrainz", exceptions=exceptions or {})]
+
+
+def test_joined_discs_in_unrelated_folders_are_each_proposed_their_disc_folder_under_one_album_folder():
+    assert _disc_rows(_joined()) == [
+        ("Glass Harbour", "2002 - Glass Harbour/CD1", "album_folder", "review", 11),
+        ("Harbour Nights", "2002 - Glass Harbour/CD2", "album_folder", "review", 21)]
+    # The disc is the join's, whatever the files' tags say; an album without a year is named alone.
+    assert [row[1] for row in _disc_rows(_joined(disc=3, tagged=None, year=None))] == [
+        "Glass Harbour/CD1", "Glass Harbour/CD3"]
+    # Side by side in one folder that is not their album's: proposed too.
+    assert len(_disc_rows(_joined("X:/Music/Glass Harbour", "X:/Music/Harbour Nights"))) == 2
+
+
+def test_a_folder_name_cannot_hold_what_a_title_may():
+    [first, _second] = _disc_rows(_joined(title='Glass: Harbour / "Live"?'))
+    assert first[1] == "2002 - Glass Harbour Live/CD1"
+
+
+def test_discs_already_under_one_album_folder_are_proposed_nothing():
+    assert _disc_rows(_joined("X:/Music/Glass Harbour/CD1", "X:/Music/Glass Harbour/CD2")) == []
+    assert _disc_rows(_joined("X:/Music/Old Name/Disc 1", "X:/Music/Old Name/Disc 2")) == []
+    # One disc in its place and one not: only the one that is not.
+    assert _disc_rows(_joined("X:/Music/2002 - Glass Harbour/CD1", "X:/Inbox/Harbour Nights")) == [
+        ("Harbour Nights", "2002 - Glass Harbour/CD2", "album_folder", "review", 21)]
+
+
+def test_an_album_without_a_joined_disc_or_not_plainly_one_folder_a_disc_is_proposed_no_disc_folder():
+    assert _disc_rows(_joined(joined=False)) == []
+    assert _disc_rows(_joined(disc=None)) == [], "Loose bonus songs are no disc."
+    assert _disc_rows(_joined(disc=1)) == [], "The joined disc's number is the album's own."
+    assert _disc_rows(_joined("X:/Music/Glass Harbour", "X:/Music/Glass Harbour")) == [], "Two discs in one folder."
+    scattered = _joined()
+    scattered["tracks"][1]["folder"] = "X:/Music/Elsewhere"
+    assert _disc_rows(scattered) == [], "The album's own songs are in two folders."
+    two_discs = _joined()
+    two_discs["tracks"][2]["disc_number"] = 2
+    assert _disc_rows(two_discs) == [], "The album's own songs are on two discs."
+
+
+def test_a_disc_folder_move_the_user_removed_from_the_queue_is_not_proposed_again():
+    kept = {("folder", 0, 0, "Harbour Nights", "2002 - Glass Harbour/CD2"): "removed"}
+    assert [row[0] for row in _disc_rows(_joined(), kept)] == ["Glass Harbour"]
+
+
+def test_a_folder_row_names_its_disc_folder_place_only_when_it_moves_a_joined_disc():
+    [first, second] = disc_folder_rows(_joined(), source="musicbrainz", exceptions={})
+    assert (disc_folder_place(first), disc_folder_place(second)) == (("2002 - Glass Harbour", 1), ("2002 - Glass Harbour", 2))
+    [outside] = album_folder_rows(_spread(), source="musicbrainz", exceptions={})
+    assert disc_folder_place(outside) is None
+    assert disc_folder_place({**first, "kind": "release_folder"}) is None
+
+
+def test_a_joined_albums_corrections_are_proposed_beside_its_folder_rows_which_hold_none_of_them():
+    album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, year=2002, joined_discs=[
+        {"track_ids": [31], "disc": 2, "disc_title": "Nine Nights After", "bonus_title": "Album (Bonus CD)",
+         "main_title": "Album", "joined_under": "Album", "edition": None}])
+    for track, track_id in zip(album["tracks"], (11, 12)):
+        track.update(track_id=track_id, disc_number=None, folder="X:/Music/Band/Album", root_kind="main_library")
+    album["tracks"].append({"track_id": 31, "disc_number": None, "track_number": 1, "title": "Evening One",
+                            "artist": "Band", "folder": "X:/Inbox/Album (Bonus CD)", "root_kind": "main_library"})
+
+    rows = compare_album(album)["rows"]
+
+    # The joined disc is one album with its corrections whether or not its folder is ever moved.
+    assert [(row["local_track_id"], row["proposed_value"]) for row in rows if row["field"] == "disc_subtitle"] == [
+        (31, "Nine Nights After")]
+    assert [(row["current_value"], row["proposed_value"], row["mode"], row["local_track_id"]) for row in rows
+            if row["field"] == "folder"] == [("Album", "2002 - Album/CD1", "review", 11),
+                                             ("Album (Bonus CD)", "2002 - Album/CD2", "review", 31)]

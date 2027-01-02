@@ -520,3 +520,63 @@ def test_albums_held_for_two_discs_of_one_release_are_asked_again_once_and_not_w
         _store_bonus_joins(connection, [{"bonus_joins": [joined]}], [albums["harbor"], albums["cedar"]], NOW)
         connection.commit()
     assert _list_again(setup_url, DISCS_OF_ONE_RELEASE) == [], "the two are joined already"
+
+
+BOX_VOLUMES = LISTED_AGAIN.with_name("0974_keep_the_volumes_of_a_box_apart.sql")
+
+
+def _join_of_the_two_discs(connection, albums, *, applied):
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    joined = {"bonus_album_id": albums["harbor"], "main_album_id": albums["cedar"], "state": "joined",
+              "reason": None, "release_mbid": None, "bonus_track_ids": [1, 2], "bonus_signature": "bonus",
+              "main_signature": "main", "bonus_places": None, "bonus_disc": 2, "main_track_ids": [3, 4]}
+    _store_bonus_joins(connection, [{"bonus_joins": [joined]}], [albums["harbor"], albums["cedar"]], NOW)
+    connection.execute("update library.album_bonus_joins set applied_at = %s where bonus_album_key = 'rel-harbor'",
+                       (NOW if applied else None,))
+    connection.commit()
+
+
+def _join_and_queue(connection):
+    """The stored join of the second disc, and what the one-time queueing of stored joins queues of it."""
+    row = connection.execute("select library_id, state, reason, applied_at is not null as applied"
+                             " from library.album_bonus_joins where bonus_album_key = 'rel-harbor'").fetchone()
+    connection.execute("delete from library.album_separation_due")
+    queued = connection.execute("select queued from library.queue_stored_album_bonus_joins(%s, 0, 500)",
+                                (row["library_id"],)).fetchone()["queued"]
+    return (row["state"], row["reason"], row["applied"]), int(queued)
+
+
+def test_a_join_of_two_discs_that_is_not_applied_waits_apart_until_the_albums_are_decided_again(monkeypatch):
+    """0974: the albums held for two discs of one release are asked again once, and a join of theirs that is decided
+    and not applied is held apart meanwhile, so the one-time queueing of stored joins queues nothing of it."""
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, ids, _two_discs_of_one_release)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _join_of_the_two_discs(connection, albums, applied=False)
+        assert _join_and_queue(connection) == (("joined", None, False), 1), "queued while it stands joined"
+        connection.rollback()
+
+    assert _list_again(setup_url, BOX_VOLUMES) == [("release_rules_23", ids["amber"])]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _join_and_queue(connection) == (("apart", "uncertain_match", False), 0)
+        connection.rollback()
+        connection.execute(BOX_VOLUMES.read_text(encoding="utf-8"))  # Applied again over its own queued job.
+        connection.commit()
+        assert connection.execute("select count(*) as jobs from ops.metadata_enrichment_jobs").fetchone()["jobs"] == 1
+        # The reason the matcher stores for the volumes of a box is one the table takes.
+        connection.execute("update library.album_bonus_joins set reason = 'box_volumes'"
+                           " where bonus_album_key = 'rel-harbor'")
+        connection.rollback()
+
+
+def test_an_applied_join_of_two_discs_is_left_alone_and_its_albums_are_not_asked_again(monkeypatch):
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, ids, _two_discs_of_one_release)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _join_of_the_two_discs(connection, albums, applied=True)
+
+    assert _list_again(setup_url, BOX_VOLUMES) == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _join_and_queue(connection)[0] == ("joined", None, True)
+        connection.rollback()

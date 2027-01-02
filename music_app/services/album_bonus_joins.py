@@ -26,10 +26,15 @@ whatever their sizes:
   release is that whole disc in its order, no two of them are one disc, and their titles name one album: the same
   name before a disc's number; or the album of the earliest disc begins with the release's title, and each later
   one does too or has a name of its own that numbers no disc of another album ("Live In Marrow", not "Marrow CD2").
-  Each later disc joins the album of the earliest, as the release's disc it is. A set that is less than that stays
-  as above; so do the albums of a box, which is titled as none of them. While the user holds a disc of the set
+  Each later disc joins the album of the earliest, as the release's disc it is. Albums under different names are
+  one by the release's title only when the earliest is the release's disc 1. A set that is less than that stays as
+  above; so do the albums of a box, which is titled as none of them. While the user holds a disc of the set
   apart, no other disc of it is joined anew; a disc already joined stays (decided where the decisions are stored,
   which knows the user's records).
+- The volumes of a box are albums of their own (``box_volumes``): albums held for discs of one release, at least
+  two of them titled as the release, then a volume's number, then a name of their own ("Cellar Tapes Volume 2:
+  Night Rooms", "Cellar Tapes II: Night Rooms"). None joins another. Each keeps the release and its disc on its
+  decision, so the box's albums can be found together.
 - The disc number in a title or folder ("CD2") puts the discs in order: a disc is never the bonus of a later one.
 - A copy of a song of M in another folder counts as that song: it neither hides M's folder nor lacks in an edition.
 - Exactly one M fits (``several_mains`` otherwise), an M that is itself another album's bonus not counted.
@@ -129,9 +134,11 @@ def bonus_join_decisions(albums: list[Mapping[str, object]], results: list[Mappi
                if result.get("release_group_mbid") and album.get("tracks")]
     fits: dict[int, dict[int, dict[str, object]]] = {}
     reasons: dict[int, list[str]] = {}
-    discs = _full_disc_sets(grouped, releases)
+    discs, volumes = _full_disc_sets(grouped, releases)
     for index, (bonus, bonus_result) in enumerate(grouped):
         fits[index], reasons[index] = {}, []
+        if index in volumes:
+            continue
         if index in discs:
             fits[index][discs[index][0]] = discs[index][1]
             continue
@@ -156,7 +163,9 @@ def bonus_join_decisions(albums: list[Mapping[str, object]], results: list[Mappi
             reasons[index] = ["several_mains"]
     decisions = []
     for index, (bonus, _result) in enumerate(grouped):
-        if index in joined:
+        if index in volumes:
+            decisions.append({**_apart(bonus, "box_volumes"), **volumes[index]})
+        elif index in joined:
             decisions.append({"bonus_album_id": bonus.get("id"), "main_album_id": grouped[joined[index]][0].get("id"),
                               "state": "joined", "reason": None, **fits[index][joined[index]]})
         elif reasons[index] and index not in joined.values():
@@ -166,13 +175,15 @@ def bonus_join_decisions(albums: list[Mapping[str, object]], results: list[Mappi
 
 
 def _full_disc_sets(grouped: list[tuple[Mapping[str, object], Mapping[str, object]]],
-                    releases: Mapping[str, Mapping[str, object]]) -> dict[int, tuple[int, dict[str, object]]]:
+                    releases: Mapping[str, Mapping[str, object]],
+                    ) -> tuple[dict[int, tuple[int, dict[str, object]]], dict[int, dict[str, object]]]:
     """The later discs of each release whose local albums are full discs of it: each album's index with the index
     of the album of the release's earliest disc among them and the join (the release, the songs' places, the disc).
     A release is left out when an album holds several of its discs already (folders named after their discs are one
     album from the scan on), when one of the albums the matcher holds for a disc of it is not that whole disc in its
     order, when two of them are the same disc, when there is only one, or when their titles name different albums
-    (a box of albums)."""
+    (a box of albums; titled by the release, they name one only from its disc 1 on).
+    Beside them, the volumes of a box (``_box_volumes``): each album's index with the release and the disc it is."""
     held: dict[str, list[tuple[int, int, list[tuple[int, int]] | None]]] = {}
     several: set[str] = set()
     for index, (album, result) in enumerate(grouped):
@@ -185,29 +196,60 @@ def _full_disc_sets(grouped: list[tuple[Mapping[str, object], Mapping[str, objec
             position = int(result["disc_position"])
             held.setdefault(str(release.get("id")), []).append(
                 (position, index, _whole_disc(list(album["tracks"]), release, position)))
-    sets = {}
+    sets, volumes = {}, {}
     for mbid, albums in held.items():
         positions = [position for position, _index, _places in albums]
         by_disc = [index for _position, index, _places in sorted(albums, key=lambda held: held[0])]
-        if mbid in several or len(albums) < 2 or len(set(positions)) < len(positions) \
-                or any(places is None for *_album, places in albums) \
-                or not _titles_name_one_album([grouped[index][0].get("title") for index in by_disc],
-                                              releases[mbid].get("title")):
+        if mbid in several or len(albums) < 2 or len(set(positions)) < len(positions):
+            continue
+        titles = [grouped[index][0].get("title") for index in by_disc]
+        if _box_volumes(titles, releases[mbid].get("title")):
+            volumes.update({index: {"release_mbid": mbid, "bonus_disc": position}
+                            for position, index, _places in albums})
+            continue
+        if any(places is None for *_album, places in albums) \
+                or not _titles_name_one_album(titles, releases[mbid].get("title"), from_first=min(positions) == 1):
             continue
         main = by_disc[0]
         sets.update({index: (main, {"release_mbid": mbid, "bonus_places": places, "bonus_disc": position,
                                     "whole_disc": True})
                      for position, index, places in albums if index != main})
-    return sets
+    return sets, volumes
 
 
-def _titles_name_one_album(titles: list[object], release_title: object) -> bool:
-    """Whether the titles of a release's discs, in the discs' order, name one album (see the module)."""
+# What follows a box's title in the title of one of its volumes: the volume's number, then its own name. A number
+# without "Volume" before it is one only before a dash, colon or full stop: "Cellar Tapes I Kept" numbers nothing.
+_NUMBER = r"(?P<number>\d{1,3}|(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3}))\b"
+_VOLUME = re.compile(rf"[\s\-–—:.,]*(?:(?:vol(?:ume)?|part|pt|book|chapter|no|number)\b\.?\s*{_NUMBER}[\s\-–—:.,]+"
+                     rf"|{_NUMBER.replace('number', 'bare')}\s*[\-–—:.][\s\-–—:.,]*)(?P<name>\S.*)", re.IGNORECASE)
+
+
+def _box_volumes(titles: list[object], release_title: object) -> bool:
+    """Whether the albums held for discs of a release are volumes of a box: at least two of them are titled as the
+    release, then a volume's number, then a name of their own, under different numbers. "Cellar Tapes Vol. 2" names
+    no album of its own and is a disc of "Cellar Tapes"."""
+    release = str(release_title or "").strip()
+    if not release:
+        return False
+    numbers = set()
+    for title in titles:
+        text = str(title or "").strip()
+        if text[:len(release)].casefold() != release.casefold():
+            continue
+        volume = _VOLUME.fullmatch(text[len(release):])
+        if volume and not is_disc_label(volume["name"]) and _BRACKETED.sub("", volume["name"]).strip(_AROUND):
+            numbers.add((volume["number"] or volume["bare"]).casefold())
+    return len(numbers) > 1
+
+
+def _titles_name_one_album(titles: list[object], release_title: object, *, from_first: bool) -> bool:
+    """Whether the titles of a release's discs, in the discs' order, name one album (see the module). Titled by the
+    release, they do only from its disc 1 on (``from_first``): the album of a later disc is not the release."""
     names = {_album_name(title) for title in titles}
     if len(names) == 1 and "" not in names:
         return True
     release, first = fold(release_title), _album_name(titles[0])
-    if not release:
+    if not release or not from_first:
         return False
     if all(fold(title).startswith(release) for title in titles):
         return True

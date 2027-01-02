@@ -290,6 +290,175 @@ def test_live_differing_ratings_keep_the_albums_apart(pair):
         connection.rollback()
 
 
+def _cover(connection, album, path, *, chosen):
+    """A cover marked the user's; ``chosen`` adds the record of its selection in the app."""
+    fields = {"cover_selection_origin": "user", **({"cover_selection_provenance": "explicit"} if chosen else {})}
+    connection.execute("update library.local_albums set cover_path = %s, metadata = metadata || %s where id = %s",
+                       (path, Jsonb(fields), album["id"]))
+
+
+def _cover_of(connection, album):
+    return connection.execute("select cover_path from library.local_albums where id = %s",
+                              (album["id"],)).fetchone()["cover_path"]
+
+
+def _cover_state(connection, album):
+    """The album's cover and what its row says of how it got it."""
+    row = connection.execute(
+        "select cover_path, metadata ->> 'cover_selection_origin' as origin,"
+        " metadata ->> 'cover_selection_provenance' as provenance, metadata ? 'cover_before_join' as remembers"
+        " from library.local_albums where id = %s", (album["id"],)).fetchone()
+    return row["cover_path"], row["origin"], row["provenance"], row["remembers"]
+
+
+MAIN_COVER, BONUS_COVER = "/covers/main.jpg", "/covers/bonus.jpg"
+
+
+@pytest.mark.parametrize(("chosen_main", "chosen_bonus", "shown"), [
+    (True, False, MAIN_COVER), (False, True, BONUS_COVER), (False, False, MAIN_COVER)],
+    ids=["the main album's was chosen", "the bonus album's was chosen", "neither was chosen"])
+def test_live_albums_with_differing_covers_join_and_show_the_one_chosen_in_the_app_else_the_main_album_s(
+        pair, chosen_main, chosen_bonus, shown):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=chosen_main)
+        _cover(connection, bonus, BONUS_COVER, chosen=chosen_bonus)
+        before = _cover_state(connection, main), _cover_state(connection, bonus)
+        _record(connection, library_id, main, bonus)
+
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) != ()
+
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _cover_of(connection, main) == shown
+        # No cover is marked chosen that was not: the joined album's marks are those of the cover it shows.
+        assert _cover_state(connection, main)[1:3] == ("user", "explicit" if chosen_main or chosen_bonus else None)
+        assert _cover_state(connection, bonus) == before[1], "the bonus album's row keeps its own"
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert (_cover_state(connection, main), _cover_state(connection, bonus)) == before, "each cover as it was"
+        connection.rollback()
+
+
+def test_live_a_main_album_without_a_cover_shows_the_bonus_album_s_and_none_again_when_taken_apart(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, bonus, BONUS_COVER, chosen=False)
+        before = _cover_state(connection, main)
+        assert before[0] is None
+        _record(connection, library_id, main, bonus)
+
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert _cover_state(connection, main)[:3] == (BONUS_COVER, "user", None), "shown, and not marked chosen"
+        assert _cover_of(connection, bonus) == BONUS_COVER
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _cover_state(connection, main) == before
+        connection.rollback()
+
+
+def test_live_a_cover_given_the_joined_album_since_stays_when_the_join_is_taken_apart(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=False)
+        _cover(connection, bonus, BONUS_COVER, chosen=True)
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        assert _cover_of(connection, main) == BONUS_COVER
+        _cover(connection, main, "/covers/later.jpg", chosen=True)
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _cover_state(connection, main) == ("/covers/later.jpg", "user", "explicit", False)
+        connection.rollback()
+
+
+def _selected(connection, album):
+    """The paths of the album's saved cover selection in their order; None without one."""
+    saved = connection.execute("select metadata -> 'selected_covers' as covers from library.local_albums where id = %s",
+                               (album["id"],)).fetchone()["covers"]
+    return None if saved is None else [cover["path"] for cover in saved]
+
+
+def test_live_two_covers_chosen_in_the_app_that_differ_join_and_the_album_shows_both_the_main_album_s_first(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=True)
+        _cover(connection, bonus, BONUS_COVER, chosen=True)
+        before = _cover_state(connection, main), _cover_state(connection, bonus)
+        _record(connection, library_id, main, bonus)
+
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) != ()
+
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _selected(connection, main) == [MAIN_COVER, BONUS_COVER]
+        assert _cover_state(connection, main)[:3] == (MAIN_COVER, "user", "explicit"), "its main cover stays its own"
+        assert (_cover_state(connection, bonus), _selected(connection, bonus)) == (before[1], None)
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert (_cover_state(connection, main), _cover_state(connection, bonus)) == before
+        assert (_selected(connection, main), _selected(connection, bonus)) == (None, None), "one cover each, as before"
+        connection.rollback()
+
+
+def _listed(connection, library_id, path, signature):
+    """The stored cover listing of the picture's folder names it with its picture signature."""
+    import os
+
+    from music_app.services.local_cover_inventory import root_key
+
+    connection.execute(
+        "insert into library.local_cover_inventories (library_id, root_path, candidates) values (%s, %s, %s)",
+        (library_id, root_key(os.path.dirname(path)), Jsonb([{"path": path, "picture_signature": signature}])))
+
+
+@pytest.mark.parametrize("case", ["the same file", "the same picture in two files"])
+def test_live_two_covers_chosen_in_the_app_that_are_one_picture_join_under_one_cover(pair, case):
+    import base64
+
+    setup_url, library_id, main, bonus = pair
+    other = MAIN_COVER if case == "the same file" else "/covers/disc two/front.jpg"
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=True)
+        _cover(connection, bonus, other, chosen=True)
+        if other != MAIN_COVER:
+            signature = "v1:600:600:" + base64.b64encode(bytes([90]) * 768).decode("ascii")
+            _listed(connection, library_id, MAIN_COVER, signature)
+            _listed(connection, library_id, other, signature)
+        before = _cover_state(connection, main)
+        _record(connection, library_id, main, bonus)
+
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) != ()
+
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert (_cover_state(connection, main), _selected(connection, main)) == (before, None)
+        connection.rollback()
+
+
+def test_live_covers_saved_on_the_joined_album_since_stay_when_the_join_is_taken_apart(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=True)
+        _cover(connection, bonus, BONUS_COVER, chosen=True)
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        connection.execute(
+            "update library.local_albums set metadata = jsonb_set(metadata, '{selected_covers}',"
+            " jsonb_build_array(metadata -> 'selected_covers' -> 1, metadata -> 'selected_covers' -> 0)) where id = %s",
+            (main["id"],))
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _selected(connection, main) == [BONUS_COVER, MAIN_COVER]
+        assert _cover_state(connection, main)[3] is False
+        connection.rollback()
+
+
 def test_live_a_join_decided_again_while_not_applied_queues_its_albums_for_the_pass(pair):
     """The matcher's next decision of a join the pass could not apply makes the pass look again (0484); the pass's
     own record of applying one does not."""
@@ -675,6 +844,37 @@ def test_live_the_one_time_pass_queues_a_join_stored_before_stored_joins_queued_
         assert apply_bonus_joins(connection, library_id, sorted(queued)) == tuple(
             sorted((bonus["album_key"], main["album_key"])))
         assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        connection.rollback()
+
+
+def test_live_the_one_time_pass_runs_again_for_joins_that_waited_while_their_covers_differed(pair):
+    """A library that finished the pass before covers nobody chose stopped holding a join apart runs it once more."""
+    from music_app.services import album_bonus_join_queue_pass as queue_pass
+    from music_app.services import album_separation_drain
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=False)
+        _cover(connection, bonus, BONUS_COVER, chosen=False)
+        _record(connection, library_id, main, bonus)
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("delete from library.one_time_grouping_passes where pass = 'bonus_joins'")
+        connection.execute(
+            "insert into library.one_time_grouping_passes (library_id, pass, version, status, total, done, changed)"
+            " values (%s, 'bonus_joins', 4, 'ready', 1, 1, 0)", (library_id,))
+        queue_drain, album_separation_drain.queue_drain = album_separation_drain.queue_drain, lambda _config: None
+        try:
+            result = queue_pass.apply(connection, {}, report=lambda _line: None)
+        finally:
+            album_separation_drain.queue_drain = queue_drain
+
+        assert (result["ready"], result["queued"]) == (True, 1)
+        queued = sorted(row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall())
+        assert queued == sorted((main["id"], bonus["id"]))
+        assert apply_bonus_joins(connection, library_id, queued) != ()
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _cover_of(connection, main) == MAIN_COVER
         connection.rollback()
 
 

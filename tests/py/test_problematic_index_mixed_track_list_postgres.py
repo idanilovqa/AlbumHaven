@@ -7,9 +7,12 @@ emptied album is never listed. Only the library owner sees it, as the other labe
 """
 from __future__ import annotations
 
+import pytest
+
 from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noqa: F401 (live fixtures)
     _album,
     _by_name,
+    _labelled,
     _page,
     _sql,
     labelled_library,
@@ -17,6 +20,15 @@ from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noq
 )
 
 MIXED = "Mixed track list"
+
+
+@pytest.fixture
+def one_folder_library(watcher_repair_inventory, monkeypatch):  # noqa: F811 (the imported fixture)
+    """The two albums' songs in one folder under their own numbers: the album that takes the other's song then holds
+    two songs of one folder and one name, and has no problem of its own."""
+    fixture = watcher_repair_inventory
+    second = {**fixture.entry("Owner/Plain Album/02.flac", album="Quiet Album"), "track_number": 2}
+    return _labelled(fixture, monkeypatch, fixture.entry("Owner/Plain Album/01.flac", album="Plain Album"), second)
 
 
 def _mark(fixture, album):
@@ -110,14 +122,15 @@ def test_live_album_details_mark_the_foreign_song_with_the_album_it_belongs_to(l
         "the album's own song carries no such mark")
 
 
-def test_live_the_foreign_songs_icon_opens_the_entry_of_an_album_listed_by_its_labels_alone(labelled_library):
-    fixture = labelled_library
+def test_live_the_foreign_songs_icon_opens_the_entry_of_an_album_listed_by_its_labels_alone(one_folder_library):
+    fixture = one_folder_library
     plain, quiet, song = _join(fixture)
     by_track = fixture.repository.build_problematic_file_detail_payload_for_track_path
 
     opened = by_track(song["private_path"], musicbrainz_owner=True)
     listed = _by_name(_page(fixture))["Plain Album"]
-    assert opened["key"] == listed["key"] == f"musicbrainz-album:{plain['album_key']}"
+    assert opened["key"] == listed["key"] == f"musicbrainz-album:{plain['album_key']}", (
+        f"the album has problems of its own: {opened['problem_reasons']} opened, {listed['problem_reasons']} listed")
     assert MIXED in opened["problem_reasons"]
     assert opened["mixed_track_list"] == listed["mixed_track_list"]
     # What the client needs to take the answer as an opened entry and to find it again by the song.

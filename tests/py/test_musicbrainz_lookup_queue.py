@@ -99,6 +99,9 @@ class Repository:
     def claim_work_originals(self, **_kwargs):
         return []
 
+    def reread_undetermined_works(self, **_kwargs):
+        return None  # No pass over the undetermined works runs.
+
     def refresh_latin_titles(self, **_kwargs):
         return 0
 

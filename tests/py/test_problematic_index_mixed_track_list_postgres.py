@@ -104,3 +104,26 @@ def test_live_album_details_mark_the_foreign_song_with_the_album_it_belongs_to(l
     assert tracks[song["private_path"]]["problem_reasons"] == ["Belongs to Quiet Album"]
     assert "Belongs to Quiet Album" not in (tracks[own].get("problem_reasons") or []), (
         "the album's own song carries no such mark")
+
+
+def test_live_the_foreign_songs_icon_opens_the_entry_of_an_album_listed_by_its_labels_alone(labelled_library):
+    fixture = labelled_library
+    plain, quiet, song = _join(fixture)
+    by_track = fixture.repository.build_problematic_file_detail_payload_for_track_path
+
+    opened = by_track(song["private_path"], musicbrainz_owner=True)
+    listed = _by_name(_page(fixture))["Plain Album"]
+    assert opened["key"] == listed["key"] == f"musicbrainz-album:{plain['album_key']}"
+    assert MIXED in opened["problem_reasons"]
+    assert opened["mixed_track_list"] == listed["mixed_track_list"]
+    # What the client needs to take the answer as an opened entry and to find it again by the song.
+    assert opened["detail_loaded"] is True
+    assert opened["problematic_track_paths"] == [song["private_path"]]
+    assert (opened["tracks"], opened["repair_preview_rows"], opened["track_problem_rows"]) == ([], [], [])
+
+    assert by_track(song["private_path"]) is None, "the labels are the library owner's alone"
+
+    # Back on its own album the song is on an album no entry lists.
+    _move(fixture, song, to=quiet)
+    _mark(fixture, plain)
+    assert by_track(song["private_path"], musicbrainz_owner=True) is None

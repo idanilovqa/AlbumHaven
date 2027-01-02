@@ -4166,9 +4166,14 @@ class PostgresLibraryBrowseRepository:
     def build_problematic_file_detail_payload_for_track_path(
         self,
         track_path: object,
+        *,
+        musicbrainz_owner: bool = False,
     ) -> dict[str, object] | None:
         """Album Details opens a track's problem without waiting for the full
-        Problematic Files list, which can take tens of seconds on a large library."""
+        Problematic Files list, which can take tens of seconds on a large library.
+
+        A track of an album listed by its MusicBrainz labels alone (a song of another album in a mixed track
+        list) opens that entry, for the library owner (``musicbrainz_owner``), who alone sees those labels."""
         path = str(track_path or "").strip()
         if not path:
             return None
@@ -4226,7 +4231,12 @@ class PostgresLibraryBrowseRepository:
                 if musicbrainz_artist:
                     detail["musicbrainz_artist"] = musicbrainz_artist
                 return detail
-        return None
+        entry = (problematic_index.album_label_entry(self, album_ids[0])
+                 if musicbrainz_owner and len(album_ids) == 1 else None)
+        # The entry is its own detail; the client finds it again by the track it was asked for.
+        return None if entry is None else {
+            **entry, "detail_loaded": True, "tracks": [], "repair_preview_rows": [], "track_problem_rows": [],
+            "problematic_track_paths": [path]}
 
     def build_problematic_file_detail_payload(
         self, album_key: object, *, answer: dict[str, object] | None = None,

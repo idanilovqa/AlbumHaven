@@ -470,4 +470,12 @@ test('FTC-MBID-088 a matched album renamed to a name of its own is listed as nam
         .toHaveAttribute('title', new RegExp(`(^|, )${reason}\\. Open this track in Problematic Files$`, 'u'));
     }
   });
+
+  await stepLogger.step("A click on a joined song's icon opens that album's entry in Problematic Files", async () => {
+    await trackModalActions.trackModal.problemButtonByTrackTitle(`${ALBUM} Track 1`).click();
+    await expect(detail).toBeVisible({ timeout: 60_000 });
+    await expect(detail).toContainText(
+      `This album holds songs of another album: ${ALBUM}. Move them back to it with Edit Tags.`);
+    await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.listItemByTitle(UNMATCHED_ALBUM)).toBeVisible();
+  });
 });

@@ -5097,7 +5097,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
                 "view_data_source": "postgres_library_browse",
             }
 
-        def build_problematic_file_detail_payload_for_track_path(self, track_path):
+        def build_problematic_file_detail_payload_for_track_path(self, track_path, *, musicbrainz_owner=False):
             if track_path == "missing.flac":
                 return None
             return {"key": "track-album", "focused_path": track_path, "detail_loaded": True}

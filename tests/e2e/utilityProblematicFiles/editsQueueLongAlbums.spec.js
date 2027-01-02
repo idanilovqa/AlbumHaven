@@ -321,6 +321,49 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await expect(rowButton(undoneLater, 'Redo'), 'after the openings an undone change keeps its place').toBeEnabled();
     });
 
+    // Run-only, never merged: what a Redo and a turn of the wheel cost as the page is, and under three conditions
+    // that each take one suspected cost away. Printed, judged by nobody; no condition is a cure.
+    await stepLogger.step('Point 9: Redo and scrolling, as the page is and under three conditions', async () => {
+      const said = (measured) => {
+        const frame = measured.longFrames?.[0];
+        return `${Math.round(measured.durationMs)} ms, longest task ${Math.round(measured.maxLongTaskMs)} ms, longest frame ${
+          frame ? `${frame.durationMs} ms (script ${frame.scriptMs}, style and layout from ${frame.styleAndLayoutStartMs})` : 'none over 50 ms'}`;
+      };
+      const conditions = [['as the page is', ''],
+        ['the page behind Settings not laid out', '#shell-main-surface { content-visibility: hidden !important; }'],
+        ['each kind its own layout and style root', '[data-edits-queue-kind-body] { contain: layout style !important; }'],
+        ['kinds off the screen not laid out', '[data-edits-queue-kind-group] { content-visibility: auto !important; contain-intrinsic-size: auto 600px !important; }']];
+      const [row] = await firstRowIds('case', 1);
+      for (const [label, css] of conditions) {
+        const style = css ? await page.addStyleTag({ content: css }) : null;
+        await tab.rowById(row).scrollIntoViewIfNeeded();
+        for (let turn = 1; turn <= 3; turn += 1) {
+          const undone = queueRead();
+          await rowButton(row, 'Undo').click();
+          await (await undone).finished();
+          await expect(rowButton(row, 'Redo')).toBeEnabled();
+          await readsEnded();
+          const counted = queueRead();
+          const measured = await measureInteractionToPaint(page, () => rowButton(row, 'Redo').click(), async () => {
+            await expect(rowButton(row, 'Undo')).toBeEnabled();
+          }, { settle: async () => { await (await counted).finished(); } });
+          console.log(`[point-9] Redo ${turn}, ${label}: ${said(measured)}`);
+          await readsEnded();
+        }
+        await tab.scrollArea.hover();
+        for (let turn = 1; turn <= 4; turn += 1) {
+          const { top } = await utilityEditsQueueActions.readScroll();
+          const measured = await measureInteractionToPaint(page, () => page.mouse.wheel(0, turn % 2 ? 1500 : -1500), async () => {
+            await expect.poll(async () => (await utilityEditsQueueActions.readScroll()).top).not.toBe(top);
+          });
+          console.log(`[point-9] wheel ${turn}, ${label}: ${said(measured)}`);
+          await readsEnded();
+        }
+        // parity-check: allow-read-only-measurement-evaluate -- take the condition's style away again
+        if (style) await style.evaluate((node) => node.remove());
+      }
+    });
+
     const timings = [['cold', cold], ['warm', warm]]
       .map(([label, { elapsedMs }]) => [label, evaluateTimingBudget(elapsedMs, USABLE_BUDGET)]);
     for (const [label, opened] of [['cold', cold], ['warm', warm]]) {

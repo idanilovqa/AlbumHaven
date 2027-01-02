@@ -328,6 +328,30 @@ for (const width of [1440, 375]) {
   }
 }
 
+test('the open Settings tab keeps the colour of the line under the tabs while it is hovered and focused', async ({ page }) => {
+  await mountApp(page, 1440);
+  // A hover/interaction colour unlike the selected accent.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--appearance-interaction-outline', '#34ca78');
+    document.getElementById('utility-modal').hidden = false;
+  });
+  const tab = page.locator('#utility-modal .utility-tab.is-active');
+  const colours = () => tab.evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map(animation => animation.finished));
+    const style = getComputedStyle(node);
+    return { ring: style.backgroundImage, cap: style.getPropertyValue('--trigger-anchor-cap') };
+  });
+  await page.mouse.move(700, 800);
+  const resting = await colours();
+  await tab.hover();
+  expect(await colours()).toEqual(resting);
+  // Focused from the keyboard, the pointer still on it.
+  await page.keyboard.press('Tab');
+  await tab.focus();
+  expect(await tab.evaluate(node => node.matches(':focus-visible:hover'))).toBe(true);
+  expect(await colours()).toEqual(resting);
+});
+
 // The pointer is still on the trigger after the click that opens its panel: hover
 // (and focus) must not recolour the open ring or loosen any of its joins.
 for (const width of [1440, 375]) {

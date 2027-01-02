@@ -50,6 +50,26 @@ def test_folders_rated_differently_are_asked_about_before_anything_moves(tmp_pat
     assert len(list(other.iterdir())) == 2
 
 
+def test_the_rating_choice_names_the_album_and_artist_of_the_detail_when_the_listed_tracks_name_none(tmp_path):
+    """As the detail lists them: tracks with a rating and no album or artist, which the detail itself names."""
+    _kept, _other, sources = _rated(tmp_path, 8, 6)
+    for source in sources:
+        for track in source["tracks"]:
+            del track["album"], track["album_artist"]
+    asked = {}
+
+    class Asked:
+        def apply_to_copies(self, **values):
+            asked.update(values)
+
+    _combine(sources, {}, Asked(),
+             load_detail=lambda _key: {"name": "Album", "album_artist": "Band", "folder_sources": sources})
+
+    assert asked["title"] == "Album"
+    assert [(copy["album"], copy["artist"], copy["rating"]) for copy in asked["copies"]] == [
+        ("Album", "Band", 8), ("Album", "Band", 6)]
+
+
 def test_the_chosen_rating_is_the_albums_and_the_folders_join(tmp_path):
     kept, other, sources = _rated(tmp_path, 8, 6)
     ratings = _Ratings(CONFIG, rating=8)

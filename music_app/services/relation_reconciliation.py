@@ -130,7 +130,7 @@ class RelationReconciliationOwner:
             RelationInitializationRequired, RelationReconciliationRequired,
         )
 
-        attempt = 0
+        attempt = changes = 0  # failures in a row, and library changes that came while readiness ran
         while not self._stop.is_set():
             try:
                 self.run_once()
@@ -157,6 +157,7 @@ class RelationReconciliationOwner:
                     return
                 continue
             self._logger.info("Relation reconciliation replayed the journaled albums; tag edits may resume.")
+            attempt = 0  # the next failure is a streak of its own
             if self._needs_recovery_entry:
                 self._record("recovered", "")
             if self._stop.is_set():
@@ -167,8 +168,8 @@ class RelationReconciliationOwner:
                 if not isinstance(refusal.__cause__, GalleryPublicationConflict):
                     raise  # another replay changes nothing
                 # The library changed again while readiness ran. It cannot start this running owner, so go on here.
-                wait = self._backoff[min(attempt, len(self._backoff) - 1)]
-                attempt += 1
+                wait = self._backoff[min(changes, len(self._backoff) - 1)]
+                changes += 1
                 self._logger.warning("Relation readiness needs another replay in %.0f s: %s", wait, refusal)
                 if self._stop.wait(wait):
                     return

@@ -875,7 +875,9 @@ for (const [name, { total, answeredAt, readFirst, expected }] of Object.entries(
 })) {
   test(`Last.fm's own total: ${name}`, async () => {
     const page = openStatisticsPage({ connected: true });
-    const owner = page.c.state.utility.lastfmScrobbles;
+    const owner = page.c.ensureLastfmScrobbleState();
+    const remembered = [];
+    page.c.setLocalStorageItem = (_key, value) => remembered.push(value);
     page.c.document = { querySelector: () => page.nodes.total };
     const { fetch } = page.c;
     let answer;
@@ -886,6 +888,7 @@ for (const [name, { total, answeredAt, readFirst, expected }] of Object.entries(
     if (readFirst) await readAfterListen(page, 18);
     answer();
     await refresh;
+    assert.equal(remembered.length, 1, 'the answer was taken');
     if (!readFirst) await readAfterListen(page, 18);
     assert.equal(owner.summary.lastfm_total, expected);
     assert.equal(page.nodes.total.textContent, `LastFM Total: ${expected}`);

@@ -62,18 +62,29 @@ def times_the_relation_builds(folder: Path) -> None:
         with (folder / f"builds-{os.getpid()}.jsonl").open("a", encoding="utf-8") as out:
             out.write(json.dumps(entry) + "\n")
 
+    def in_order(value: object) -> object:
+        """`value` with every list and set inside it sorted, however deep: the two builds need not list names alike."""
+        if isinstance(value, dict):
+            return {name: in_order(one) for name, one in value.items()}
+        if isinstance(value, (list, set, tuple)):
+            return sorted((in_order(one) for one in value), key=lambda one: json.dumps(one, sort_keys=True))
+        return value
+
     def compares() -> None:
         epoch, began = time.time(), time.perf_counter()
         both = []
         for entries in (written.pop(False), written.pop(True)):
-            both.append({(entry["section"], entry["entry_key"]): json.dumps(
-                {name: sorted(value) if name == "payload" and isinstance(value, (list, set)) and all(isinstance(one, str) for one in value)
-                 else value for name, value in entry.items()}, sort_keys=True, default=sorted) for entry in entries})
+            both.append({(entry["section"], entry["entry_key"]): entry for entry in entries})
         current, legacy = both
         sections = {}
         for key in current.keys() | legacy.keys():
-            found = sections.setdefault(key[0], {"same": 0, "different": 0, "onlyCurrent": 0, "onlyLegacy": 0})
-            kind = "onlyLegacy" if key not in current else "onlyCurrent" if key not in legacy else "same" if current[key] == legacy[key] else "different"
+            found = sections.setdefault(key[0], {"same": 0, "otherOrder": 0, "different": 0, "onlyCurrent": 0, "onlyLegacy": 0})
+            if key not in current or key not in legacy:
+                kind = "onlyLegacy" if key not in current else "onlyCurrent"
+            elif json.dumps(current[key], sort_keys=True, default=sorted) == json.dumps(legacy[key], sort_keys=True, default=sorted):
+                kind = "same"
+            else:
+                kind = "otherOrder" if in_order(current[key]) == in_order(legacy[key]) else "different"
             found[kind] += 1
         write({"rows": sections, "epoch": round(epoch * 1000), "ms": round((time.perf_counter() - began) * 1000)})
 

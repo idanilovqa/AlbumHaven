@@ -118419,6 +118419,215 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/copyShownSongs.functional.spec.js",
+    "case": "FTC-MBID-087 each copy's tab of an album in two folders shows the covered song's band, the guest and the corrected title as the album does, on a PC and at a phone's width",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "copy-shown-songs",
+    "databaseScenarios": [
+      "album-details:owned-copies-cover-guest-corrected-title"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-copy-shown-songs"
+    ],
+    "expectedContracts": [
+      "copy-tab-shows-cover-band",
+      "copy-tab-shows-guest-line",
+      "copy-tab-shows-corrected-title"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:copy-shown-songs",
+      "filesystemCopy": "media/cases/copy-shown-songs"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2027-01-01",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group copy-shown-songs): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "library inventory/albums/tracks for the new owned folder written by a Full Rescan, then removed by a second Full Rescan after the folder is deleted",
+          "seeds 1 release group, 1 release, 1 album decision with its track pairing and recordings, 3 recording cover rows, 1 work original and a guest credit on 2 track rows (tests/e2e/helpers/copyShownSongsFixture.js seedCopyShownSongsRows), removed in afterEach (removeCopyShownSongsRows); the app's correction refresh then stores the album's shown corrections",
+          "account appearance: palette solid-black saved in Settings, not restored"
+        ],
+        "filesystem": [
+          "writable media root: new folder \"E2E Copy Shown Songs <uuid>\" (one album in two folders of three songs) tests/e2e/helpers/copyShownSongsFixture.js createCopyShownSongsFiles"
+        ],
+        "settings": [
+          "account appearance palette solid-black, not restored"
+        ],
+        "sessions": [
+          "worker-level only: workerAuthentication logs in once per worker (tests/e2e/support/baseFixtures.js:381-387), not per case",
+          "no playback; playbackClaimRelease auto fixture pauses the default page and DELETEs /playback/state if it holds a claim (tests/e2e/support/baseFixtures.js:550-553; tests/e2e/actions/globalPlayerActions.js:398-407); no-op when nothing plays"
+        ],
+        "providers": [],
+        "background": [
+          "managed app stop + restart three times (two in beforeEach, one in afterEach) tests/e2e/specs/copyShownSongs.functional.spec.js",
+          "two whole-library Full Rescans plus cover refresh until idle"
+        ]
+      },
+      "ownedResources": [
+        "media folder E2E Copy Shown Songs <random uuid> (artist of the same name)",
+        "MusicBrainz rows with md5('copy-shown-songs-…') identifiers"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/copyShownSongs.functional.spec.js (afterEach)",
+        "mechanism": "stop app, delete seeded rows and owned folder, restart app, Full Rescan, wait for scan/cover idle",
+        "provesConsistency": false,
+        "evidence": "Rescan-based removal: nothing verifies the removed albums leave no rows (scan state, log history, problematic index revisions, sequences) and both rescans re-read the whole library. scripts/ci/validate-functional-shards.cjs:250-375 gives every owned/global mutation its own invocation; runFunctionalShard (~378-600) restores whole media + database and cold-starts the app (fresh temp root per invocation scripts/run-playwright.cjs:358,3715)"
+      },
+      "integrity": "Test asserts, on each copy's tab at two widths, the cover text, guest line and corrected title of each song and the folder of the listed files; no post-cleanup verification beyond the harness restore report.",
+      "processGroup": "own-app: stops/restarts the managed app and runs whole-library Full Rescans",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "Managed app process restart twice and two Full Rescans of the whole library (scan of every album, cover refresh)."
+      },
+      "evidence": [
+        "tests/e2e/specs/copyShownSongs.functional.spec.js",
+        "tests/e2e/helpers/copyShownSongsFixture.js"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": false,
+      "proposedChange": "Change stateMode owned-mutation -> global-mutation with globalMutationReason \"Restarts the managed app twice and runs two Full Rescans of the functional fixture (install and uninstall of the owned media folder)\", matching the matrix convention for full-rescan cases (e.g. FTC-SEARCH-NAV-035).",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.local_albums",
+            "key": {
+              "album_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+            },
+            "keyNote": "whole library: Full Rescan republishes every album",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "track_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+            },
+            "keyNote": "whole library: Full Rescan republishes every album",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.local_track_files",
+            "key": {
+              "private_path": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+            },
+            "keyNote": "whole library: Full Rescan republishes every album",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.local_artists",
+            "key": {
+              "artist_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+            },
+            "keyNote": "whole library: Full Rescan republishes every album",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_featured_artists",
+            "key": {
+              "album_id": "<albums under media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+            },
+            "keyNote": "whole library: Full Rescan republishes every album",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.libraries",
+            "key": {
+              "id": "<active library>"
+            },
+            "keyNote": "inventory_mutation_revision / scan snapshot bumped by the same publication",
+            "ops": [
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.user_client_layout_preferences",
+            "key": {
+              "account_id": "<worker account rendref>",
+              "client_profile": "web_desktop"
+            },
+            "keyNote": "shellLayoutPreferences.artistTreeFolded (only when the tree was unfolded); not restored",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          }
+        ],
+        "reads": {
+          "tables": []
+        },
+        "files": [
+          {
+            "root": "media",
+            "path": "E2E Album Source Ownership */**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          }
+        ],
+        "users": [],
+        "settings": [
+          {
+            "key": "shellLayoutPreferences.artistTreeFolded (web_desktop)",
+            "table": "app.user_client_layout_preferences",
+            "scope": "account:worker",
+            "ops": [
+              "update"
+            ]
+          }
+        ],
+        "providers": [],
+        "process": "restart"
+      }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/pathVisibilityByRole.functional.spec.js",
     "case": "FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tracks or Album Details or Settings and still plays music",
     "profile": "functional-core",

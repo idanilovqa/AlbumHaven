@@ -83,6 +83,7 @@ def run_startup_recovery(
     physical_values,
     refreshed_entries,
     physical_accesses=None,
+    exception_updates=None,
 ):
     structural_calls = []
     generic_calls = []
@@ -102,11 +103,18 @@ def run_startup_recovery(
         def load_unfinished_intents(self, *args, **kwargs):
             return [{"id": "intent-1", "status": "prepared", "changes": changes}]
 
+        def files_saved_since(self, _intent_id):
+            return {}
+
+        def exceptions_set_since(self, _intent_id):
+            return {}
+
         def claim_unfinished_intent(self, _intent_id, **_kwargs):
             return nullcontext(self.load_unfinished_intents()[0])
 
-        def complete_in_transaction(self, *_args, **_kwargs):
-            pass
+        def complete_in_transaction(self, *_args, **kwargs):
+            if exception_updates is not None:
+                exception_updates.append(dict(kwargs["exception_updates"]))
 
         def mark_recovery_failed(self, *_args):
             raise AssertionError("startup recovery unexpectedly failed")
@@ -387,6 +395,12 @@ def _missing_file_startup_recovery(monkeypatch, tmp_path, *, requested, present)
                 {"path": path, "old_values": {field: "Old" for field in requested},
                  "requested_values": dict(requested)} for path in raw
             ]}]
+
+        def files_saved_since(self, _intent_id):
+            return {}
+
+        def exceptions_set_since(self, _intent_id):
+            return {}
 
         def claim_unfinished_intent(self, _intent_id, **_kwargs):
             return nullcontext(self.load_unfinished_intents()[0])
@@ -733,6 +747,12 @@ def test_startup_recovery_rejects_journal_paths_outside_configured_media_roots(
 
             return self.rows
 
+        def files_saved_since(self, _intent_id):
+            return {}
+
+        def exceptions_set_since(self, _intent_id):
+            return {}
+
         def claim_unfinished_intent(self, intent_id, **_kwargs):
             return nullcontext(next(row for row in self.rows if row["id"] == intent_id))
 
@@ -818,6 +838,12 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_reconciling(monkeyp
             pass
         def load_unfinished_intents(self, **_kwargs):
             return [{"id": "one"}, {"id": "two"}]
+        def files_saved_since(self, _intent_id):
+            return {}
+
+        def exceptions_set_since(self, _intent_id):
+            return {}
+
         @contextmanager
         def claim_unfinished_intent(self, intent_id, **_kwargs):
             events.append(("claim", intent_id))
@@ -829,7 +855,8 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_reconciling(monkeyp
         def load_snapshot(self, *_args):
             events.append(("snapshot", None))
             return {}, None, {}, None, None
-    def reconcile(_runtime, _repository, claimed):
+    def reconcile(_runtime, _repository, claimed, *, at_start):
+        assert at_start
         events.append(("reconcile", claimed["id"]))
         return {"completed": 1, "rolled_back": 0, "reconciled_external": 0, "failed": 0}
     monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", Repository)
@@ -891,6 +918,12 @@ def test_the_catch_up_rolls_back_a_prepared_intent_whose_files_were_put_back(mon
         def __init__(self, _config):
             pass
 
+        def files_saved_since(self, _intent_id):
+            return {}
+
+        def exceptions_set_since(self, _intent_id):
+            return {}
+
         @contextmanager
         def claim_unfinished_intent(self, intent_id, **_kwargs):
             yield dict(prepared, id=intent_id)
@@ -918,6 +951,7 @@ def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_
     from music_app.services import tag_edit_catch_up
 
     attempts = []
+    monkeypatch.setattr(tag_edit_catch_up, "_WAITING", {})  # only this test's save is counted
     monkeypatch.setattr(tag_edit_catch_up, "_reconcile_intent", lambda intent_id, *, config: attempts.append(intent_id) or {
         "completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 1})
     timers = []
@@ -942,4 +976,24 @@ def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_
     assert timers == list(tag_edit_catch_up._RETRY_DELAYS)
     clock[0] += 30
     assert tag_edit_catch_up.retry_waiting_catch_ups() == 0
-    tag_edit_catch_up._WAITING.pop("missing-file-intent", None)
+
+
+@pytest.mark.parametrize("current, kept", [("Interview", True), ("", False)])
+def test_recovery_keeps_an_exception_chosen_after_the_stopped_save(monkeypatch, tmp_path, current, kept):
+    path = str(tmp_path / "track.mp3")
+    entry = {"path": path, "title": "Old", "album": "", "exception_type": current or None}
+    written = []
+
+    summary, structural_calls, _generic = run_startup_recovery(
+        monkeypatch, tmp_path, file_cache={path: entry},
+        changes=[{"path": path, "old_values": {"title": "Old", "exception_type": ""},
+                  "requested_values": {"title": "New", "exception_type": "non_album_rarity"}}],
+        physical_values={path: {"title": "New"}}, refreshed_entries={path: {"title": "New", "album": ""}},
+        exception_updates=written,
+    )
+    structural_calls[0]["before_commit"](object())
+
+    assert summary["completed"] == 1
+    saved = structural_calls[0]["updated_file_entries"][path]
+    assert (saved["title"], saved["exception_type"]) == ("New", current if kept else "non_album_rarity")
+    assert written == [{} if kept else {path: "non_album_rarity"}]

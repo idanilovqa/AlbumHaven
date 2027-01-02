@@ -286,6 +286,12 @@ def recovery_runtime(tmp_path, monkeypatch):
         def load_unfinished_intents(self, **_kwargs):
             return [deepcopy(intent)]
 
+        def files_saved_since(self, _intent_id):
+            return {}
+
+        def exceptions_set_since(self, _intent_id):
+            return {}
+
         def claim_unfinished_intent(self, _intent_id, **_kwargs):
             return nullcontext(deepcopy(intent))
 

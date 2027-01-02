@@ -102,6 +102,9 @@ class Repository:
     def reread_undetermined_works(self, **_kwargs):
         return None  # No pass over the undetermined works runs.
 
+    def claim_work_recording_browse(self, **_kwargs):
+        return None  # No large work waits to be read further.
+
     def refresh_latin_titles(self, **_kwargs):
         return 0
 

@@ -4237,6 +4237,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/renameOntoRatedAlbum.functional.spec.js",
+      "case": "FTC-MBID-029 songs renamed onto another album rated differently ask no rating question: the existing album keeps its rating with the songs of both, and renamed back the album shows its own rating again",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
       "case": "FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good",
       "area": "album-details",

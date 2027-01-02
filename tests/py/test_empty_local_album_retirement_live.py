@@ -392,7 +392,10 @@ def test_live_split_move_retires_a_disc_rated_emptied_album(watcher_repair_inven
     assert _disc_ratings(fixture) == [], "no single successor to carry it to"
 
 
-def test_live_a_successor_s_own_rating_wins_and_the_emptied_album_is_retired(watcher_repair_inventory):
+def test_live_an_album_that_songs_join_keeps_its_own_rating_and_theirs_stays_with_their_album(
+        watcher_repair_inventory):
+    """Songs that join an album which already held songs bring nothing to it: it shows its own rating, and their
+    album's row stays, empty, with its rating, for the songs to come back to."""
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)
     first, second = _edition_entries(fixture, "")
@@ -403,8 +406,9 @@ def test_live_a_successor_s_own_rating_wins_and_the_emptied_album_is_retired(wat
 
     fixture.seed(first, second)
 
-    assert source["id"] not in {album["id"] for album in _albums(fixture)}
-    assert _ratings(fixture) == [(successor_key, 3, "explicit_import")]
+    assert source["id"] in {album["id"] for album in _albums(fixture)}, "the row is kept for its songs"
+    assert sorted(_ratings(fixture)) == sorted([
+        (source["album_key"], 8, "explicit_import"), (successor_key, 3, "explicit_import")])
 
 
 def _dropped(fixture):
@@ -414,7 +418,8 @@ def _dropped(fixture):
             " order by revision").fetchall()]
 
 
-def test_live_a_rating_dropped_for_the_successor_s_own_is_written_to_log_history(watcher_repair_inventory):
+def test_live_no_rating_is_dropped_when_songs_join_an_album_with_its_own(watcher_repair_inventory):
+    """Nothing is dropped, so Log History has nothing to name: each album keeps its own rating."""
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)
     first, second = _edition_entries(fixture, "")
@@ -425,10 +430,11 @@ def test_live_a_rating_dropped_for_the_successor_s_own_is_written_to_log_history
 
     fixture.seed(first, second)
 
-    assert _dropped(fixture) == ["Rating 8 dropped: 3 stayed on the album its files joined."]
+    assert _dropped(fixture) == []
 
 
-def test_live_a_rating_dropped_for_a_row_left_not_rated_is_written_to_log_history(watcher_repair_inventory):
+def test_live_an_album_marked_not_rated_stays_so_when_rated_songs_join_it(watcher_repair_inventory):
+    """The album the songs join stays marked not rated, and their album keeps its 8: nothing is dropped."""
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)
     first, second = _edition_entries(fixture, "")
@@ -439,8 +445,9 @@ def test_live_a_rating_dropped_for_a_row_left_not_rated_is_written_to_log_histor
 
     fixture.seed(first, second)
 
-    assert _ratings(fixture) == [(successor_key, None, "explicit_import")]
-    assert _dropped(fixture) == ["Rating 8 dropped: the album its files joined is marked not rated."]
+    assert sorted(_ratings(fixture), key=str) == sorted([
+        (source["album_key"], 8, "explicit_import"), (successor_key, None, "explicit_import")], key=str)
+    assert _dropped(fixture) == []
 
 
 def test_live_a_rating_no_single_album_could_take_is_written_to_log_history(watcher_repair_inventory):
@@ -571,7 +578,9 @@ def test_live_edit_tags_renaming_an_album_onto_another_retires_the_emptied_row(w
     assert [album["track_count"] for album in albums.values()] == [4]
 
 
-def test_live_edit_tags_renaming_onto_another_retires_an_emptied_row_with_a_decision(watcher_repair_inventory):
+def test_live_edit_tags_renaming_onto_another_keeps_an_emptied_row_with_a_decision(watcher_repair_inventory):
+    """An album that holds something a person decided is kept, empty, with it, when Edit Tags puts its songs onto
+    another album's name: the other album gets nothing of it, and the songs find it again when renamed back."""
     fixture = watcher_repair_inventory
     joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
     fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
@@ -581,8 +590,8 @@ def test_live_edit_tags_renaming_onto_another_retires_an_emptied_row_with_a_deci
 
     _edit_album_tag(fixture, joined, "Lantern Field")
 
-    assert source_id not in {album["id"] for album in _albums(fixture)}, "an empty row goes whatever it holds"
-    assert _rows_keyed_by(fixture, source["album_key"]) == 0
+    assert source_id in {album["id"] for album in _albums(fixture)}, "the row is kept with what it holds"
+    assert _rows_keyed_by(fixture, source["album_key"]) > 0
 
 
 def test_live_edit_tags_blanking_an_album_tag_retires_the_emptied_row(watcher_repair_inventory):

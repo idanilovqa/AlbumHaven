@@ -337,7 +337,10 @@ def test_live_every_choice_goes_along_when_edit_tags_renames_the_album(
         return
     joined = _album_of(fixture, songs[0]["path"])
     assert joined["album_id"] == _album_of(fixture, third["path"])["album_id"], "the songs joined the other album"
-    assert _lost(fixture, album, kinds) == [], "the album keeps every choice while its songs are away"
+    # One choice ends by a rule of its own: songs taken out of an album whose folders a person kept together
+    # were separated by that person, so that mark goes with the save (album_separation_postgres).
+    assert _lost(fixture, album, kinds) == [kind for kind in kinds if kind == "kept together"], (
+        "the album keeps every other choice while its songs are away")
     assert _dropped(fixture) == []
 
 

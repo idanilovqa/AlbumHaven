@@ -598,7 +598,8 @@ _EDITION_TITLES_SQL = """(select json_agg(json_build_object('track_id', placed -
 # index. A disc whose own album is matched to the release the album is matched to brings that match's pairing: its
 # songs are corrected as before the join. Null without a joined disc.
 _JOINED_DISCS_SQL = f"""(select json_agg(json_build_object(
-              'track_ids', joins.bonus_track_ids, 'disc_title', medium.title, 'bonus_title', bonus.title,
+              'track_ids', joins.bonus_track_ids, 'disc', joins.bonus_disc, 'disc_title', medium.title,
+              'bonus_title', bonus.title,
               'main_title', albums.title, 'joined_under', joins.main_title, 'pairing', own.track_pairing,
               'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
               order by joins.id)
@@ -754,6 +755,7 @@ _MOVED = tuple((_TAKE_MOVED_SQL.format(table=table, track=track), _PUT_MOVED_SQL
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            albums.metadata ->> 'edition' as edition,
+           coalesce(albums.corrected_release_year, albums.release_year) as shown_year,
            {_ARTIST_MBID_SQL} as artist_mbid, {_ARTIST_NAMES_SQL} as artist_names,
            releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
            releases.artist_credit, releases.media, decision.disc_position,
@@ -2902,6 +2904,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         remote.get("release_title"), remote.get("release_group_title")), title=row.get("title"))
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "edition": row.get("edition"), "artist_name": row.get("artist_name"),
+        "year": row.get("shown_year"),
         "artist_mbid": _named_artist(row),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": tracks, "exceptions": exceptions, "approved": approved,

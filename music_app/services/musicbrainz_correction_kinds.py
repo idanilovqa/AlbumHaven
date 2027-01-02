@@ -1146,6 +1146,63 @@ def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
     return rows
 
 
+def disc_album_folder_name(year: object, title: object) -> str:
+    """The album folder the discs of a joined album go under: "<year> - <album>", the album's name alone without a
+    year."""
+    from music_app.services.move_planner import safe_path_name
+
+    name = safe_path_name(str(title or ""))
+    return f"{int(year)} - {name}" if str(year or "").strip().isdigit() and int(year) > 0 else name
+
+
+def disc_folder_place(row: Mapping[str, object]) -> tuple[str, int] | None:
+    """The album folder's name and the disc of a folder row that moves a joined disc's folder ("<album folder>/CD<n>");
+    None for any other row. A folder's own name holds no "/"."""
+    folder, slash, disc = str(row.get("proposed_value") or "").rpartition("/CD")
+    if row.get("kind") != ALBUM_FOLDER_KIND or not slash or not folder or not disc.isdigit():
+        return None
+    return folder, int(disc)
+
+
+def disc_folder_rows(album: Mapping[str, object], *, source: str,
+                     exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
+    """One row per disc folder of an album whose discs were joined from albums of their own (``joined_discs``: each
+    joined disc's songs and the disc it is shown as) and do not stand under one album folder: its folder moves to
+    "<year> - <album>/CD<n>". Always waits for approval. The disc is the join's, not the files' tag, which may still say
+    disc 1. Nothing is proposed when the album's own songs are on several discs or in several folders, when a disc
+    is in several folders or shares its folder with another disc, or when every disc folder already stands under one
+    parent as a disc folder; a folder already in its place gets no row, and one the user removed from the queue stays."""
+    of_disc = {int(track_id): int(disc["disc"]) for disc in album.get("joined_discs") or () if disc.get("disc")
+               for track_id in disc.get("track_ids") or ()}
+    tracks = [track for track in album.get("tracks") or () if track.get("folder") and track.get("track_id") is not None]
+    own = [track for track in tracks if int(track["track_id"]) not in of_disc]
+    own_discs = {int(track.get("disc_number") or 0) or 1 for track in own}
+    if not of_disc or not own or len(own_discs) != 1 or own_discs & set(of_disc.values()):
+        return []
+    folders: dict[int, set[str]] = {}
+    for track in tracks:
+        folders.setdefault(of_disc.get(int(track["track_id"]), next(iter(own_discs))), set()).add(str(track["folder"]))
+    places = {disc: next(iter(held)).replace("\\", "/").rstrip("/") for disc, held in folders.items() if len(held) == 1}
+    if len(places) != len(folders) or len(places) < 2 or len(set(places.values())) != len(places):
+        return []
+    if len({place.rpartition("/")[0] for place in places.values()}) == 1 \
+            and all(is_disc_folder_name(folder_base_name(place)) for place in places.values()):
+        return []
+    name = disc_album_folder_name(album.get("year"), album.get("title"))
+    rows = []
+    for disc, place in sorted(places.items()):
+        parent, _, base = place.rpartition("/")
+        change = ("folder", 0, 0, base, f"{name}/CD{disc}")
+        if change in exceptions or (base == f"CD{disc}" and folder_base_name(parent) == name):
+            continue
+        rows.append({"field": "folder", "disc_number": 0, "track_number": 0, "current_value": base,
+                     "proposed_value": change[4], "kind": ALBUM_FOLDER_KIND, "source": source, "extra": False,
+                     "mode": "review",
+                     "local_track_id": min(int(track["track_id"]) for track in tracks
+                                           if str(track["folder"]).replace("\\", "/").rstrip("/") == place)})
+    return rows
+
+
 def mark_foreign_folders(tracks: list[dict[str, object]]) -> None:
     """Mark each track whose file sits in another album's folder: one whose other files (the folder's stored
     audio count less this album's own files there) outnumber the album's own. A folder with no stored count is
@@ -1692,7 +1749,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             rows.append({"field": "file", "disc_number": change[1], "track_number": change[2],
                          "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
                          "source": source, "extra": False, "mode": "review"})
-    rows.extend(album_folder_rows(list(album.get("tracks") or ()), source=source, exceptions=exceptions))
+    # A joined album's discs that do not stand under one album folder are proposed their place there; the songs of a
+    # joined disc are never the rest of the album's own folder.
+    disc_rows = disc_folder_rows(album, source=source, exceptions=exceptions)
+    joined = joined_songs(album)
+    rows.extend(row for row in album_folder_rows(list(album.get("tracks") or ()), source=source, exceptions=exceptions)
+                if not (disc_rows and int(row["local_track_id"]) in joined))
+    rows.extend(disc_rows)
     # An album held as one file of its whole release: its CUE sheet, and its split where the file's format allows.
     rows.extend(one_file_rows(album, source=source, exceptions=exceptions))
     # An album whose songs are separate files in a rare lossless format: its conversion, waiting for approval.

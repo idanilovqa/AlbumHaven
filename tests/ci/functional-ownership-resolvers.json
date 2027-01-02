@@ -786,6 +786,14 @@
         ]
       ]
     },
+    "library.local_albums_without_songs": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.local_artist_discogs_identities": {
       "owner": [
         [

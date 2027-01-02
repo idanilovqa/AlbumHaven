@@ -1,7 +1,8 @@
-"""Trial only, never merged: new entries of a GIN index wait in a list beside it, which every search reads whole. How
-long may that list grow on the indexes that searches read? A first scan of 15,000 made-up albums with 40,000 songs for
-each limit, twice and in opposite orders; measured are its batches of 50 albums, searches beside them and right after
-the scan, and saves of one song and of 30 songs. No media is read."""
+"""Trial only, never merged: a first scan of 15,000 made-up albums with 40,000 songs as the app is today, and with
+short waiting lists beside the search indexes and the new end; each twice, in both orders. Measured are the scan, its
+batches of 50 albums, a user's saves of one song and of 30 songs beside them and after the scan, and album and artist
+searches beside the batches and right after the scan. Beside each save and search stands a plain arithmetic loop, which
+shows how fast the computer was just then. No media is read."""
 from __future__ import annotations
 
 import logging
@@ -13,31 +14,15 @@ from time import perf_counter
 
 import pytest
 
+from music_app.services import relation_projection_postgres as relations
 from music_app.services import scan_cache_persistence as persistence
-from tests.e2e.support import isolatedPostgres
 from tests.py import test_first_scan_times_postgres as times
 from tests.py.test_first_scan_end_postgres import _start_over
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
-_SETTINGS = {
-    "as today, 4 MB": "reset (fastupdate, gin_pending_list_limit)",
-    "64 kB": "set (gin_pending_list_limit = 64)",
-    "64 kB, songs and files 4 MB": "set (gin_pending_list_limit = 64)",
-}
-_SONG_INDEXES = ("library.local_track_files_", "library.local_tracks_")
-
-
-def _limit(fixture, setting, names=None):
-    """The trigram indexes of the four tables a search reads, or the named ones."""
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        names = names or [row["name"] for row in connection.execute(
-            "select indexrelid::regclass::text as name from pg_index where indrelid = any(array["
-            "'library.local_artists', 'library.local_albums', 'library.local_tracks', 'library.local_track_files'"
-            "]::regclass[]) and pg_get_indexdef(indexrelid) like '%gin_trgm_ops%' order by 1").fetchall()]
-        for name in names:
-            connection.execute(f"alter index {name} {setting}")
-        connection.commit()
-    return names
+# As the app is today, and with both changes: the scan's own transactions keep the lists short, and a new library's
+# first scan ends without publishing everything once more.
+_SETTINGS = {"today": "whole", "both changes": "short"}
 
 
 def _spread(values):
@@ -47,15 +32,37 @@ def _spread(values):
 
 def _thirty_songs(root, turn):
     songs = {}
-    for album in range(6000 + 2 + turn * 18, 6000 + 2 + turn * 18 + 18, 3):  # albums of five songs
+    for album in range(2 + turn * 18, 2 + turn * 18 + 18, 3):  # albums of five songs
         for path, entry in times._album(root, album, turn + 1).items():
             songs[path] = {**entry, "title": f"{entry['title']} again"}
     assert len(songs) == 30
     return songs
 
 
-@pytest.mark.parametrize("order", [list(_SETTINGS) + list(_SETTINGS)[::-1]], ids=["each limit twice"])
-def test_how_long_the_waiting_lists_may_grow(watcher_repair_inventory, capsys, monkeypatch, order):  # noqa: F811
+def _saves(config, root, albums, turns):
+    """Saves of one song and of 30 songs, each after a plain arithmetic loop."""
+    adapter, took = persistence.PostgresScanCacheAdapter(config), {"one song": [], "30 songs": [], "loop": []}
+    for turn in turns:
+        for kind, songs in (("one song", times._album(root, albums - turn, turn + 1)),
+                            ("30 songs", _thirty_songs(root, turn) if turn % 2 == 0 else None)):
+            if songs is None:
+                continue
+            begun = perf_counter()
+            sum(range(1_000_000))
+            looped = perf_counter()
+            adapter.persist_targeted_inventory_mutation(
+                root_id="repair-main", active_file_entries=songs, caller="tag_edit")
+            took["loop"].append(round((looped - begun) * 1000))
+            took[kind].append(round((perf_counter() - looped) * 1000))
+    return took
+
+
+def _saver(config, root, answers):
+    answers.put(_saves(config, root, 4000, range(20)))
+
+
+@pytest.mark.parametrize("order", [["today", "both changes", "both changes", "today"]], ids=["each twice"])
+def test_a_first_scan_today_and_with_both_changes(watcher_repair_inventory, capsys, monkeypatch, order):  # noqa: F811
     if os.environ.get("GITHUB_ACTIONS") != "true":
         pytest.skip("Measured on GitHub's runners only.")
     from music_app.services import gallery_projection_postgres, scan_state, state as state_service
@@ -67,27 +74,30 @@ def test_how_long_the_waiting_lists_may_grow(watcher_repair_inventory, capsys, m
     albums = [times._album(root, album) for album in range(times.ALBUMS)]
     entries = {path: entry for album in albums for path, entry in album.items()}
     store = adapter_type.persist_targeted_inventory_mutation
-    names = None
+    stored, kept_short = adapter_type.stores_any_file, relations._KEEP_SEARCH_LISTS_SHORT
     for name in order:
         _start_over(fixture)
-        names = _limit(fixture, _SETTINGS[name], names)
-        if "songs and files" in name:
-            _limit(fixture, "reset (gin_pending_list_limit)", [one for one in names if one.startswith(_SONG_INDEXES)])
+        short = _SETTINGS[name] == "short"
+        monkeypatch.setattr(relations, "_KEEP_SEARCH_LISTS_SHORT", kept_short if short else frozenset())
+        monkeypatch.setattr(adapter_type, "stores_any_file", stored if short else lambda _adapter: True)
 
         def say(text, name=name):
             with capsys.disabled():
                 print(f"[waiting-list] {perf_counter() - began:6.0f} s  {name}: {text}", flush=True)
 
-        answers, took = spawn.Queue(), []
+        answers, saved, took = spawn.Queue(), spawn.Queue(), []
+        saver = spawn.Process(target=_saver, args=(fixture.config, root, saved), daemon=True)
         # Only albums of the first 200 batches: the others are not stored yet when it starts.
         reader = spawn.Process(target=times._reader, args=(fixture.config, answers, 9_000), daemon=True)
 
-        def storing(adapter, *args, took=took, reader=reader, **kwargs):
+        def storing(adapter, *args, took=took, reader=reader, saver=saver, **kwargs):
             begun = perf_counter()
             result = store(adapter, *args, **kwargs)
             if kwargs.get("caller") == "scan_batch":
                 took.append(round((perf_counter() - begun) * 1000))
-                if len(took) == 200:
+                if len(took) == 110:
+                    saver.start()  # 5,500 albums are stored, its own among them
+                elif len(took) == 200:
                     reader.start()
             return result
 
@@ -119,8 +129,11 @@ def test_how_long_the_waiting_lists_may_grow(watcher_repair_inventory, capsys, m
         scanned = perf_counter() - begun
         beside = answers.get(timeout=600)
         reader.join(60)
-        assert (ends, library_state["scan_outcome"], len(took)) == (["short"], "completed", 300)
-        say(f"scan {scanned:.1f} s; batches of 50 albums, ms: {_spread(took)}; the last hundred: {_spread(took[200:])}")
+        saves = saved.get(timeout=600)
+        saver.join(60)
+        assert (set(ends), library_state["scan_outcome"], len(took)) == ({_SETTINGS[name]}, "completed", 300)
+        say(f"ran {ends}; scan {scanned:.1f} s; batches of 50 albums, ms: {_spread(took)}; the last hundred: {_spread(took[200:])}")
+        say("saves beside the batches, ms: " + "; ".join(f"{kind} {_spread(ms)}" for kind, ms in saves.items()))
         say("searches beside the batches, ms: " + "; ".join(f"{kind} {_spread(ms)}" for kind, ms in beside.items()))
 
         answers = spawn.Queue()
@@ -130,16 +143,6 @@ def test_how_long_the_waiting_lists_may_grow(watcher_repair_inventory, capsys, m
         reader.join(60)
         say("searches after the scan, ms: " + "; ".join(f"{kind} {_spread(ms)}" for kind, ms in after.items()))
 
-        adapter = persistence.PostgresScanCacheAdapter(fixture.config)
-        for kind, songs in (
-            ("one album's song", [times._album(root, 9000 - turn, turn + 1) for turn in range(30)]),
-            ("30 songs", [_thirty_songs(root, turn) for turn in range(15)]),
-        ):
-            saves = []
-            for changed in songs:
-                begun = perf_counter()
-                adapter.persist_targeted_inventory_mutation(
-                    root_id="repair-main", active_file_entries=changed, caller="tag_edit")
-                saves.append(round((perf_counter() - begun) * 1000))
-            say(f"saves of {kind}, ms: {_spread(saves)}")
-        say(f"{len(names)} indexes; pages that still waited: {times._sort_in_waiting_entries(fixture)}")
+        saves = _saves(fixture.config, root, 9000, range(20, 50))
+        say("saves after the scan, ms: " + "; ".join(f"{kind} {_spread(ms)}" for kind, ms in saves.items()))
+        say(f"pages that still waited: {times._sort_in_waiting_entries(fixture)}")

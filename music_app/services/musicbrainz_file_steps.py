@@ -628,7 +628,8 @@ class FileStepsPostgres:
         return None
 
     def relocate_many(self, *, library_id: int, album_key: str, moves: list[Mapping[str, object]],
-                      reserved: bool = False, files=relocate_file, publish: bool = True) -> None:
+                      reserved: bool = False, files=relocate_file, publish: bool = True,
+                      recorded: list[int] | None = None) -> None:
         """Move a list of files ({source, target, track_id or None}) as one recorded step, each into a configured
         library root, and publish their rows once: file and track rows repointed by old path, the old paths of
         tracks kept, both folders' counts followed, and the keyed relation drain queued. ``reserved`` says the caller
@@ -690,6 +691,8 @@ class FileStepsPostgres:
         finally:
             if reservation is not None:
                 reservation.release()
+        if recorded is not None:
+            recorded.append(step)  # Its Undo.
         self._count_moved([(str(move["source"]), str(move["target"])) for move in planned])
         if publish:
             follow_file_step(self._config)

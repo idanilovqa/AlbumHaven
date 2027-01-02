@@ -1340,3 +1340,29 @@ def test_a_failed_request_logs_its_errors_class_and_place_and_never_its_words(ca
                         r"[\w.]*test_musicbrainz_corrections_asgi:\d+, from music_app\.routes\.musicbrainz_corrections_asgi:\d+"
                         r" in edits_queue_page\.", line), line
     assert "secret_title" not in caplog.text
+
+
+
+@pytest.mark.parametrize("row", [
+    {"album_key": "harbor", "field": "folder", "disc_number": 0, "track_number": 0,
+     "current_value": "Harbour Nights", "proposed_value": "2002 - Glass Harbour/CD2"},
+    {"album_key": "harbor", "field": "folder", "disc_number": 0, "track_number": 0,
+     "current_value": "Harbour extra", "proposed_value": "Harbour"},
+    {"album_key": "harbor", "field": "folder", "disc_number": 1, "track_number": 7,
+     "current_value": "shared", "proposed_value": "1:7"},
+    {"album_key": "harbor", "field": "bonus_disc", "disc_number": 0, "track_number": 0,
+     "current_value": "", "proposed_value": "Harbour Nights"}])
+def test_approving_a_row_that_moves_files_needs_the_move_capability_and_nothing_is_decided_without_it(row):
+    corrections = Corrections()
+    status, payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
+                              json_body={"section": "review", "rows": [row]})
+    assert status == 403 and corrections.calls == []
+    assert "Moving files is not allowed here." in str(payload)
+
+    status, _payload = request(app(mover(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
+                               json_body={"section": "review", "rows": [row]})
+    assert status == 200
+    # Taking an approval back moves no file: a reviewer may.
+    status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/undo",
+                               json_body={"section": "review", "rows": [row]})
+    assert status == 200

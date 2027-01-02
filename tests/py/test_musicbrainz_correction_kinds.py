@@ -2466,3 +2466,22 @@ def test_a_folder_row_names_its_disc_folder_place_only_when_it_moves_a_joined_di
     [outside] = album_folder_rows(_spread(), source="musicbrainz", exceptions={})
     assert disc_folder_place(outside) is None
     assert disc_folder_place({**first, "kind": "release_folder"}) is None
+
+
+def test_a_joined_albums_corrections_are_proposed_beside_its_folder_rows_which_hold_none_of_them():
+    album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, year=2002, joined_discs=[
+        {"track_ids": [31], "disc": 2, "disc_title": "Nine Nights After", "bonus_title": "Album (Bonus CD)",
+         "main_title": "Album", "joined_under": "Album", "edition": None}])
+    for track, track_id in zip(album["tracks"], (11, 12)):
+        track.update(track_id=track_id, disc_number=None, folder="X:/Music/Band/Album", root_kind="main_library")
+    album["tracks"].append({"track_id": 31, "disc_number": None, "track_number": 1, "title": "Evening One",
+                            "artist": "Band", "folder": "X:/Inbox/Album (Bonus CD)", "root_kind": "main_library"})
+
+    rows = compare_album(album)["rows"]
+
+    # The joined disc is one album with its corrections whether or not its folder is ever moved.
+    assert [(row["local_track_id"], row["proposed_value"]) for row in rows if row["field"] == "disc_subtitle"] == [
+        (31, "Nine Nights After")]
+    assert [(row["current_value"], row["proposed_value"], row["mode"], row["local_track_id"]) for row in rows
+            if row["field"] == "folder"] == [("Album", "2002 - Album/CD1", "review", 11),
+                                             ("Album (Bonus CD)", "2002 - Album/CD2", "review", 31)]

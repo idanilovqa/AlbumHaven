@@ -38,6 +38,7 @@ from music_app.services.musicbrainz_history_undo import NOT_RECORDED, HistoryUnd
 from music_app.services.musicbrainz_write_runs import MusicBrainzWriteRuns, run_of
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX as LOOSE_KEY_PREFIX
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
+from music_app.services.musicbrainz_corrections_write import BONUS_DISC_FIELD
 from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
@@ -396,6 +397,10 @@ async def decide_rows(action: str, request: Request):
     if action == "approve" and any(row["field"] == SPLIT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
         raise HTTPException(403, "Splitting files is not allowed here.")
+    # A folder row and a bonus disc move files when written.
+    if action == "approve" and any(row["field"] in ("folder", BONUS_DISC_FIELD) for row in rows) \
+            and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
+        raise HTTPException(403, "Moving files is not allowed here.")
     # A conversion replaces files with new ones, as a split does.
     if action == "approve" and any(row["field"] == CONVERT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):

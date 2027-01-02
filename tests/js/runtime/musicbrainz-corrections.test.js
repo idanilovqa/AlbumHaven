@@ -2289,7 +2289,7 @@ test('its "Move to" line sits under its row: the folder to hold the album folder
   assert.match(detail.innerHTML, /class="[^"]*compact-data-table-row--attached[^"]*" data-cdt-row-key="[^"]*:move"/,
     'attached to its row');
   assert.match(line, /<span class="edits-queue-move__label">Move to<\/span>/);
-  assert.match(line, /<input[^>]*value=""[^>]*placeholder="Folder to hold the album folder"/);
+  assert.match(line, /<input[^>]*value=""[^>]*placeholder="Folder for the album"/);
   assert.match(line, /data-path-input-suffix data-path-input-suffix-editable>\/2019 - Various Artists - Northern Tales</);
   assert.ok(detail.innerHTML.indexOf('Lantern Song') < detail.innerHTML.indexOf('Move to'), 'right under its row');
 });
@@ -2446,7 +2446,7 @@ test('a found track with no folder named cannot be approved, and its box says so
   assert.ok(sent.length && sent.every((row) => row.field !== 'folder'));
   await context.loadUtilityEditsQueue(true);
   await context.decideEditsQueueRows('approve', context.editsQueueShownListedRows().find((row) => row.kind === 'release_folder').members);
-  assert.match(shownRow(detail.innerHTML, 'Move to'), /role="alert">Name the folder to hold the album folder first\.</);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /role="alert">Name the folder for the album first\.</);
   assert.equal(requests.filter(([method]) => method === 'POST').length, 1);
 });
 
@@ -4189,6 +4189,25 @@ function discFolderQueue(row = DISC_FOLDER_ROW, allowed = [MOVE_ACTION]) {
   'PUT /api/musicbrainz/corrections/move-target': { status: 200, body: { saved: true, folder_name: '.' } } }, { allowed });
 }
 
+test('a decision on a title or a year has the queue read again where a joined disc\'s folder of that album is listed', async () => {
+  for (const [field, kind, read] of [['album', 'album_title', 1], ['year', 'original_year', 1], ['genre', 'genre', 0]]) {
+    const decided = { ...DISC_FOLDER_ROW, field, kind, current_value: 'Old', proposed_value: 'New', local_track_id: null };
+    const { context, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [{ kind, albums: 1, rows: 1 }, { kind: 'album_folder', albums: 1, rows: 1 }],
+      pages: { [kind]: { albums: [{ ...ALBUM, rows: [decided] }], next_after: null },
+        album_folder: { albums: [{ ...ALBUM, rows: [DISC_FOLDER_ROW] }], next_after: null } } } },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 1 } } }, { allowed: [MOVE_ACTION] });
+    await context.loadUtilityEditsQueue(true);
+    const reads = () => requests.filter(([, url]) => url === QUEUE_URL).length;
+    const before = reads();
+    const row = vm.runInContext('editsQueueListedRows()', context).find((listed) => listed.field === field);
+
+    await context.decideEditsQueueRows('approve', [row]);
+
+    assert.equal(reads() - before, read, `${field}: the folder's row ${read ? 'may have another name' : 'keeps its name'}`);
+  }
+});
+
 test('a joined disc\'s folder row names the folder to hold the album folder, its album folder and disc dim after it', async () => {
   const { context, detail, requests } = discFolderQueue();
   await context.loadUtilityEditsQueue(true);
@@ -4196,7 +4215,7 @@ test('a joined disc\'s folder row names the folder to hold the album folder, its
 
   assert.match(text(detail.innerHTML), /Album in multiple folders 1 album, 1 change/);
   assert.match(text(detail.innerHTML), /Harbour Nights/);
-  assert.match(line(), /<input[^>]*value="X:\/Music\/Mira Vale"[^>]*placeholder="Folder to hold the album folder"/);
+  assert.match(line(), /<input[^>]*value="X:\/Music\/Mira Vale"[^>]*placeholder="Folder for the album"/);
   assert.match(line(), /data-path-input-suffix>\/2002 - Glass Harbour\/CD2</, 'what the app adds, not the user\'s to change');
   assert.doesNotMatch(line(), /data-path-input-suffix-editable/);
   assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Harbour Nights')), /\sdisabled/);

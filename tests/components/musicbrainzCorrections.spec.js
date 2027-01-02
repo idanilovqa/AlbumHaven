@@ -917,7 +917,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844,
 
     await expect(boxes).toHaveCount(2);
     await expect(detail.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Fixture Library/Fixture Avenue/Ember Season');
-    await expect(detail.getByRole('textbox', { name: 'Folder to hold the album folder' })).toHaveValue('');
+    await expect(detail.getByRole('textbox', { name: 'Folder for the album' })).toHaveValue('');
     await expect(rowOf('Ember Season').getByRole('button', { name: 'Approve' })).toBeEnabled();
     await expect(rowOf('Ember Season')).not.toContainText('Choose a folder first');
     await expect(rowOf('Quiet Harbor').getByRole('button', { name: 'Approve' })).toBeDisabled();
@@ -2287,11 +2287,11 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(spread.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Library/Fixture Avenue/Ember Season');
 
     const found = kindGroup(page, 'release_folder');
-    const boxes = found.getByRole('textbox', { name: 'Folder to hold the album folder' });
+    const boxes = found.getByRole('textbox', { name: 'Folder for the album' });
     await expect(boxes.nth(0)).toHaveValue('X:/Library/Compilations');
     await expect(found.locator('[data-path-input-suffix]').nth(0)).toHaveText('/2019 - Various Artists - Northern Tales');
     await expect(boxes.nth(1)).toHaveValue('');
-    await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder to hold the album folder');
+    await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder for the album');
     if (process.env.EDITS_QUEUE_PICTURES) await page.screenshot({ path: path.join(process.env.EDITS_QUEUE_PICTURES, `folders-${viewport.width}.png`) });
 
     // No folder named: the row says so, and its Approve is off.
@@ -2325,15 +2325,15 @@ for (const [name, viewport] of VIEWPORTS) {
 
 // The two disc folders of a joined album: each goes to "<year> - <album>/CD<n>" in a folder the user may change.
 const DISC_STAYS = 'This folder also holds another album\'s files, so the disc stays where it is.';
-async function mountDiscFolders(page, viewport, { allowed = ['library.files.move', 'library.filesystem.browse'], second = {} } = {}) {
+async function mountDiscFolders(page, viewport, { allowed = ['library.files.move', 'library.filesystem.browse'], second = {}, artist = 'Mira Vale' } = {}) {
   await mount(page, viewport);
   await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
-  await page.evaluate(async ([actions, changed]) => {
+  await page.evaluate(async ([actions, changed, artistName]) => {
     window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', ...actions].includes(action) };
     const disc = (number, from, values = {}) => ({ field: 'folder', disc_number: 0, track_number: 0, state: 'pending', mode: 'review',
       source: 'musicbrainz', kind: 'album_folder', current_value: from, proposed_value: `2002 - Glass Harbour/CD${number}`,
       local_track_id: 20 + number, move_from: from, move_home: 'X:/Music/Mira Vale', ...values });
-    const albums = [{ album_key: 'glass harbour', album_title: 'Glass Harbour', artist_name: 'Mira Vale', year: 2002,
+    const albums = [{ album_key: 'glass harbour', album_title: 'Glass Harbour', artist_name: artistName, year: 2002,
       source: 'musicbrainz', release_mbid: '00000000-0000-4000-8000-0000000000c3', track_count: 9,
       rows: [disc(1, 'Harbour Mornings'), disc(2, 'Harbour Nights', changed)] }];
     window.sent = [];
@@ -2345,11 +2345,11 @@ async function mountDiscFolders(page, viewport, { allowed = ['library.files.move
     };
     Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
     await loadUtilityEditsQueue(true);
-  }, [allowed, second]);
+  }, [allowed, second, artist]);
   const group = kindGroup(page, 'album_folder');
   await expect(group.locator('[data-edits-queue-row]')).toHaveCount(2);
   return { group, row: (folder) => group.locator('[data-edits-queue-row]').filter({ hasText: folder }),
-    boxes: group.getByRole('textbox', { name: 'Folder to hold the album folder' }) };
+    boxes: group.getByRole('textbox', { name: 'Folder for the album' }) };
 }
 const onScreen = async (page, viewport, parts) => {
   for (const part of parts) {
@@ -2382,7 +2382,7 @@ for (const [name, viewport] of VIEWPORTS) {
     const { row, boxes } = await mountDiscFolders(page, viewport, { second: { move_home: null } });
     const approve = row('Harbour Nights').getByRole('button', { name: 'Approve', exact: true });
     await expect(boxes.nth(1)).toHaveValue('');
-    await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder to hold the album folder');
+    await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder for the album');
     await expect(approve).toBeDisabled();
     const reason = row('Harbour Nights').getByText('Choose a folder first').filter({ visible: true });
     await expect(reason).toHaveCount(1);
@@ -2416,6 +2416,45 @@ for (const [name, viewport] of VIEWPORTS) {
     await onScreen(page, viewport, [row('Harbour Mornings'), row('Harbour Nights')]);
   });
 }
+
+// An open alert shows its whole text: the text's box lies in the alert's, and nothing covers it or cuts it off.
+const readable = (alert) => alert.evaluate((node) => {
+  const box = node.getBoundingClientRect();
+  const text = node.querySelector('.small-alert__text').getBoundingClientRect();
+  const points = [[text.left + 6, text.top + 9], [text.right - 18, text.top + 9], [text.left + 6, text.bottom - 9],
+    [box.left + box.width / 2, box.bottom - 2]];
+  return { inside: text.left >= box.left && text.right <= box.right + 1 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1,
+    wide: box.width >= 200, seen: points.every(([x, y]) => node.contains(document.elementFromPoint(x, y))) };
+});
+
+for (const [name, viewport] of VIEWPORTS) {
+  for (const [where, allowed] of [['over the Move to line', ['library.files.move']], ['at the end of its table', []]]) {
+    test(`EQ-DISCS: on ${name} the reason a disc folder stays opens whole ${where}, and the row keeps its height`, async ({ page }) => {
+      const { row } = await mountDiscFolders(page, viewport, { allowed, second: { reason: DISC_STAYS } });
+      const said = row('Harbour Nights').getByRole('status', { name: DISC_STAYS, exact: true }).filter({ visible: true });
+      const before = await row('Harbour Nights').boundingBox();
+      await said.hover();
+      await expect.poll(() => readable(said)).toEqual({ inside: true, wide: true, seen: true });
+      await onScreen(page, viewport, [said]);
+      expect((await row('Harbour Nights').boundingBox()).height).toBeCloseTo(before.height, 0);
+    });
+  }
+
+  test(`EQ-DISCS: on ${name} the Move to box in use has one frame, its own`, async ({ page }) => {
+    const { boxes } = await mountDiscFolders(page, viewport);
+    await boxes.first().click();
+    await expect(boxes.first()).toBeFocused();
+    await expect(boxes.first()).toHaveCSS('outline-style', 'none');
+    await expect(page.locator('.ui-path-input').first()).toHaveCSS('outline-style', 'solid');
+  });
+}
+
+test('EQ-DISCS: on desktop an artist of one long word wraps in its column and never runs into the album', async ({ page }) => {
+  const { row } = await mountDiscFolders(page, VIEWPORTS[1][1], { artist: 'Miravalemiravalemiravalemiravale' });
+  const spill = await row('Harbour Nights').locator('[data-cdt-column="artist"]')
+    .evaluate((cell) => cell.scrollWidth - cell.clientWidth);
+  expect(spill).toBeLessThanOrEqual(0);
+});
 
 for (const [name, viewport] of VIEWPORTS) {
   test(`EQ-OFFLINE: on ${name} a press with no connection says the change could not be saved, in no other words, and the row stays as it was`, async ({ page }) => {

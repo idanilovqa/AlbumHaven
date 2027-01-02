@@ -15,8 +15,8 @@ async function field(page, { value = 'X:/Library', suffix = SUFFIX, css = '', wi
   await page.addScriptTag({ path: path.join(staticRoot, 'js', 'path-input.js') });
   await page.evaluate(({ value, suffix }) => {
     const host = document.getElementById('host');
-    host.innerHTML = window.AlbumHavenPathInput.render({ value, placeholder: 'Folder to hold the album folder',
-      ariaLabel: 'Folder to hold the album folder', canBrowse: true, suffix: { text: suffix, editable: true } });
+    host.innerHTML = window.AlbumHavenPathInput.render({ value, placeholder: 'Folder for the album',
+      ariaLabel: 'Folder for the album', canBrowse: true, suffix: { text: suffix, editable: true } });
     window.AlbumHavenPathInput.bindSuffix(host.querySelector('.ui-path-input'));
   }, { value, suffix });
   return page.locator('#host input');

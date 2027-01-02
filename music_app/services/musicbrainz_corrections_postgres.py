@@ -38,17 +38,19 @@ from music_app.services.edits_queue_states import QueueFilter, leaving_hour_sql
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
     FILL_REASON as SEARCH_FILL_REASON, SEARCH_EXAMINED_LIMIT, TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds,
-    row_search_text, shared_values, unopened_fills)
+    row_search_text, search_text_renamed, shared_values, unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_FOLDER_FILES, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, PERFECT_MATCH_AUTO_KINDS, SOUND_KIND, WHOLE_ALBUM_GROUP, compare_album,
-    credited_album_artist, mark_foreign_folders, mark_other_albums_folders, numbers_parts_bare)
+    ALBUM_FOLDER_FILES, ALBUM_FOLDER_KIND, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, PERFECT_MATCH_AUTO_KINDS, SOUND_KIND,
+    WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, disc_album_folder_name, disc_folder_place,
+    mark_foreign_folders, mark_other_albums_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
     SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
 from music_app.services.musicbrainz_evidence import name_keys
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD, CONVERT_KIND
 from music_app.services.musicbrainz_release_folders import album_folder_name, told_apart, usual_parent
-from music_app.services.musicbrainz_decision_places import change_of, followed, name_songs, wait_after_undo
+from music_app.services.musicbrainz_decision_places import (
+    change_of, follow_disc_folders, followed, name_songs, renamed_folder, wait_after_undo)
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
     _aware_utc,
@@ -719,20 +721,21 @@ _DECISIONS_SQL = """
     from library.local_album_musicbrainz_correction_decisions
     where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
 """
-# The changes whose place or track the comparison found anew (musicbrainz_decision_places.followed), taken out whole and
+# The changes whose place, track or disc folder's name is another now (musicbrainz_decision_places), taken out whole and
 # then put in at their new place: numbers can be exchanged, so none is put in before all are out. Two that meet at one
 # place are one change; there an Undo holds against an approval. A decision's clearing from the queue goes with it.
 _TAKE_MOVED_SQL = """
     delete from {table} stored
     using jsonb_to_recordset(%(moved)s::jsonb) as moved(
       album_key text, field text, disc_number integer, track_number integer, current_value text, proposed_value text,
-      to_disc integer, to_track integer, track_id bigint)
+      to_disc integer, to_track integer, track_id bigint, to_proposed text)
     where stored.library_id = %(library_id)s and stored.album_key = any(%(album_keys)s::text[])
       and stored.album_key = moved.album_key and stored.field = moved.field
       and stored.disc_number = moved.disc_number and stored.track_number = moved.track_number
       and stored.current_value = moved.current_value and stored.proposed_value = moved.proposed_value
     returning to_jsonb(stored) || jsonb_build_object(
-      'disc_number', moved.to_disc, 'track_number', moved.to_track{track}) as stored
+      'disc_number', moved.to_disc, 'track_number', moved.to_track,
+      'proposed_value', coalesce(moved.to_proposed, stored.proposed_value){track}) as stored
 """
 _PUT_MOVED_SQL = """
     insert into {table} as kept
@@ -756,6 +759,7 @@ _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            albums.metadata ->> 'edition' as edition,
            coalesce(albums.corrected_release_year, albums.release_year) as shown_year,
+           coalesce(albums.corrected_title, albums.title) as shown_title,
            {_ARTIST_MBID_SQL} as artist_mbid, {_ARTIST_NAMES_SQL} as artist_names,
            releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
            releases.artist_credit, releases.media, decision.disc_position,
@@ -2904,7 +2908,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         remote.get("release_title"), remote.get("release_group_title")), title=row.get("title"))
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "edition": row.get("edition"), "artist_name": row.get("artist_name"),
-        "year": row.get("shown_year"),
+        "year": row.get("shown_year"), "shown_title": row.get("shown_title"),
         "artist_mbid": _named_artist(row),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": tracks, "exceptions": exceptions, "approved": approved,
@@ -2920,6 +2924,55 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"]):
         reasons.append("part_number_style")
     return {**compared, "remote_update_reasons": reasons}
+
+
+# The rows that move a joined disc's folder, with the title and year their albums show.
+_DISC_FOLDERS_SQL = _active_library_cte() + f"""
+    select correction.id, correction.library_id, correction.album_key, correction.field, correction.disc_number,
+           correction.track_number, correction.current_value, correction.proposed_value, correction.search_text,
+           correction.kind, coalesce(albums.corrected_title, albums.title) as shown_title,
+           coalesce(albums.corrected_release_year, albums.release_year) as shown_year
+    from active_library
+    join library.local_albums albums
+      on albums.library_id = active_library.library_id and albums.album_key = any(%(album_keys)s::text[])
+    join library.local_album_musicbrainz_correction_rows correction
+      on correction.library_id = albums.library_id and correction.album_key = albums.album_key
+    where correction.kind = '{ALBUM_FOLDER_KIND}'
+"""
+_RENAME_DISC_FOLDERS_SQL = """
+    update library.local_album_musicbrainz_correction_rows correction
+    set proposed_value = named.proposed_value, search_text = named.search_text
+    from jsonb_to_recordset(%(rows)s::jsonb) as named(id bigint, proposed_value text, search_text text)
+    where correction.id = named.id
+"""
+
+
+def _move_decisions(connection: Any, library_id: int, moved: list[dict[str, object]]) -> None:
+    """Put the stored answers of the ``moved`` changes at their new place or name."""
+    for take, put in _MOVED if moved else ():
+        stored = [_json(_row_mapping(row)["stored"]) for row in connection.execute(take, {
+            "moved": json.dumps(moved), "library_id": library_id,
+            "album_keys": sorted({change["album_key"] for change in moved})}).fetchall()]
+        if stored:
+            connection.execute(put, {"stored": json.dumps(stored)})
+
+
+def _name_disc_folders(connection: Any, album_keys: list[str]) -> None:
+    """The given albums' joined discs are proposed a folder under the title and year the album shows now. What the user
+    answered for a disc's folder, and the folder they named for it (kept by its track), stay."""
+    rows, moved, library_id = [], [], None
+    for row in map(_row_mapping, connection.execute(_DISC_FOLDERS_SQL, {"album_keys": album_keys}).fetchall()):
+        place = disc_folder_place(row)
+        name = place and f"{disc_album_folder_name(row['shown_year'], row['shown_title'])}/CD{place[1]}"
+        if not name or name == row["proposed_value"]:
+            continue
+        library_id = row["library_id"]
+        rows.append({"id": row["id"], "proposed_value": name, "search_text": row["search_text"] and search_text_renamed(
+            row["search_text"], row["proposed_value"], name)})
+        moved.append(renamed_folder(row, name))
+    if rows:
+        connection.execute(_RENAME_DISC_FOLDERS_SQL, {"rows": json.dumps(rows)})
+        _move_decisions(connection, library_id, moved)
 
 
 # The shown rows of one album by its row id, for album details, and its album artist's row shown or not: one that is
@@ -3042,7 +3095,10 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
         corrected values changed. ``library_id``: the library, where the transaction has resolved it already."""
         recount_albums(connection, album_keys, library_id)
-        return self._store_shown(connection, album_keys, library_id)
+        changed = self._store_shown(connection, album_keys, library_id)
+        if changed:
+            _name_disc_folders(connection, list(changed))
+        return changed
 
     @staticmethod
     def _store_shown(connection: Any, album_keys: list[str], library_id: int | None = None) -> tuple[str, ...]:
@@ -3329,8 +3385,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         that tells the two apart, the folder they leave (``move_from``), found from the files as Write to files finds
         them: one read of those albums' files by key, none for other rows."""
         from music_app.services.disc_folder_moves import disc_folder_plans
-        from music_app.services.musicbrainz_correction_kinds import (
-            ALBUM_FOLDER_KIND, disc_folder_place, folder_base_name)
+        from music_app.services.musicbrainz_correction_kinds import folder_base_name
         from music_app.services.musicbrainz_corrections_write import (
             album_folder_members, folder_row_ends, with_folders)
 
@@ -3811,6 +3866,8 @@ class MusicBrainzCorrectionsPostgresRepository:
             moved.extend(anew)
             result = compare_stored_album(compared, exceptions.get(signed["album_key"]), {
                 change_of(decision) for decision in decided if decision["decision"] == "approved"})
+            decided, renamed = follow_disc_folders(decided, result["rows"])
+            moved.extend(renamed)
             wait_after_undo(result["rows"], decided)
             name_songs(result["rows"], _json(compared.get("tracks")) or ())
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
@@ -3828,12 +3885,8 @@ class MusicBrainzCorrectionsPostgresRepository:
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"],
                          "search_text": row_search_text(compared, row, shared),
                          "joined_kind": joined.get(row["field"])} for row in result["rows"])
-        for take, put in _MOVED if moved else ():
-            stored = [_json(_row_mapping(row)["stored"]) for row in connection.execute(take, {
-                "moved": json.dumps(moved), "library_id": library_id,
-                "album_keys": sorted({change["album_key"] for change in moved})}).fetchall()]
-            if stored:
-                connection.execute(put, {"stored": json.dumps(stored)})
+        if moved:
+            _move_decisions(connection, library_id, moved)
         if albums:
             connection.execute(_STORE_SQL, {
                 "albums": json.dumps(albums), "now": now,

@@ -50,6 +50,12 @@ def search_text(names: Iterable[object]) -> str:
     return "\n".join(keys)
 
 
+def search_text_renamed(text: str, old: object, new: object) -> str:
+    """A stored search text in which the name ``old`` became ``new``."""
+    was, now = search_text((old,)), search_text((new,))
+    return "\n".join(dict.fromkeys(now if key == was else key for key in text.split("\n")))
+
+
 ARTIST_FIELDS = ("album_artist", "artist")
 # An album's title and its edition, one change where both change: they are decided together.
 TITLE_FIELDS = ("album", "edition")

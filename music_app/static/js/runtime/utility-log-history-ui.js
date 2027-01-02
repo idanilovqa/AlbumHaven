@@ -76,7 +76,7 @@ function getConsoleLogText(items) {
 
 function buildConsoleLog(items, { label = 'Console log' } = {}) {
   const ordered = orderConsoleLogItems(items);
-  return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} events</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
+  return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} ${ordered.length === 1 ? 'event' : 'events'}</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
     const success = item.level === 'success' || (!item.error && /succeeded|completed|saved/i.test(item.action || ''));
     const text = formatConsoleLogEvent(item);
     return `<span class="console-log__line${success ? ' console-log__line--success' : ''}">${escapeHtml(text)}</span>`;

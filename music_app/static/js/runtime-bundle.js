@@ -35711,7 +35711,7 @@ function getConsoleLogText(items) {
 
 function buildConsoleLog(items, { label = 'Console log' } = {}) {
   const ordered = orderConsoleLogItems(items);
-  return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} events</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
+  return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} ${ordered.length === 1 ? 'event' : 'events'}</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
     const success = item.level === 'success' || (!item.error && /succeeded|completed|saved/i.test(item.action || ''));
     const text = formatConsoleLogEvent(item);
     return `<span class="console-log__line${success ? ' console-log__line--success' : ''}">${escapeHtml(text)}</span>`;
@@ -62681,7 +62681,7 @@ const EDITS_QUEUE_BY_HAND_TEXT = 'Renamed by hand: applied only when approved';
 function withStayedReasonHtml(row, change) {
   const told = row.reason ? { severity: 'warning', message: row.reason }
     : row.by_hand ? { severity: 'info', message: EDITS_QUEUE_BY_HAND_TEXT } : null;
-  return told ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
+  return told ? `<span class="edits-queue-change"><span>${change}</span>${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
 }
 
 
@@ -62738,7 +62738,7 @@ function editsQueueMoveLine(row) {
 }
 
 const editsQueueFolderAsked = (row) => (row.kind === 'album_folder' && !editsQueueIsDiscFolder(row)
-  ? 'Folder to move the files to' : 'Folder to hold the album folder');
+  ? 'Folder to move the files to' : 'Folder for the album');
 const editsQueueAlbumFolderName = (row) => (row.move_folder_custom === true && row.move_folder) || row.folder_name || row.move_folder || '';
 
 
@@ -64713,7 +64713,10 @@ function editsQueueWithWholeSets(rows, action) {
 
 
 
+
 function editsQueueRegroups(rows, ids) {
+  const named = new Set(rows.filter((row) => ['album', 'year'].includes(row.field)).map((row) => row.album_key));
+  if (named.size && editsQueueListedRows().some((row) => editsQueueIsDiscFolder(row) && named.has(row.album_key))) return true;
   const titles = new Map(rows.filter((row) => EDITS_QUEUE_TITLE_FIELDS.includes(row.field)).map((row) => [row.album_key, row]));
   const parts = (row, other) => Boolean(other) && row.field !== other.field && row.kind !== other.kind;
   if (titles.size && editsQueueListedRows().some((row) => !ids.has(row.id) && !row.track_number && !row.save_id

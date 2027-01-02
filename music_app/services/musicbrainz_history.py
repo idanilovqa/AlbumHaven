@@ -75,6 +75,13 @@ def change_text(rows: Iterable[Mapping[str, object]]) -> str:
     return text if len(text) <= _MAX_MESSAGE else f"{text[:_MAX_MESSAGE - 1]}…"
 
 
+def _as_it_went(event_type: str, rows: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    """The ``rows`` as an entry of ``event_type`` tells them: an Undo takes each change back, new value to old."""
+    if event_type != "musicbrainz_change_undone":
+        return list(rows)
+    return [{**row, "current_value": row.get("proposed_value"), "proposed_value": row.get("current_value")} for row in rows]
+
+
 def shown_album_title(title: object, shown: object) -> str:
     """The album's title as shown: an album title correction shown (applied or waiting), else its tag."""
     rows = json.loads(shown) if isinstance(shown, str) else list(shown or [])
@@ -142,7 +149,7 @@ def decided_entries(event_type: str, changes: Iterable[Mapping[str, object]],
         others = sorted({str(row["field"]).replace("_", " ").capitalize() for row in rows
                          if row["field"] not in _FIELD_LABELS})
         message = "; ".join(part for part in (
-            change_text(row for row in rows if row["field"] in _FIELD_LABELS), *others) if part)
+            change_text(_as_it_went(event_type, (row for row in rows if row["field"] in _FIELD_LABELS))), *others) if part)
         album = albums.get(album_key) or {}
         entries.append(entry(event_type, album={"album_title": album.get("title"), "artist_name": album.get("artist_name")},
                              message=message, count=len(rows)))
@@ -158,7 +165,7 @@ def loose_entries(event_type: str, changes: Iterable[Mapping[str, object]]) -> l
         tracks.setdefault(int(change["track_id"]), []).append(change)
     entries = []
     for rows in tracks.values():
-        text, title = change_text(rows), str(rows[0].get("compared_title") or "")
+        text, title = change_text(_as_it_went(event_type, rows)), str(rows[0].get("compared_title") or "")
         named = any(row["field"] == "title" for row in rows) or not title
         entries.append(entry(event_type, album={"artist_name": rows[0].get("compared_artist")},
                              message=text if named else f"{title} · {text}", count=len(rows)))

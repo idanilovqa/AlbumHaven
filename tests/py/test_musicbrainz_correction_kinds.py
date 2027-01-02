@@ -2468,6 +2468,46 @@ def test_a_folder_row_names_its_disc_folder_place_only_when_it_moves_a_joined_di
     assert disc_folder_place({**first, "kind": "release_folder"}) is None
 
 
+@pytest.mark.parametrize("shown", ["Glass Harbour", "Glass Harbour (CD 1)"])
+def test_disc_folders_are_named_after_the_title_the_app_shows(shown):
+    title = "Glass Harbour (CD 1)"
+    album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, certain_match=True,
+                   title=title, release_title="Glass Harbour", release_group_title="Glass Harbour", year=2002,
+                   shown_title=shown, joined_discs=[{"track_ids": [31], "disc": 2}])
+    for track, track_id in zip(album["tracks"], (11, 12)):
+        track.update(track_id=track_id, folder="X:/Music/Glass Harbour (CD 1)", root_kind="main_library")
+    album["tracks"].append({"track_id": 31, "disc_number": None, "track_number": 1, "title": "Evening One",
+                            "artist": "Band", "folder": "X:/Music/Glass Harbour (CD 2)", "root_kind": "main_library"})
+
+    rows = compare_album(album)["rows"]
+
+    assert [row["proposed_value"] for row in rows if row["field"] == "folder"] == [
+        f"2002 - {shown}/CD1", f"2002 - {shown}/CD2"]
+
+
+def test_a_disc_folder_row_the_user_removed_stays_away_when_the_album_has_another_title():
+    removed = {("folder", 0, 0, "Glass Harbour", "2002 - Glass Harbour (CD 1)/CD1"): "removed_correction"}
+    assert [row[0] for row in _disc_rows(_joined(), removed)] == ["Harbour Nights"]
+
+
+@pytest.mark.parametrize("decision", ["approved", "undone"])
+def test_an_answer_on_a_disc_folder_stays_when_the_album_has_another_title(decision):
+    from music_app.services.musicbrainz_decision_places import follow_disc_folders, wait_after_undo
+
+    rows = disc_folder_rows(_joined(), source="musicbrainz", exceptions={})
+    answer = {"album_key": "glass", "field": "folder", "disc_number": 0, "track_number": 0,
+              "current_value": "Harbour Nights", "proposed_value": "2002 - Glass Harbour (CD 1)/CD2",
+              "decision": decision, "local_track_id": None}
+
+    [now], [moved] = follow_disc_folders([answer], rows)
+
+    assert now["proposed_value"] == moved["to_proposed"] == "2002 - Glass Harbour/CD2"
+    assert moved["proposed_value"] == "2002 - Glass Harbour (CD 1)/CD2", "found where it is stored"
+    wait_after_undo(rows, [now])
+    assert not any(row.get("after_undo") for row in rows), "not asked again"
+    assert follow_disc_folders([now], rows) == ([now], []), "once"
+
+
 def test_a_joined_albums_corrections_are_proposed_beside_its_folder_rows_which_hold_none_of_them():
     album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, year=2002, joined_discs=[
         {"track_ids": [31], "disc": 2, "disc_title": "Nine Nights After", "bonus_title": "Album (Bonus CD)",

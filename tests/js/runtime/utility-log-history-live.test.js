@@ -82,6 +82,9 @@ test('ConsoleLog shows sanitized outcome metadata and a shared Copy log action',
   const html = h.context.buildConsoleLog([{ id: 'a', action: 'Tags edited', timestamp: '2026-09-09', processed: 5, failed: 1, file_count: 6, message: '<safe text>' }]);
   assert.match(html, /Processed: 5/); assert.match(html, /Failed: 1/); assert.match(html, /Files: 6/);
   assert.match(html, /&lt;safe text>/); assert.match(html, /aria-label="Copy log"/);
+  assert.match(html, /Console log · 1 event</);
+  assert.match(h.context.buildConsoleLog([{ id: 'a' }, { id: 'b' }]), /Console log · 2 events</);
+  assert.match(h.context.buildConsoleLog([]), /Console log · 0 events</);
 });
 
 // EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): newest on top, and a failed save names its files by name.

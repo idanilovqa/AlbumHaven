@@ -1171,7 +1171,8 @@ def disc_folder_rows(album: Mapping[str, object], *, source: str,
     "<year> - <album>/CD<n>". Always waits for approval. The disc is the join's, not the files' tag, which may still say
     disc 1. Nothing is proposed when the album's own songs are on several discs or in several folders, when a disc
     is in several folders or shares its folder with another disc, or when every disc folder already stands under one
-    parent as a disc folder; a folder already in its place gets no row, and one the user removed from the queue stays."""
+    parent as a disc folder; a folder already in its place gets no row, and one the user removed from the queue stays,
+    also when the album has another title since."""
     of_disc = {int(track_id): int(disc["disc"]) for disc in album.get("joined_discs") or () if disc.get("disc")
                for track_id in disc.get("track_ids") or ()}
     tracks = [track for track in album.get("tracks") or () if track.get("folder") and track.get("track_id") is not None]
@@ -1189,14 +1190,14 @@ def disc_folder_rows(album: Mapping[str, object], *, source: str,
             and all(is_disc_folder_name(folder_base_name(place)) for place in places.values()):
         return []
     name = disc_album_folder_name(album.get("year"), album.get("title"))
+    removed = {(kept[3], str(kept[4]).rpartition("/")[2]) for kept in exceptions if kept[0] == "folder"}
     rows = []
     for disc, place in sorted(places.items()):
         parent, _, base = place.rpartition("/")
-        change = ("folder", 0, 0, base, f"{name}/CD{disc}")
-        if change in exceptions or (base == f"CD{disc}" and folder_base_name(parent) == name):
+        if (base, f"CD{disc}") in removed or (base == f"CD{disc}" and folder_base_name(parent) == name):
             continue
         rows.append({"field": "folder", "disc_number": 0, "track_number": 0, "current_value": base,
-                     "proposed_value": change[4], "kind": ALBUM_FOLDER_KIND, "source": source, "extra": False,
+                     "proposed_value": f"{name}/CD{disc}", "kind": ALBUM_FOLDER_KIND, "source": source, "extra": False,
                      "mode": "review",
                      "local_track_id": min(int(track["track_id"]) for track in tracks
                                            if str(track["folder"]).replace("\\", "/").rstrip("/") == place)})
@@ -1751,7 +1752,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "source": source, "extra": False, "mode": "review"})
     # A joined album's discs that do not stand under one album folder are proposed their place there; the songs of a
     # joined disc are never the rest of the album's own folder.
-    disc_rows = disc_folder_rows(album, source=source, exceptions=exceptions)
+    # The album folder takes the title the app shows (``year`` is the shown one already).
+    disc_rows = disc_folder_rows({**album, "title": album.get("shown_title") or album.get("title")},
+                                 source=source, exceptions=exceptions)
     joined = joined_songs(album)
     rows.extend(row for row in album_folder_rows(list(album.get("tracks") or ()), source=source, exceptions=exceptions)
                 if not (disc_rows and int(row["local_track_id"]) in joined))

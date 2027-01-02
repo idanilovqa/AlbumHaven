@@ -523,7 +523,7 @@ outline: none;
 :root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon { filter: invert(1); }
 
 /* Explicit compound fields share focus ownership; embedded actions own their own focus. */
-:root .ui-input-action:has(> input:focus):not(:has(button:active, .trigger-anchor-open, > input[aria-expanded="true"])) {
+:root .ui-input-action:has(> input:focus, > .ui-path-input__field > input:focus):not(:has(button:active, .trigger-anchor-open, > input[aria-expanded="true"])) {
 outline: var(--ui-input-action-focus-outline, 1px solid var(--muted, var(--appearance-muted, #9ca3af))) !important;
 outline-offset: var(--ui-input-action-focus-offset, -1px) !important;
 border-color: var(--ui-input-action-focus-border, var(--muted, var(--appearance-muted, #9ca3af))) !important;
@@ -534,7 +534,7 @@ outline: 2px solid var(--ui-input-action-button-focus, var(--focus-ring, var(--a
 outline-offset: -3px !important;
 }
 
-:root .ui-input-action > input:focus { outline: none !important; box-shadow: none !important; }
+:root :is(.ui-input-action, .ui-input-action > .ui-path-input__field) > input:focus { outline: none !important; box-shadow: none !important; }
 /* Disabled: the same visible state as PathInput (owner, 2026-11-19). */
 .ui-input-action:has(> input:disabled) { opacity: .45; cursor: not-allowed; }
 .ui-input-action:has(> input:disabled) :is(input, button) { cursor: not-allowed; }
@@ -594,6 +594,11 @@ cursor: pointer;
 /* As a Button label: the capitals, not the font box, are centred; min-height keeps the switch's size. */
 text-box: trim-both cap alphabetic;
 }
+/* Light: a light step of the text's own colour over whatever the switch lies on, so the unselected word stays readable
+   on a light page and in a dialog that a light palette keeps dark. */
+:root[data-appearance-mode='light'] .ui-text-switch--full { background: color-mix(in srgb, var(--appearance-ink, var(--text)) 10%, transparent); }
+/* This palette's muted word is too pale for so small a text on its light page. */
+:root[data-appearance-palette='parchment-pine'] :is(.ui-text-switch__option, .ui-text-switch--compact) { color: color-mix(in srgb, var(--appearance-ink) 70%, var(--appearance-muted)); }
 :root .ui-text-switch__option { border: 0 !important; }
 :root .ui-text-switch--compact { flex: 0 0 auto; border: 1px solid var(--appearance-line, var(--border)) !important; }
 :root :is(.ui-text-switch__option, .ui-text-switch--compact):not(:disabled):not([aria-pressed="true"]):hover { color: var(--appearance-ink, var(--text)); }

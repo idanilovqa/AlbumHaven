@@ -117,6 +117,65 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
         assert _gallery(connection, library_id, *keys) == set(keys)
 
 
+def test_live_a_joined_discs_folder_takes_the_title_the_app_shows_and_keeps_the_answer_and_the_folder_given(
+        watcher_repair_inventory):
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*_entries(fixture, CUT[0], 4, folder="Solenium One"),
+                 *_entries(fixture, CUT[1], 3, folder="Solenium Two"))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        found = _albums(connection, *CUT)
+        first, second = (found[title] for title in CUT)
+        outcome, now = _match(connection, [first, second])
+        _store_bonus_joins(connection, [outcome], [first["id"], second["id"]], now)
+        connection.commit()
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    corrections = MusicBrainzCorrectionsPostgresRepository(fixture.config, connect=_connect(fixture))
+    corrections.refresh(album_ids=[first["id"], second["id"]])
+
+    def listed(field):
+        return [{"album_key": first["album_key"], **row} for row in corrections.album_rows(album_key=first["album_key"])
+                if row["field"] == field]
+
+    def discs(title, state):
+        rows = sorted(listed("folder"), key=lambda row: row["proposed_value"])
+        assert [(row["proposed_value"].partition(" - ")[2] or row["proposed_value"], row["state"]) for row in rows] == [
+            (f"{title}/CD1", state), (f"{title}/CD2", state)]
+        return rows
+
+    def decide(decision, states, rows):
+        assert corrections.decide(decision=decision, from_states=states, actor_account_id=None, observed_at=now,
+                                  rows=rows) == len(rows)
+
+    shown = discs(TITLE, "pending")
+    track_id = min(first["track_ids"])
+    assert corrections.save_move_target(album_key=first["album_key"], local_track_id=track_id, parent_path="X:/Shelf",
+                                        folder_name=".", folder_name_custom=False, actor_account_id=None, observed_at=now)
+    decide("approved", ("pending",), shown)
+    title = listed("album")
+    for decision, states, name in (("undone", ("pending", "applied", "approved"), CUT[0]), ("redo", ("undone",), TITLE)):
+        decide(decision, states, title)
+        discs(name, "approved")
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            assert [row["decision"] for row in connection.execute(
+                "select decision from library.local_album_musicbrainz_correction_decisions where library_id = %s"
+                " and album_key = %s and field = 'folder'", (first["library_id"], first["album_key"])).fetchall()] == [
+                "approved", "approved"], "the answers went along: none is left under the other name"
+            assert [(row["local_track_id"], row["parent_path"]) for row in connection.execute(
+                "select local_track_id, parent_path from library.local_album_musicbrainz_move_targets"
+                " where library_id = %s and album_key = %s", (first["library_id"], first["album_key"])).fetchall()] == [
+                (track_id, "X:/Shelf")], "the folder given stays"
+    # Compared anew, as after a write or a scan: the same.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'before'"
+                           " where library_id = %s and album_key = %s", (first["library_id"], first["album_key"]))
+        connection.commit()
+    corrections.refresh(album_ids=[first["id"]])
+    discs(TITLE, "approved")
+
+
 @pytest.mark.parametrize("ended", [False, True], ids=["its own album is gone", "the join has ended"])
 def test_live_an_undo_of_a_joined_disc_that_cannot_be_done_speaks_of_the_disc(watcher_repair_inventory, ended):
     from music_app.services.musicbrainz_history_undo import DISC_ALBUM_GONE, DISC_ALREADY_APART, HistoryUndo

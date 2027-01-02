@@ -7,7 +7,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from music_app.services import log_history as history
-from music_app.services.musicbrainz_history import EVENTS, change_text, conversion_text, record
+from music_app.services.musicbrainz_history import (
+    EVENTS, change_text, conversion_text, decided_entries, loose_entries, record)
 from tests.py.test_log_history_postgres import log_store  # noqa: F401  (the isolated store fixture)
 
 ALBUM = {"album_title": "Harbor Lights", "artist_name": "Fixture Band"}
@@ -52,6 +53,15 @@ def test_each_type_is_an_entry_with_its_label_date_album_and_file_names_only(app
     assert datetime.fromisoformat(entry["timestamp"]) >= before - timedelta(seconds=1)
     assert (scope.library_id, scope.account_id) == (4, 7)
     assert entry.get("error") == ("The file is locked." if event_type.endswith("failed") else None)
+
+
+@pytest.mark.parametrize("event_type,told", [("musicbrainz_change_undone", "Title: Quiet Water → quiet water"),
+                                             ("musicbrainz_change_redone", "Title: quiet water → Quiet Water")])
+def test_an_undone_change_reads_in_the_direction_it_went(event_type, told):
+    change = {"album_key": "tide", "track_id": 5, "field": "title", "disc_number": 0, "track_number": 0,
+              "current_value": "quiet water", "proposed_value": "Quiet Water"}
+    assert [entry["message"] for entry in decided_entries(event_type, [change], {})] == [told]
+    assert [entry["message"] for entry in loose_entries(event_type, [change])] == [told]
 
 
 def test_a_conversion_is_listed_as_files_converted_and_reads_its_album_folder_count_and_format():

@@ -729,7 +729,7 @@ const EDITS_QUEUE_BY_HAND_TEXT = 'Renamed by hand: applied only when approved';
 function withStayedReasonHtml(row, change) {
   const told = row.reason ? { severity: 'warning', message: row.reason }
     : row.by_hand ? { severity: 'info', message: EDITS_QUEUE_BY_HAND_TEXT } : null;
-  return told ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
+  return told ? `<span class="edits-queue-change"><span>${change}</span>${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
 }
 
 // An album in one file: its one file becomes the release's tracks (CUE sheet) or files (split).
@@ -786,7 +786,7 @@ function editsQueueMoveLine(row) {
 }
 
 const editsQueueFolderAsked = (row) => (row.kind === 'album_folder' && !editsQueueIsDiscFolder(row)
-  ? 'Folder to move the files to' : 'Folder to hold the album folder');
+  ? 'Folder to move the files to' : 'Folder for the album');
 const editsQueueAlbumFolderName = (row) => (row.move_folder_custom === true && row.move_folder) || row.folder_name || row.move_folder || '';
 
 // What became of a finished split's or conversion's old file, attached under its row like the "Move to" line.
@@ -2760,8 +2760,11 @@ function editsQueueWithWholeSets(rows, action) {
 
 // Whether deciding `rows` moves an album's changes to another kind: its album artist and its tracks' artists change
 // from one name to one other name and only a part of them is decided, so they join or part (the server's kinds). So do
-// its title and its edition of another kind, where only one of them is.
+// its title and its edition of another kind, where only one of them is. A joined disc's folder goes by the title and the
+// year its album shows: once one of them is decided, its row may have another name.
 function editsQueueRegroups(rows, ids) {
+  const named = new Set(rows.filter((row) => ['album', 'year'].includes(row.field)).map((row) => row.album_key));
+  if (named.size && editsQueueListedRows().some((row) => editsQueueIsDiscFolder(row) && named.has(row.album_key))) return true;
   const titles = new Map(rows.filter((row) => EDITS_QUEUE_TITLE_FIELDS.includes(row.field)).map((row) => [row.album_key, row]));
   const parts = (row, other) => Boolean(other) && row.field !== other.field && row.kind !== other.kind;
   if (titles.size && editsQueueListedRows().some((row) => !ids.has(row.id) && !row.track_number && !row.save_id

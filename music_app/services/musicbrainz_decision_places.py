@@ -79,6 +79,38 @@ def followed(decisions: Iterable[Mapping[str, object]],
     return now, moved
 
 
+def _disc_folder(change: Mapping[str, object]) -> tuple[object, str] | None:
+    """The folder a change moves and the disc folder it goes to ("CD2"), whatever its album folder is called."""
+    _album, slash, disc = str(change["proposed_value"]).rpartition("/")
+    return (change["current_value"], disc) if change["field"] == "folder" and slash else None
+
+
+def follow_disc_folders(decisions: Iterable[Mapping[str, object]], rows: Iterable[Mapping[str, object]],
+                        ) -> tuple[list[Mapping[str, object]], list[dict[str, object]]]:
+    """An album's decisions on its disc folders as its ``rows`` name these now, and those that changed, as ``followed``
+    gives them (``to_proposed``): the album folder's name follows the album's title, and the answer stays."""
+    decisions = list(decisions)
+    made = {change_of(decision) for decision in decisions}
+    named = {place: row["proposed_value"] for row in rows
+             if row["kind"] == "album_folder" and (place := _disc_folder(row)) and change_of(row) not in made}
+    now, moved = [], []
+    for decision in decisions:
+        name = named.get(_disc_folder(decision))
+        if name is None:
+            now.append(decision)
+            continue
+        moved.append(renamed_folder(decision, name))
+        now.append({**decision, "proposed_value": name})
+    return now, moved
+
+
+def renamed_folder(change: Mapping[str, object], name: object) -> dict[str, object]:
+    """A disc folder's change whose proposed folder is called ``name`` now, for its stored decision to follow."""
+    return {**{field: change[field] for field in (
+        "album_key", "field", "disc_number", "track_number", "current_value", "proposed_value")},
+        "to_disc": change["disc_number"], "to_track": change["track_number"], "track_id": None, "to_proposed": name}
+
+
 def wait_after_undo(rows: Iterable[dict[str, object]], decisions: Iterable[Mapping[str, object]]) -> None:
     """Each compared row that proposes another value where the user undid one waits for approval (``after_undo``). The
     undone change itself stays as it was, so its Redo makes it automatic again."""

@@ -33,6 +33,16 @@ _WORDED_SCORES = (
         ("iconic", 100), ("excellent", 90), ("great", 80), ("very good", 70), ("good", 60), ("mixed", 50),
         ("disappointing", 40), ("bad", 30), ("embarrassing", 20))),
 )
+# Sites whose rating is sometimes the word of their own published scale: the card prints the number it stands for.
+_SCALE_WORD_SITES = {"Angry Metal Guy"}
+
+
+def scale_rating(site: str, verdict: str) -> str:
+    """The number a site's own scale word stands for, as "3.0 / 5"; the verdict unchanged for anything else."""
+    if site not in _SCALE_WORD_SITES or _VERDICT_FRACTION.match(verdict):
+        return verdict
+    score = next((score for pattern, score in _WORDED_SCORES[3:] if pattern.search(verdict)), None)
+    return verdict if score is None else f"{score / 20:.1f} / 5"
 
 
 def verdict_score(verdict: str) -> int | None:

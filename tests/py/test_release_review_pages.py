@@ -13,7 +13,7 @@ from PIL import Image
 from music_app.services import release_album_facts, release_review_archives
 from music_app.services.release_album_facts import SourceBusy, album_facts, find_covers, larger_picture
 from music_app.services.release_review_archives import ARCHIVES, PAGES_PER_RUN, read_archives
-from music_app.services.release_review_pages import page_picture, page_verdict, pitchfork_reviews, verdict_score
+from music_app.services.release_review_pages import page_picture, page_verdict, pitchfork_reviews, scale_rating, verdict_score
 from music_app.services.release_reviews import Review, filed_subject
 
 TODAY = date(2026, 12, 29)
@@ -26,6 +26,16 @@ TODAY = date(2026, 12, 29)
 ])
 def test_every_sites_rating_lands_on_one_scale(verdict, score):
     assert verdict_score(verdict) == score
+
+
+@pytest.mark.parametrize(("site", "verdict", "printed"), [
+    ("Angry Metal Guy", "Good!", "3.0 / 5"), ("Angry Metal Guy", "Very Good", "3.5 / 5"), ("Angry Metal Guy", "Iconic", "5.0 / 5"),
+    ("Angry Metal Guy", "Disappointing", "2.0 / 5"), ("Angry Metal Guy", "4.0 / 5", "4.0 / 5"),
+    ("Angry Metal Guy", "Recommended", "Recommended"), ("Angry Metal Guy", "", ""), ("Clash", "Good!", "Good!"),
+])
+def test_a_sites_own_scale_word_is_printed_as_its_number(site, verdict, printed):
+    assert scale_rating(site, verdict) == printed
+    assert verdict_score(printed) == verdict_score(verdict)
 
 
 @pytest.mark.parametrize(("page", "verdict"), [

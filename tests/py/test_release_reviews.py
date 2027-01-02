@@ -224,3 +224,10 @@ def test_a_new_edition_of_an_old_album_is_not_a_review_of_a_new_one(title):
 @pytest.mark.parametrize("title", ["Remastering the Self", "Opeth - Deliverance", "The Anniversary Party", "Boxer"])
 def test_an_ordinary_title_is_not_taken_for_a_new_edition(title):
     assert is_reissue(title) is False
+
+
+def test_angry_metal_guys_scale_word_is_printed_as_its_number():
+    feed = {"name": "Angry Metal Guy", "url": "https://amg.example/feed"}
+    entry = {"title": "Steelbound – Mixed Feelings Review", "link": "https://amg.example/steelbound"}
+    review = post_review(feed, entry, "<p>Fine riffs.</p><p>Rating: Very Good!</p>", TODAY, every_post=True)
+    assert (review.verdict, review.score) == ("3.5 / 5", 70)

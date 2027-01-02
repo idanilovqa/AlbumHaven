@@ -12,7 +12,7 @@ from datetime import date
 
 from music_app.services.release_identity import release_identity_key
 from music_app.services.release_mentions import plain_text
-from music_app.services.release_review_pages import verdict_score
+from music_app.services.release_review_pages import scale_rating, verdict_score
 
 _QUOTED_REVIEW = re.compile(r"^(.{2,60}?)\s+[-–—:]\s+[‘“'\"](.{1,80}?)[’”'\"]\s+(?:(?:album|ep)\s+)?review\b", re.I)
 _LEAD = re.compile(r"^(?:album\s+)?review\s*[:–—-]\s*", re.I)
@@ -166,11 +166,12 @@ def post_review(
     artist, title, marked = subject
     if is_reissue(title):
         return None
-    verdict = "" if several else review_verdict(plain_text(body))
+    site = feed["name"].removesuffix(" Album Reviews")
+    verdict = "" if several else scale_rating(site, review_verdict(plain_text(body)))
     if not (marked or every_post or verdict):
         return None
     image = entry.get("image", "").strip()
     return Review(
-        feed.get("source") or f"feed:{feed['name']}", feed["name"].removesuffix(" Album Reviews"), link[:2048], artist, title, verdict,
+        feed.get("source") or f"feed:{feed['name']}", site, link[:2048], artist, title, verdict,
         image[:2048] if image.startswith("https://") else "", posted,
     )

@@ -7,6 +7,8 @@
 - Saving tags while a scan stores many changed albums now usually waits about half a second instead of one to two seconds.
 - A first scan of a new library shows its first albums sooner.
 - Opening an album before its details have loaded now shows the cover already on screen instead of requesting it again.
+- Phone: one song whose file is gone no longer stops the queue; playback goes on with the songs around it.
+- The Last.fm total on an open Integrations page now counts a listen as soon as it is scrobbled, instead of only after the page is opened again.
 - Tests: a measure over its target also records what the computer and the server did meanwhile.
 
 ## 0.12.243 - 2026-12-30

@@ -25,6 +25,8 @@ FOLDER = Path(__file__).resolve().parents[3] / "test-results/regression-gates/st
 BEAT_SECONDS, SILENT_SECONDS, LOOK_SECONDS, AGAIN_SECONDS = 0.02, 0.06, 0.02, 0.01
 # Read on for this long after a silence began, beats or not: reading takes 20 to 60 ms and comes too late for a short one.
 READ_ON_SECONDS = 0.4
+# A silence that lasts longer is read this often, to its end.
+LONG_AGAIN_SECONDS = 0.15
 _collections: list[dict] = []
 _collection_began = [0.0, 0.0]
 
@@ -263,14 +265,16 @@ def _main(pid: str, folder: Path) -> None:
                  "readerLateMs": round(late * 1000)}
         readings: list[dict] = []
         until = None
-        while (heard[0] == last or time.perf_counter() - last < READ_ON_SECONDS) and len(readings) < 40:
+        while (heard[0] == last or time.perf_counter() - last < READ_ON_SECONDS) and len(readings) < 400:
             began = time.perf_counter()
             if until is None and heard[0] != last:
                 until = heard[0]
             reading = {"atMs": round((began - last) * 1000), **_read_stacks(program, pid)}
-            reading["others"] = [name for name in reading["others"] if " runs " in name][:6]
+            if readings:  # the first one keeps the waiting threads too: in a silence without computing they say most
+                reading["others"] = [name for name in reading["others"] if " runs " in name][:6]
             readings.append({**reading, "stillSilent": heard[0] == last})
-            while heard[0] == last and time.perf_counter() - began < AGAIN_SECONDS:
+            again = AGAIN_SECONDS if began - last < READ_ON_SECONDS else LONG_AGAIN_SECONDS
+            while heard[0] == last and time.perf_counter() - began < again:
                 time.sleep(0.01)
         while heard[0] == last:
             time.sleep(0.01)

@@ -69,6 +69,12 @@ def album_pair(monkeypatch):
                 "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
                 " current_value, proposed_value, kind, mode)"
                 " values (%s, %s, 'album', 'resolvance', 'Resolvance', 'case', 'auto')", (library_id, key))
+            # An album holds a song: nothing is looked up for a row without one.
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, duration_seconds, metadata) select library_id, id, artist_id, album_key || '-1',"
+                " 'Song', 1, 1, 200, '{}'::jsonb from library.local_albums where library_id = %s and album_key = %s",
+                (library_id, key))
         connection.commit()
     return setup_url, library_id
 

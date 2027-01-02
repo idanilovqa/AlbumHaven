@@ -2226,12 +2226,11 @@ function renderTrackModalTabs(els) {
   if (releases.length <= 1 && !alone) {
     els.tabs.hidden = true;
     els.tabs.innerHTML = '';
+    if (typeof carryHoverLabelOver === 'function') carryHoverLabelOver(() => null);
     hideVersionContextMenu();
     return;
   }
   els.tabs.hidden = false;
-  // A label shown for a tab goes with the tab it named.
-  if (typeof hideHoverLabel === 'function') hideHoverLabel();
   const restoreTabFocus = els.tabs.contains?.(document.activeElement);
   els.tabs.innerHTML = buildInPageTabsHtml({
     id: 'album-edition-tabs',
@@ -2252,6 +2251,14 @@ function renderTrackModalTabs(els) {
     if (!button.dataset.versionContextKey) button.dataset.hoverLabelHold = '';
   });
   mountInPageTabs(tablist);
+  // A redraw makes the tabs anew. A label shown for a tab, and a finger held on one, stay with the tab that names the
+  // same edition in the same place; with any other they go.
+  if (typeof carryHoverLabelOver === 'function') {
+    carryHoverLabelOver((old) => {
+      const next = tablist?.querySelector(`[data-track-tab-index="${old.dataset?.trackTabIndex}"]`);
+      return next && next.textContent === old.textContent ? next : null;
+    });
+  }
   const selected = tablist?.querySelector('[aria-selected="true"]');
   if (releases.length > 1 && selected && tablist.scrollWidth > tablist.clientWidth) {
     // A row too long for its width scrolls sideways; the selected tab is brought into its middle, and a tab wider

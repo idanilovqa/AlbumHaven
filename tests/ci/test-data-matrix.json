@@ -77644,6 +77644,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "a redraw of the tabs under a held finger keeps the hold, and a redraw under its label keeps the label",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-named-by-its-tab"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "a name a hold brought stays while a mouse passes elsewhere and the focus moves; the next press takes it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-named-by-its-tab"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
     "case": "a tab that carries the version menu answers no hold, and every edition tab uses the app's label",
     "profile": null,
     "setupScope": "suite",

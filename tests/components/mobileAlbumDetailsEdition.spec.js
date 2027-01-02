@@ -170,6 +170,82 @@ test('a long hold on a cut edition tab shows its whole name; a short tap and a t
   await expect(label).toBeHidden();
 });
 
+// The album's page is drawn again whenever its details answer or change, which makes its tabs anew.
+const redrawTabs = (page) => page.evaluate(() => renderTrackModalTabs({ tabs: document.getElementById('track-modal-tabs') }));
+
+test('a redraw of the tabs under a held finger keeps the hold, and a redraw under its label keeps the label', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await openAlbum(page, 'classic_bar', LONG_EDITION);
+  const [tab, label] = [page.locator('#track-modal-tabs [role="tab"]'), page.locator('.hover-label')];
+  // parity-check: allow-read-only-measurement-evaluate -- counts the clicks that reach the row of tabs
+  await page.evaluate(() => { window.tabClicks = 0; document.getElementById('track-modal-tabs').addEventListener('click', () => { window.tabClicks += 1; }); });
+
+  // The finger is down, the tabs are made anew before the hold's time: the name still comes, under the new tab.
+  await finger(tab, 'pointerdown');
+  await page.waitForTimeout(200);
+  await redrawTabs(page);
+  await expect(label).toBeHidden();
+  await expect(label).toBeVisible();
+  await expect(label).toHaveText(`${LONG_EDITION} - 1994`);
+  expect(await wholeInScreen(label)).toEqual({ inside: true, cut: false });
+  const under = await page.evaluate(() => [document.querySelector('#track-modal-tabs [role="tab"]').getBoundingClientRect().bottom,
+    document.querySelector('.hover-label').getBoundingClientRect().top]);
+  expect(under[1], 'the label sits under the tab now on the page').toBeGreaterThanOrEqual(under[0]);
+
+  // Made anew again while the name shows: it stays, and the release is still no tap.
+  await redrawTabs(page);
+  await expect(label).toBeVisible();
+  await expect(label).toHaveText(`${LONG_EDITION} - 1994`);
+  await finger(tab, 'pointerout');
+  await finger(tab, 'click');
+  await expect(label).toBeVisible();
+  expect(await page.evaluate(() => window.tabClicks), "the release's click never reaches the row of tabs").toBe(0);
+
+  // A redraw that names another edition takes the label away, and so does one that leaves no tab.
+  await page.evaluate(() => { state.modalReleases = [{ ...state.modalReleases[0], name: 'Quiet Harbour (Another Very Long Edition Name That Is Cut By Its Tab Too)',
+    display_edition: 'Another Very Long Edition Name That Is Cut By Its Tab Too' }]; });
+  await redrawTabs(page);
+  await expect(label).toBeHidden();
+  await finger(tab, 'pointerdown');
+  await expect(label).toBeVisible();
+  await page.evaluate(() => { state.modalReleases = [{ ...state.modalReleases[0], name: 'Quiet Harbour', display_edition: '' }]; });
+  await redrawTabs(page);
+  await expect(tab).toHaveCount(0);
+  await redrawTabs(page);
+  await expect(label).toBeHidden();
+  await page.waitForTimeout(700);
+  await expect(label).toBeHidden();
+});
+
+test('a name a hold brought stays while a mouse passes elsewhere and the focus moves; the next press takes it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await openAlbum(page, 'classic_bar', LONG_EDITION);
+  const [tab, label] = [page.locator('#track-modal-tabs [role="tab"]'), page.locator('.hover-label')];
+  await finger(tab, 'pointerdown');
+  await expect(label).toBeVisible();
+  await finger(tab, 'pointerout');
+  await finger(tab, 'click');
+  // A mouse that rests on the page and is moved over other parts of it.
+  const cover = await page.locator('#track-modal-cover').boundingBox();
+  await page.mouse.move(cover.x + 20, cover.y + 20);
+  await page.mouse.move(cover.x + 60, cover.y + 60, { steps: 4 });
+  await page.mouse.move(200, 20, { steps: 4 });
+  await expect(label).toBeVisible();
+  // The focus moving from one control to another.
+  await page.locator('#mobile-back-button').focus();
+  await page.locator('#track-modal-tabs [role="tab"]').focus();
+  await page.locator('#mobile-back-button').focus();
+  await expect(label).toBeVisible();
+  await expect(label).toHaveText(`${LONG_EDITION} - 1994`);
+  await finger(page.locator('#track-modal-cover'), 'pointerdown');
+  await expect(label).toBeHidden();
+  // A mouse's own label still goes when the mouse leaves.
+  await tab.hover();
+  await expect(label).toBeVisible();
+  await page.mouse.move(cover.x + 60, cover.y + 60, { steps: 4 });
+  await expect(label).toBeHidden();
+});
+
 test('a tab that carries the version menu answers no hold, and every edition tab uses the app\'s label', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 720 });
   await openAlbum(page, 'classic_bar', 'Deluxe Edition');

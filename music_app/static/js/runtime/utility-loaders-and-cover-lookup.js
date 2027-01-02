@@ -177,10 +177,12 @@ async function loadProblematicFiles(force = false, options = {}) {
         };
         // A track-opened (or selected) album stays listed while the page cannot say whether it is still a
         // problem: only when it sorts after the page's last row and more pages follow. Within the page's
-        // range, absent means gone.
+        // range, absent means gone. The page also carries the first Artist rows, which are paged apart and reach
+        // to the end of the alphabet: the range of an album ends at the page's last row that is no Artist row.
         const pageMayHold = (album) => {
           if (!album || data.complete !== false || data.has_more === false) return false;
-          const last = summaryItems.at(-1);
+          const last = album.entity_kind === 'artist' ? summaryItems.at(-1)
+            : summaryItems.findLast((item) => item?.entity_kind !== 'artist');
           if (!last) return true;
           const text = (item, field) => String(item?.[field] || '').toLowerCase();
           return (text(album, 'name').localeCompare(text(last, 'name'))

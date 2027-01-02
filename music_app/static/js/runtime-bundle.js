@@ -5897,10 +5897,12 @@ if (typeof document !== 'undefined' && document.addEventListener) {
 
 
 
+
 const HOVER_LABEL_HOLD_MS = 500;
 let hoverLabelElement = null;
 let hoverLabelAnchor = null;
 let hoverLabelHold = null;
+let hoverLabelHeld = false;
 
 function hoverLabelClipped(anchor) {
   return anchor.hasAttribute('data-text-shortened') || anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
@@ -5912,6 +5914,7 @@ function hideHoverLabel() {
     if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(hoverLabelElement);
   }
   hoverLabelAnchor = null;
+  hoverLabelHeld = false;
 }
 
 function placeHoverLabel(anchor) {
@@ -5927,6 +5930,7 @@ function showHoverLabel(event) {
 
   if (event.type === 'focusin' && anchor?.hasAttribute('data-hover-label-hold') && !anchor.matches(':focus-visible')) return;
   if (anchor === hoverLabelAnchor) return;
+  if (hoverLabelHeld && !(anchor && hoverLabelClipped(anchor))) return;
   revealHoverLabel(anchor);
 }
 
@@ -5960,6 +5964,22 @@ function showHeldHoverLabel(hold) {
   if (hoverLabelHold !== hold || hold.shown) return;
   hold.shown = true;
   revealHoverLabel(hold.anchor);
+  hoverLabelHeld = Boolean(hoverLabelAnchor);
+}
+
+
+
+function carryHoverLabelOver(successorOf) {
+  const hold = hoverLabelHold;
+  if (hold && !hold.anchor.isConnected) {
+    const next = successorOf(hold.anchor);
+    if (next) hold.anchor = next;
+    else endHoverLabelHold();
+  }
+  if (!hoverLabelAnchor || hoverLabelAnchor.isConnected) return;
+  const held = hoverLabelHeld;
+  revealHoverLabel(successorOf(hoverLabelAnchor));
+  hoverLabelHeld = held && Boolean(hoverLabelAnchor);
 }
 
 
@@ -6003,7 +6023,7 @@ function leaveHoverLabel(event) {
     if (hoverLabelHold && !hoverLabelHold.shown && !hoverLabelHold.anchor.contains(event.relatedTarget)) endHoverLabelHold();
     return;
   }
-  if (hoverLabelAnchor && !hoverLabelAnchor.contains(event.relatedTarget)) hideHoverLabel();
+  if (!hoverLabelHeld && hoverLabelAnchor && !hoverLabelAnchor.contains(event.relatedTarget)) hideHoverLabel();
 }
 
 if (typeof document !== 'undefined' && document.addEventListener) {
@@ -48521,9 +48541,11 @@ async function loadProblematicFiles(force = false, options = {}) {
 
 
 
+
         const pageMayHold = (album) => {
           if (!album || data.complete !== false || data.has_more === false) return false;
-          const last = summaryItems.at(-1);
+          const last = album.entity_kind === 'artist' ? summaryItems.at(-1)
+            : summaryItems.findLast((item) => item?.entity_kind !== 'artist');
           if (!last) return true;
           const text = (item, field) => String(item?.[field] || '').toLowerCase();
           return (text(album, 'name').localeCompare(text(last, 'name'))
@@ -68207,12 +68229,11 @@ function renderTrackModalTabs(els) {
   if (releases.length <= 1 && !alone) {
     els.tabs.hidden = true;
     els.tabs.innerHTML = '';
+    if (typeof carryHoverLabelOver === 'function') carryHoverLabelOver(() => null);
     hideVersionContextMenu();
     return;
   }
   els.tabs.hidden = false;
-
-  if (typeof hideHoverLabel === 'function') hideHoverLabel();
   const restoreTabFocus = els.tabs.contains?.(document.activeElement);
   els.tabs.innerHTML = buildInPageTabsHtml({
     id: 'album-edition-tabs',
@@ -68233,6 +68254,14 @@ function renderTrackModalTabs(els) {
     if (!button.dataset.versionContextKey) button.dataset.hoverLabelHold = '';
   });
   mountInPageTabs(tablist);
+
+
+  if (typeof carryHoverLabelOver === 'function') {
+    carryHoverLabelOver((old) => {
+      const next = tablist?.querySelector(`[data-track-tab-index="${old.dataset?.trackTabIndex}"]`);
+      return next && next.textContent === old.textContent ? next : null;
+    });
+  }
   const selected = tablist?.querySelector('[aria-selected="true"]');
   if (releases.length > 1 && selected && tablist.scrollWidth > tablist.clientWidth) {
 

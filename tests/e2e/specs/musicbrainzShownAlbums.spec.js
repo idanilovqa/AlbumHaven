@@ -386,6 +386,12 @@ test('FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a ph
       // It stays after the finger lifts, whole and unclipped, and the hold changed no tab.
       await expect(shown.nameLabel).toBeVisible();
       await expect(shown.nameLabel).toHaveText(name);
+      // A mouse that rests on the page and passes over the songs does not take it away.
+      const songs = await shown.table.boundingBox();
+      await page.mouse.move(songs.x + 40, songs.y + 30);
+      await page.mouse.move(songs.x + 140, songs.y + 110, { steps: 5 });
+      await expect(shown.nameLabel).toBeVisible();
+      await expect(shown.nameLabel).toHaveText(name);
       const box = await shown.nameLabel.boundingBox();
       expect(box.x, 'the label starts inside the screen').toBeGreaterThanOrEqual(0);
       expect(box.x + box.width, 'the label ends inside the screen').toBeLessThanOrEqual(PHONE.width);

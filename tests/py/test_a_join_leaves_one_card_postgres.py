@@ -62,7 +62,10 @@ def test_live_joining_two_albums_leaves_one_card_before_any_background_work(libr
 
     _rename(fixture, TARGET)
 
-    [left] = _rows(fixture, "select title from library.local_albums where title = any(%s)", ([ALBUM, TARGET],))
+    # The renamed album's row may be kept, empty, for its songs' return: the albums are those that hold a song.
+    [left] = _rows(fixture, "select title from library.local_albums where title = any(%s)"
+                            " and exists (select 1 from library.local_tracks held"
+                            "             where held.album_id = local_albums.id)", ([ALBUM, TARGET],))
     assert left["title"] == TARGET
     at_once = _shown(fixture)
     owners.run_owners()

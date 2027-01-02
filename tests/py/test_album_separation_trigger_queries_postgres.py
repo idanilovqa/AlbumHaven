@@ -258,7 +258,7 @@ def test_a_statement_that_changes_nothing_watched_asks_the_queue_nothing(library
     ("Second Row Album", {"queue_album_separation": 1}),  # the tracks move to the other album, once for all of them
 ), ids=("renamed", "moved-to-another-album"))
 def test_live_a_save_asks_the_queue_only_for_what_changed(saved_album, target, calls):  # noqa: F811
-    """The whole tag save. The second one empties the album, whose row is then deleted with its cascades."""
+    """The whole tag save. The second one empties the album; its row holds no song afterwards."""
     other = saved_album.entry("Owner/Second Row Album/01.flac", album="Second Row Album")
     saved_album.seed(*saved_album.tracks, other)
     with isolatedPostgres._connect(saved_album.setup_url) as connection:
@@ -267,7 +267,9 @@ def test_live_a_save_asks_the_queue_only_for_what_changed(saved_album, target, c
         _rename_album(saved_album, target)
         with isolatedPostgres._connect(saved_album.setup_url) as connection:
             made = _calls(connection)
-            titles = {row["title"] for row in connection.execute("select title from library.local_albums").fetchall()}
+            titles = {row["title"] for row in connection.execute(
+                "select title from library.local_albums where exists ("
+                "  select 1 from library.local_tracks held where held.album_id = local_albums.id)").fetchall()}
     finally:
         with isolatedPostgres._connect(saved_album.setup_url) as connection:
             _stop_counting(connection)

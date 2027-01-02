@@ -202,6 +202,11 @@ export const TAG_WARNING_CASES = {
   'FTC-MBTW-005': matched,
   'FTC-MBTW-006': matched,
   'FTC-MBTW-007': matched,
+  // Two matched albums of the band: one renamed to a name of its own, one renamed onto the band's third album.
+  'FTC-MBID-088': async (fixture) => {
+    await matched(fixture);
+    await seedMatchedRelease({ artist: TAG_WARNINGS.artist, album: TAG_WARNINGS.differingAlbum, year: TAG_WARNINGS.year });
+  },
   // Look ups from the album menu (musicbrainzLookup.functional.spec.js): one album matched, its others not.
   'FTC-MBID-049': matched,
   // A look up of an album whose files are all copies of the matched album's songs.

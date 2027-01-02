@@ -735,6 +735,11 @@ export class TrackModal extends BasePage {
       .getByRole('button', { name: 'Open this track in Problematic Files', exact: true });
   }
 
+  // The songs' Problematic Files icons whose message holds ``text``.
+  problemButtonsReading(text) {
+    return this.problemButtons.and(this.dialog.locator(`[title*=${JSON.stringify(text)}]`));
+  }
+
   problemCellByTrackTitle(trackTitle) {
     return this.trackRowByTitle(trackTitle).locator('[data-cdt-column="problem"]');
   }

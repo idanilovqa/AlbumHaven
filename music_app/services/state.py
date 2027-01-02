@@ -1227,15 +1227,16 @@ def ensure_runtime_relation_projection_ready(
         # publishes them in batches and runs readiness again. No failure: the status shows no error.
         from music_app.services.scoped_relation_projection import relation_reconciliation_plan
 
+        library_state["relation_projection_failure"] = str(conflict)
+        library_state["relation_projection_rebuild_reason"] = "startup_rebuild_failed"
         if relation_reconciliation_plan(app.config)["action"] == "backfill":
             # A library-wide change waits. Readiness proves it itself; that owner would run the whole-library
             # backfill for it. So readiness's own bounded retry runs it again.
-            library_state["relation_projection_failure"] = str(conflict)
-            library_state["relation_projection_rebuild_reason"] = "startup_rebuild_failed"
             retry = getattr(app, "relation_startup_retry", None)
             if retry is not None:
                 retry.request()
             raise
+        del library_state["relation_projection_failure"]
         library_state["relation_projection_rebuild_reason"] = "reconciliation_required"
         owner = getattr(app, "relation_reconciliation", None)
         if owner is not None:

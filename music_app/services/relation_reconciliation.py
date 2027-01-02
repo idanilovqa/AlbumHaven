@@ -125,6 +125,7 @@ class RelationReconciliationOwner:
         return True
 
     def _run(self) -> None:
+        from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
         from music_app.services.relation_projection_postgres import (
             RelationInitializationRequired, RelationReconciliationRequired,
         )
@@ -163,6 +164,8 @@ class RelationReconciliationOwner:
             try:
                 self._reconciled()
             except RelationReconciliationRequired as refusal:
+                if not isinstance(refusal.__cause__, GalleryPublicationConflict):
+                    raise  # another replay changes nothing
                 # The library changed again while readiness ran. It cannot start this running owner, so go on here.
                 wait = self._backoff[min(attempt, len(self._backoff) - 1)]
                 attempt += 1

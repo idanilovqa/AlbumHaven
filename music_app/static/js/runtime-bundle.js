@@ -40487,6 +40487,11 @@ const LIBRARY_SETTINGS_ROOT_CATEGORIES = Object.freeze([
   'new_arrivals_roots',
 ]);
 
+
+
+const LIBRARY_SETTINGS_LEFT_OUT = 'folders_left_out';
+const LIBRARY_SETTINGS_PATH_LISTS = Object.freeze([...LIBRARY_SETTINGS_ROOT_CATEGORIES, LIBRARY_SETTINGS_LEFT_OUT]);
+
 const LIBRARY_SETTINGS_LAYOUT_MODES = Object.freeze(['artist', 'genre/artist', 'album-at-root']);
 
 function getDefaultLibrarySettingsState() {
@@ -40531,12 +40536,13 @@ function normalizeLibrarySettingsPayload(raw) {
     main_library_roots: [],
     hoarding_library_roots: [],
     new_arrivals_roots: [],
+    folders_left_out: [],
     move_policy: {
       preferred_main_write_root: '',
       move_new_arrivals_to: '',
     },
   };
-  LIBRARY_SETTINGS_ROOT_CATEGORIES.forEach((category) => {
+  LIBRARY_SETTINGS_PATH_LISTS.forEach((category) => {
     const roots = Array.isArray(source[category]) ? source[category] : [];
     normalized[category] = roots.map((entry, index) => normalizeLibrarySettingsRootEntry(category, entry, index));
   });
@@ -40553,7 +40559,7 @@ function cloneLibrarySettingsDraft(settings) {
 
 function serializeLibrarySettingsDraft(draft) {
   const payload = normalizeLibrarySettingsPayload(draft);
-  LIBRARY_SETTINGS_ROOT_CATEGORIES.forEach(category => {
+  LIBRARY_SETTINGS_PATH_LISTS.forEach(category => {
     const blankIds = new Set();
     payload[category] = payload[category].filter(root => {
       if (root.path.trim()) return true;
@@ -40612,7 +40618,7 @@ function getLibrarySettingsDraft() {
   if (!librarySettingsState.draft) {
     librarySettingsState.draft = cloneLibrarySettingsDraft(librarySettingsState.settings || {});
   }
-  LIBRARY_SETTINGS_ROOT_CATEGORIES.forEach(category => {
+  LIBRARY_SETTINGS_PATH_LISTS.forEach(category => {
     if (!librarySettingsState.draft[category]?.length) librarySettingsState.draft[category] = [normalizeLibrarySettingsRootEntry(category, {}, 0)];
   });
   return librarySettingsState.draft;
@@ -40915,14 +40921,14 @@ function buildLibraryMovePolicyRow(field, roots, selectedId, title, destinationL
   </div>`;
 }
 
-function buildLibrarySettingsRootSection(category, title, description) {
+function buildLibrarySettingsRootSection(category, title, description, placeholder = `${title} folder`) {
   const draft = getLibrarySettingsDraft();
   const roots = Array.isArray(draft[category]) ? draft[category] : [];
   const canManage = !librarySettingsReadOnlyClient() && ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] === true;
   const canBrowse = canManage && ensureLibrarySettingsState().allowedActions?.['library.filesystem.browse'] === true && ensureLibrarySettingsState().allowedActions?.['library.paths.read'] === true;
   const rows = roots.map((root, index) => `<div class="library-settings-root-row">
     ${window.AlbumHavenPathInput.render({
-      value: root.path || '', ariaLabel: `${title} path ${index + 1}`, placeholder: `${title} folder`, disabled: !canManage, canBrowse,
+      value: root.path || '', ariaLabel: `${title} path ${index + 1}`, placeholder, disabled: !canManage, canBrowse,
       browseLabel: `Choose ${title} folder ${index + 1}`,
       inputAttributes: {'data-library-root-field': 'path', 'data-library-root-list': category, 'data-library-root-index': index},
       browseAttributes: {'data-browse-library-root': category, 'data-library-root-index': index},
@@ -41002,6 +41008,7 @@ function buildUtilityLibrarySettingsDetail() {
       ${buildLibrarySettingsRootSection('main_library_roots', 'Main Library', '')}
       ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Folders for the music you will never listen to. Probably.')}
       ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'New Releases folders.')}
+      ${buildLibrarySettingsRootSection(LIBRARY_SETTINGS_LEFT_OUT, 'Folders left out', 'Folders inside the paths above that stay out of the library. Their files are never read.', 'Folder to leave out')}
       <section class="library-settings-section">
         ${buildUtilitySectionHeading('Move policy')}
         <p class="library-settings-section-description">Choose where albums are moved into your libraries.</p>
@@ -41038,7 +41045,7 @@ async function browseLibraryRootDraft(category, index) {
   const utility = state.utility, owner = ensureLibrarySettingsState();
   const activeTab = utility.activeTab, selectedKey = utility.selectedIntegrationKey;
   const current = () => state.utility === utility && utility.librarySettings === owner && utility.activeTab === activeTab && utility.selectedIntegrationKey === selectedKey && (typeof document === 'undefined' || !document.getElementById?.('utility-modal')?.hidden);
-  if (!LIBRARY_SETTINGS_ROOT_CATEGORIES.includes(category) || owner.allowedActions?.['library.settings.manage'] !== true
+  if (!LIBRARY_SETTINGS_PATH_LISTS.includes(category) || owner.allowedActions?.['library.settings.manage'] !== true
       || owner.allowedActions?.['library.filesystem.browse'] !== true || owner.allowedActions?.['library.paths.read'] !== true) return false;
   const root = getLibrarySettingsDraft()[category]?.[index];
   if (!root) return false;

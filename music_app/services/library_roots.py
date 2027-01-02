@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 from threading import RLock
 
+from music_app.services.folders_left_out import LEFT_OUT_KEY, ROOT_LEFT_OUT_KEY, FoldersLeftOut
 from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
 from config import PERSISTENCE_BACKEND_POSTGRES
 
@@ -258,6 +259,15 @@ def _with_resolved_paths(payload: dict[str, object]) -> dict[str, object]:
                     entry = {**entry, "path": str(_resolved_path(path_value))}
             resolved_entries.append(entry)
         resolved[category] = resolved_entries
+    left_out = payload.get(LEFT_OUT_KEY)
+    if isinstance(left_out, list):
+        resolved[LEFT_OUT_KEY] = [
+            {**entry, "path": str(_resolved_path(str(entry["path"]).strip()))}
+            if isinstance(entry, dict) and str(entry.get("path") or "").strip()
+            else str(_resolved_path(entry.strip())) if isinstance(entry, str) and entry.strip()
+            else entry
+            for entry in left_out
+        ]
     policy = payload.get("move_policy")
     if isinstance(policy, dict):
         resolved["move_policy"] = {
@@ -334,6 +344,9 @@ def _normalize_library_root_settings_payload(
         hoard_roots=hoard_roots,
     )
 
+    left_out = _normalize_folders_left_out(
+        payload.get(LEFT_OUT_KEY), [*main_roots, *hoard_roots, *new_arrivals_roots],
+    )
     return {
         "version": 1,
         _MAIN_ROOTS_KEY: main_roots,
@@ -341,7 +354,37 @@ def _normalize_library_root_settings_payload(
         _NEW_ARRIVALS_ROOTS_KEY: new_arrivals_roots,
         "move_policy": move_policy,
         METADATA_CORRECTIONS_KEY: _normalize_metadata_corrections(payload.get(METADATA_CORRECTIONS_KEY)),
+        # Present only when a folder is left out: settings without one keep the form they always had.
+        **({LEFT_OUT_KEY: left_out} if left_out else {}),
     }
+
+
+def _normalize_folders_left_out(raw_entries: object, roots: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The folders inside the library paths that the app never reads, each inside one of ``roots``."""
+    entries = raw_entries if isinstance(raw_entries, list) else []
+    normalized: list[dict[str, object]] = []
+    seen: set[str] = set()
+    root_paths = [str(root.get("path") or "") for root in roots]
+    for index, raw_entry in enumerate(entries, start=1):
+        if isinstance(raw_entry, str):
+            raw_entry = {"path": raw_entry}
+        if not isinstance(raw_entry, dict):
+            raise ValueError(f"Invalid folder left out at position {index}.")
+        path_value = str(raw_entry.get("path") or "").strip()
+        if not path_value:
+            raise ValueError(f"Folder left out {index} is missing a path.")
+        folder = Path(path_value).expanduser()
+        key = _path_key(folder)
+        if key in seen:
+            raise ValueError(f"This folder is left out twice: {folder}")
+        seen.add(key)
+        if not any(key != _path_key(Path(root)) and FoldersLeftOut((root,)).covers(folder) for root in root_paths):
+            raise ValueError(f"A folder left out must be a folder inside one of the library paths: {folder}")
+        normalized.append({
+            "id": str(raw_entry.get("id") or f"folder-left-out-{index}").strip(),
+            "path": str(folder),
+        })
+    return normalized
 
 
 def _normalize_metadata_corrections(value: object) -> str:
@@ -365,14 +408,29 @@ def get_library_roots(config: dict[str, object]) -> list[dict[str, object]]:
 
 
 def _roots_with_category(settings: dict[str, object]) -> list[dict[str, object]]:
+    """Each root with its category and, when it has any, the folders left out inside it: every reader of a
+    root (the scan, the watcher, the catch-up, the folder check) gets them with the root itself."""
+    left_out = [
+        str(entry.get("path") or "")
+        for entry in settings.get(LEFT_OUT_KEY) or []
+        if isinstance(entry, dict) and str(entry.get("path") or "").strip()
+    ]
     roots: list[dict[str, object]] = []
     for key in _ROOT_KEYS:
-        for root in settings.get(key, []):
+        for root in settings.get(key) or []:
             if isinstance(root, dict):
                 enriched = dict(root)
                 enriched["category"] = key
+                inside = FoldersLeftOut((enriched.get("path"),))
+                own = [folder for folder in left_out if inside.covers(folder)]
+                if own:
+                    enriched[ROOT_LEFT_OUT_KEY] = own
                 roots.append(enriched)
     return roots
+
+
+def roots_with_category(settings: dict[str, object]) -> list[dict[str, object]]:
+    return _roots_with_category(settings)
 
 
 def library_category_slug(category: object) -> str:
@@ -469,6 +527,8 @@ def library_root_cache_identity(config: dict[str, object]) -> str:
 def library_root_settings_identity(settings: dict[str, object]) -> str:
     payload = dict(settings)
     payload.pop(METADATA_CORRECTIONS_KEY, None)
+    # Leaving a folder out re-reads no file of the folders that stay; its own albums leave with its save.
+    payload.pop(LEFT_OUT_KEY, None)
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -484,7 +544,9 @@ def library_root_cache_identities(config: dict[str, object]) -> frozenset[str]:
 
 
 def _identities_of_settings(settings: dict[str, object]) -> frozenset[str]:
-    legacy = json.dumps(dict(settings), sort_keys=True, separators=(",", ":"))
+    legacy = json.dumps(
+        {key: value for key, value in settings.items() if key != LEFT_OUT_KEY}, sort_keys=True, separators=(",", ":"),
+    )
     return frozenset({library_root_settings_identity(settings), hashlib.sha256(legacy.encode("utf-8")).hexdigest()})
 
 

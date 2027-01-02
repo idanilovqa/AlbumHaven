@@ -27,6 +27,7 @@ from threading import Event, Thread
 
 from music_app.services import foreground_requests
 from music_app.services.app_logging import log_app_message
+from music_app.services.folders_left_out import FoldersLeftOut
 
 FOLDERS_PER_BATCH = 50
 WALK = "walk"
@@ -65,12 +66,14 @@ class _DiskFolder:
 
 def _album_folders_after(
     root: Path, after: tuple[str, ...] | None, supported: frozenset[str],
+    left_out: FoldersLeftOut = FoldersLeftOut(),
 ) -> Iterator[_DiskFolder]:
     """Folders holding supported media under ``root``, in pre-order with siblings sorted by their
     case-folded name (so in the order of their keys), after the folder keyed ``after``.
 
     A subtree wholly before ``after`` is never listed: resuming lists only the folders on the way
-    to it. Junctions are walked as the scanner walks them (``is_dir(follow_symlinks=False)``)."""
+    to it. Junctions are walked as the scanner walks them (``is_dir(follow_symlinks=False)``), and a folder
+    ``left_out`` is not listed, as the scanner does not list it."""
     pending: list[tuple[tuple[str, ...], Path]] = [((), root)]
     while pending:
         key, path = pending.pop()
@@ -93,7 +96,7 @@ def _album_folders_after(
         children = sorted(
             ((*key, os.path.normcase(entry.name)), Path(entry.path))
             for entry in entries
-            if entry.is_dir(follow_symlinks=False)
+            if entry.is_dir(follow_symlinks=False) and not left_out.covers(entry.path)
         )
         for child_key, child_path in reversed(children):
             if after is None or child_key > after or after[: len(child_key)] == child_key:
@@ -129,6 +132,7 @@ class LibraryFolderCheck:
         self._scan_in_progress = scan_in_progress
         self._ready = ready
         self._batch_size = max(1, int(batch_size))
+        self._left_out = FoldersLeftOut()
         self._stop = Event()
         self._wake = Event()
         self._thread: Thread | None = None
@@ -192,10 +196,12 @@ class LibraryFolderCheck:
                 self._report_progress(None)
                 return False
             state = self._begin(state)
+        root_definitions = list(self._roots_provider())
         roots = {
             str(root.get("id") or ""): Path(str(root.get("path") or ""))
-            for root in self._roots_provider()
+            for root in root_definitions
         }
+        self._left_out = FoldersLeftOut.of_roots(root_definitions)
         root_path = roots.get(state.root_id)
         if root_path is None or not root_path.is_dir():
             # Removed from the settings, or unreadable (a disconnected drive): its stored rows are
@@ -241,7 +247,8 @@ class LibraryFolderCheck:
         # from the stored cursor, listing just the folders on the way to it.
         after = _cursor_key(state.cursor)
         if self._walk is None or self._walk[:3] != (state.root_id, root, after):
-            self._walk = (state.root_id, root, after, _album_folders_after(root, after, self._supported))
+            self._walk = (state.root_id, root, after,
+                          _album_folders_after(root, after, self._supported, self._left_out))
         walk = self._walk[3]
         folders: list[_DiskFolder] = []
         for folder in walk:

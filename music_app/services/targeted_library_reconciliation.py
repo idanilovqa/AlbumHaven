@@ -20,6 +20,7 @@ from music_app.services.library_event_coordinator import _stat_signature
 from music_app.services.library_indexing import discover_cue_sources, enrich_library_file_entry
 from music_app.services.folder_file_counts import FolderReading, utc_now
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
+from music_app.services.folders_left_out import FoldersLeftOut
 from music_app.services.generated_preview_storage import is_in_app_artifact_directory
 from music_app.services.library_roots import get_library_roots
 from music_app.services.metadata import entry_awaits_cue_album_tags, known_cue_sheets, read_metadata_for_file
@@ -146,6 +147,8 @@ class TargetedLibraryReconciler:
         primary_root = self._root_by_id(root_id, root_definitions)
         if primary_root is None:
             return TargetedReconciliationResult(0, (), "invalid_path")
+        # Nothing under a folder left out is listed or read; its stored files leave as files that are gone.
+        left_out = FoldersLeftOut.of_roots(root_definitions)
         # Each root is resolved once per pass, not once per path: a whole-root catch-up
         # otherwise made several filesystem calls per file for the root alone.
         resolved_roots: dict[int, Path] = {}
@@ -192,6 +195,8 @@ class TargetedLibraryReconciler:
         folder_reading = FolderReading() if self._folder_file_counts is not None else None
 
         def add_event_file(path: Path, root: dict[str, object]) -> None:
+            if left_out.covers(path):
+                return
             if is_supported_media(path):
                 active_targets.append((path, root))
             elif path.suffix.casefold() in cue_extensions:
@@ -199,7 +204,7 @@ class TargetedLibraryReconciler:
                 active_targets.extend(
                     (media_path, root)
                     for media_path in self._supported_album_media(path.parent)
-                    if belongs(media_path, root)
+                    if belongs(media_path, root) and not left_out.covers(media_path)
                 )
             if (
                 prepare_stable_file is not None
@@ -231,7 +236,7 @@ class TargetedLibraryReconciler:
             )
             extensions |= cue_extensions
             descendants = self._supported_media_descendants(
-                path, yields, extensions=extensions, folder_reading=folder_reading,
+                path, yields, extensions=extensions, folder_reading=folder_reading, left_out=left_out,
             )
             if descendants is None:
                 return False
@@ -284,10 +289,12 @@ class TargetedLibraryReconciler:
         for preserved_path in preserved_subtrees:
             # An overlap can be a single file inside a moved directory. Enumerate
             # the actual surviving media so missing children remain deletable.
+            if left_out.covers(preserved_path):
+                continue
             if preserved_path.is_file() and is_supported_media(preserved_path):
                 active_targets.append((preserved_path, primary_root))
             else:
-                descendants = self._supported_media_descendants(preserved_path, yields)
+                descendants = self._supported_media_descendants(preserved_path, yields, left_out=left_out)
                 if descendants is None:
                     return TargetedReconciliationResult(0, (), "deferred")
                 for path in descendants:
@@ -377,7 +384,7 @@ class TargetedLibraryReconciler:
             for media_path in self._supported_album_media(
                 album_directory, cue_extensions=cue_extensions, cue_sheets=listed_cue_sheets,
             ):
-                if belongs(media_path, matched_root):
+                if belongs(media_path, matched_root) and not left_out.covers(media_path):
                     expanded_targets.append((media_path, matched_root))
                     album_folder_by_target.setdefault(str(media_path), album_directory)
             folder_cue_sheets.update(listed_cue_sheets)
@@ -904,18 +911,19 @@ class TargetedLibraryReconciler:
         *,
         extensions: set[str] | None = None,
         folder_reading: FolderReading | None = None,
+        left_out: FoldersLeftOut = FoldersLeftOut(),
     ) -> tuple[Path, ...] | None:
         """Every supported media file under ``directory`` (or every file with one of ``extensions``);
         None once ``interrupted`` says so, never an empty result a caller could publish as the subtree's
         deletion. ``folder_reading`` receives the audio and other files of each folder listed, and the
-        whole subtree once the walk finished."""
+        whole subtree once the walk finished. A folder ``left_out`` is not listed: it holds no library file."""
         audio_extensions = {
             str(extension).casefold()
             for extension in self._config.get("SUPPORTED_EXTENSIONS", ())
         }
         supported = extensions if extensions is not None else audio_extensions
         optional_extensions = supported - audio_extensions if audio_extensions else set()
-        if not supported or not directory.is_dir():
+        if not supported or left_out.covers(directory) or not directory.is_dir():
             return ()
         paths: list[Path] = []
         pending = [directory]
@@ -945,7 +953,8 @@ class TargetedLibraryReconciler:
                     if self._stop_event.is_set():
                         return ()
                     if entry.is_dir(follow_symlinks=False):
-                        pending.append(Path(entry.path))
+                        if not left_out.covers(entry.path):
+                            pending.append(Path(entry.path))
                         continue
                     suffix = Path(entry.name).suffix.casefold()
                     if counted:

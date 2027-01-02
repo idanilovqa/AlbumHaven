@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from time import monotonic
 
+from music_app.services.folders_left_out import FoldersLeftOut
 from music_app.services.library_event_coordinator import TargetedMove, TargetedReconciliationRequest
 from music_app.services.library_reachability import (
     MISSING_UNREACHABLE,
@@ -107,6 +108,7 @@ class MissingAlbumRescan:
             for root in roots
             if str(root.get("id") or "").strip() and str(root.get("path") or "").strip()
         }
+        self._left_out = FoldersLeftOut.of_roots(roots)
         self._connect = connect or _connect
         self._search_seconds = search_seconds
         self._searches = searches
@@ -216,7 +218,8 @@ class MissingAlbumRescan:
             for dirpath, dirnames, _filenames in os.walk(root_path):
                 if monotonic() > deadline or self._stopping():
                     return None
-                dirnames[:] = [name for name in dirnames if not name.startswith(".")]
+                dirnames[:] = [name for name in dirnames
+                               if not name.startswith(".") and not self._left_out.covers(os.path.join(dirpath, name))]
                 for name in dirnames:
                     candidate = Path(dirpath) / name
                     if name.casefold() == wanted and candidate != album_dir and self._holds_album(candidate, album_dir, paths):

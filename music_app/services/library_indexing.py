@@ -13,6 +13,7 @@ from typing import Mapping
 
 from music_app.services import foreground_requests
 from music_app.services.exception_overrides import apply_exception_override
+from music_app.services.folders_left_out import FoldersLeftOut
 from music_app.services.covers import image_dimensions, is_scans_folder
 from music_app.services.cover_workflow import cover_revision_for_path
 from music_app.services.library_hydration import find_cover_for_track_folder
@@ -622,7 +623,9 @@ def _iter_scandir_entries(
     *,
     record_file_error: Callable[..., None] | None = None,
     on_directory: Callable[[Path], None] | None = None,
+    left_out: FoldersLeftOut = FoldersLeftOut(),
 ):
+    """The files under ``root``; a folder ``left_out`` is never listed."""
     stack = [root]
     while stack:
         current = stack.pop()
@@ -642,7 +645,8 @@ def _iter_scandir_entries(
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    child_dirs.append(Path(entry.path))
+                    if not left_out.covers(entry.path):
+                        child_dirs.append(Path(entry.path))
                 else:
                     yield entry
             except OSError as error:
@@ -687,6 +691,7 @@ def _discover_music_files_with_stats(
     library_state["scan_album_folders_total"] = 0
 
     audio_extensions = {str(extension).casefold() for extension in supported_extensions}
+    left_out = FoldersLeftOut.of_roots(root_definitions)
     for root in roots:
         since = None
         if change_check is not None:
@@ -709,6 +714,7 @@ def _discover_music_files_with_stats(
             root,
             record_file_error=record_file_error,
             on_directory=None if since is None and reading is None else on_directory,
+            left_out=left_out,
         ):
             if reading is not None and entry.is_file(follow_symlinks=False):
                 folder = os.path.dirname(entry.path)

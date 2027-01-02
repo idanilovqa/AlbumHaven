@@ -3,11 +3,13 @@ from __future__ import annotations
 from collections.abc import Callable
 import logging
 
+from music_app.services.folders_left_out import LEFT_OUT_KEY, ROOT_LEFT_OUT_KEY, FoldersLeftOut
 from music_app.services.library_roots import (
     METADATA_CORRECTIONS_KEY,
     library_root_cache_identity,
     library_root_settings_identity,
     load_library_root_settings,
+    roots_with_category,
     save_library_root_settings,
 )
 
@@ -51,15 +53,24 @@ def save_library_settings_and_start_refresh(
     (0316 hides them at once). Without that reconciler the old full scan starts, or is queued behind the
     running one. Unchanged roots stay covered by the watcher and the user's Full Rescan.
 
-    A payload without the corrections mode keeps the stored one."""
+    A folder left out, or taken back in, is a change of that folder alone (owner, 2027-01-02): the same
+    reconciler makes one pass over it, which removes its albums or reads them in.
+
+    A payload without the corrections mode, or without the folders left out, keeps the stored one."""
     scan_was_running = bool(library_state.get("scan_in_progress"))
     scope = {"library_id": library_id, "media_host_library_id": media_host_library_id} if library_id is not None or media_host_library_id is not None else {}
     previous = load_root_settings(config, **scope)
     if isinstance(raw_payload, dict) and METADATA_CORRECTIONS_KEY not in raw_payload and METADATA_CORRECTIONS_KEY in previous:
         raw_payload = {**raw_payload, METADATA_CORRECTIONS_KEY: previous[METADATA_CORRECTIONS_KEY]}
+    if isinstance(raw_payload, dict) and LEFT_OUT_KEY not in raw_payload and LEFT_OUT_KEY in previous:
+        # A page from before the list existed saves the roots only: the folders left out stay left out.
+        raw_payload = {**raw_payload, LEFT_OUT_KEY: previous[LEFT_OUT_KEY]}
     normalized = save_root_settings(config, raw_payload, **scope)
-    roots_changed = library_root_settings_identity(normalized) != library_root_settings_identity(previous)
     watched_roots = _roots_by_category(normalized)
+    changed_folders = _changed_left_out_folders(_roots_by_category(previous), watched_roots)
+    # The identity leaves the left-out folders out: their change re-reads no file of the folders that stay.
+    roots_changed = bool(changed_folders) or (
+        library_root_settings_identity(normalized) != library_root_settings_identity(previous))
     watcher_warning = None
     if replace_watch_roots is not None:
         try:
@@ -78,7 +89,7 @@ def save_library_settings_and_start_refresh(
             "status": build_status_payload(),
             "refresh_started": False,
             "refresh_queued": False,
-            "roots_reconciling": bool(reconcile_root_changes(added, removed)),
+            "roots_reconciling": bool(reconcile_root_changes([*added, *changed_folders], removed)),
             **({"watcher_warning": watcher_warning} if watcher_warning else {}),
         }
     queued = False
@@ -103,12 +114,29 @@ def save_library_settings_and_start_refresh(
 
 
 def _roots_by_category(settings: dict[str, object]) -> list[dict[str, object]]:
-    return [
-        {**root, "category": category}
-        for category in _WATCHED_ROOT_SETTING_KEYS
-        for root in list(settings.get(category) or [])
-        if isinstance(root, dict)
-    ]
+    """The roots as they are watched: with their category and the folders left out inside them."""
+    return roots_with_category(settings)
+
+
+def _changed_left_out_folders(
+    previous_roots: list[dict[str, object]], roots: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """The folders newly left out or taken back in, each as a folder of the root it is in now: one pass over
+    it removes its albums (the readers list nothing under a left-out folder) or reads them in. A folder
+    inside a root added or removed by the same save changes with that root."""
+    before = {_root_key(root): set(root.get(ROOT_LEFT_OUT_KEY) or ()) for root in previous_roots}
+    changed: list[dict[str, object]] = []
+    for root in roots:
+        if _root_key(root) not in before:
+            continue
+        now = set(root.get(ROOT_LEFT_OUT_KEY) or ())
+        for folder in sorted(now ^ before[_root_key(root)]):
+            # A folder inside one that stays left out is not read either way.
+            if folder not in now and FoldersLeftOut(now).covers(folder):
+                continue
+            changed.append({"id": root.get("id"), "path": folder, "category": root.get("category"),
+                            "changed_folder": True})
+    return changed
 
 
 def _root_key(root: dict[str, object]) -> tuple[str, str, str]:

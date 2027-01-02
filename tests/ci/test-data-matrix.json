@@ -84454,6 +84454,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search the server is too busy to answer opens no collection and no loose tracks; its artist opens once the answer comes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/triggerAnchorSurface.spec.js",
     "case": "Gallery Header Artist Info keeps one continuous anchored outline without moving its trigger or icon",
     "profile": null,

@@ -4709,9 +4709,13 @@ def test_live_postgres_album_artist_split_and_restore_credit_only_each_albums_ow
     }
 
 
-def test_live_postgres_merge_carries_a_split_half_card_onto_the_whole_merged_album(watcher_repair_inventory, monkeypatch):
-    """Owner (BUGFIX-05, 2026-11-18): a card searched on Ремиксы2 follows the merge into Ремиксы with every one of
-    Ремиксы's tracks, so splitting Ремиксы again opens the split chooser instead of one half's lookup."""
+def test_live_postgres_a_split_half_card_waits_with_its_album_and_shows_again_when_its_songs_return(
+        watcher_repair_inventory, monkeypatch):
+    """A card searched on the half stays with the half's album when its songs are renamed back onto the album
+    they came from: that album's row is kept, empty, and the card with it. While the row holds no songs the
+    drawer neither lists nor counts the card, and the album that took the songs gets none of it; when the songs
+    are split off again the card is there again, as it was."""
+    from music_app.services.cover_lookup_tasks_postgres import CoverLookupTasksPostgresAdapter
     from psycopg.types.json import Jsonb
 
     fixture = watcher_repair_inventory
@@ -4732,21 +4736,42 @@ def test_live_postgres_merge_carries_a_split_half_card_onto_the_whole_merged_alb
             values(%s,'half-card','completed',%s,%s)""", (half["library_id"], half["album_key"], Jsonb(metadata)))
         connection.commit()
 
+    adapter = CoverLookupTasksPostgresAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": fixture.runtime_url}, connect=isolatedPostgres._connect)
+
+    def drawer():
+        page = adapter.load_notification_summary_page(limit=50, cursor=None, active_only=False)
+        return [item["id"] for item in page["items"]], page["counts"]["total_count"]
+
+    def card():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return connection.execute(
+                "select album_key, metadata from ops.cover_lookup_tasks where task_key='half-card'").fetchone()
+
+    assert drawer() == (["half-card"], 1)
+    saved = card()
+
     _save_album_edit(fixture, entries, second_half, "Ремиксы")
     _refresh_after_save(fixture, "merge back")
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        card = connection.execute("select metadata from ops.cover_lookup_tasks where task_key='half-card'").fetchone()["metadata"]
         merged_id = connection.execute("""select distinct tracks.album_id from library.local_track_files files
             join library.local_tracks tracks on tracks.id=files.track_id where files.private_path=any(%s::text[])""",
             (sorted(entries),)).fetchall()
-    assert len(merged_id) == 1
-    assert card["source_payload"]["album_payload"]["id"] == merged_id[0]["album_id"]
-    assert card["source_payload"]["album_payload"]["name"] == "Ремиксы"
-    assert sorted(card["track_paths"]) == sorted(entries)
-    assert sorted(card["source_payload"]["track_paths"]) == sorted(entries)
-    assert sorted(card["source_payload"]["album_payload"]["track_paths"]) == sorted(entries)
-    assert card["source_payload"]["album_payload"]["track_count"] == len(entries)
+    assert len(merged_id) == 1 and merged_id[0]["album_id"] != half["id"]
+    assert card() == saved, "the card moved onto the album its songs joined"
+    assert drawer() == ([], 0), "a card of an album that holds no songs is listed or counted"
+
+    _save_album_edit(fixture, entries, second_half, "Ремиксы2")
+    _refresh_after_save(fixture, "split again")
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        again = connection.execute("""select distinct tracks.album_id from library.local_track_files files
+            join library.local_tracks tracks on tracks.id=files.track_id where files.private_path=any(%s::text[])""",
+            (second_half,)).fetchall()
+    assert [row["album_id"] for row in again] == [half["id"]], "the songs did not return to their own album"
+    assert card() == saved
+    assert drawer() == (["half-card"], 1), "the card is not shown again with its songs back"
 
 
 def test_live_postgres_stale_structural_mark_recovers_on_next_refresh(watcher_repair_inventory, monkeypatch):

@@ -6,6 +6,8 @@
 - Covers: albums that already lost a chosen cover this way get it back if the same picture is still in the album's own folder. The app looks for it once, in the background.
 - Saving tags while a scan stores many changed albums now usually waits about half a second instead of one to two seconds.
 - A first scan of a new library shows its first albums sooner.
+- Searching while a new library's first scan is running is faster.
+- If the library changes while the app is starting, it now finishes preparing artist relations by itself instead of stopping with an error.
 - Opening an album before its details have loaded now shows the cover already on screen instead of requesting it again.
 - Phone: when a song in the queue no longer exists, the app skips it and plays the next one. Before, one missing song kept the whole queue from playing.
 - The Last.fm total on an open Integrations page now counts a listen as soon as it is scrobbled, instead of only after the page is opened again.

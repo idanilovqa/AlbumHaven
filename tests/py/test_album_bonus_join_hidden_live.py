@@ -295,3 +295,27 @@ def test_live_the_bonus_album_gets_back_its_own_rating_and_the_main_album_keeps_
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _rating(connection, library_id, main) == 9, "rated again on the joined album: it stays"
         assert _rating(connection, library_id, bonus) == 8, "the bonus album's own"
+
+
+def _kept_without_songs(connection, library_id):
+    return connection.execute("select count(*) as count from library.local_albums_without_songs"
+                              " where library_id = %s", (library_id,)).fetchone()["count"]
+
+
+def test_live_a_joined_bonus_album_is_not_listed_as_kept_without_songs_and_undo_shows_it_again(
+        watcher_repair_inventory):
+    """The bonus album's row stays by its own rule (album_bonus_joins): the list of albums kept without songs for
+    a rename never holds it, so nothing hides it once Undo gave it back its songs."""
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _kept_without_songs(connection, library_id) == 0
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {main["album_key"]}
+
+    _undo_join(fixture, library_id)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _kept_without_songs(connection, library_id) == 0
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {
+            main["album_key"], bonus["album_key"]}

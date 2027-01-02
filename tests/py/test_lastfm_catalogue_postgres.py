@@ -183,7 +183,8 @@ def test_a_page_read_stores_its_numbers_and_the_local_popularity(catalogue):
     assert ("similar", other) not in pages.requests and ("totals", catalogue.named("Third Band")) not in pages.requests
 
 
-def test_a_new_count_replaces_the_old_one_also_when_lower_and_an_item_no_longer_listed_goes(catalogue):
+def test_a_new_count_replaces_the_old_one_also_when_lower_and_a_song_no_longer_listed_keeps_its_own(catalogue):
+    """A song the list dropped keeps its number until its own lookup answers: an edited title never empties it."""
     band = catalogue.named("Band")
     tracks = _add_album(catalogue, band, "First", ["Harbour", "Tide"])
     _schedule(catalogue)
@@ -196,7 +197,7 @@ def test_a_new_count_replaces_the_old_one_also_when_lower_and_an_item_no_longer_
     _read(catalogue, band)
     artist_id = _ids(catalogue, "local_artists", "name", band)
     assert _popularity(catalogue, "artist", [artist_id]) == {artist_id: (4000, False)}
-    assert _popularity(catalogue, "track", tracks) == {tracks[0]: (800, False)}
+    assert _popularity(catalogue, "track", tracks) == {tracks[0]: (800, False), tracks[1]: (50, False)}
 
 
 def test_a_failed_read_is_recorded_and_tried_later_without_raising(catalogue):

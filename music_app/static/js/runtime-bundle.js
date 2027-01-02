@@ -47908,10 +47908,11 @@ function paintLastfmTotal(owner) {
 
 
 function paintLastfmListening() {
+  const cells = ['time', 'all'].map(name => [name, document.querySelector(`#utility-modal [data-lastfm-statistics-${name}]`)]);
+  if (!cells.some(([, shown]) => shown)) return;
   const numbers = describeLastfmListening();
-  for (const [name, text] of [['time', numbers.time], ['all', numbers.all]]) {
-    const shown = document.querySelector(`#utility-modal [data-lastfm-statistics-${name}]`);
-    if (shown && shown.textContent !== text) shown.textContent = text;
+  for (const [name, shown] of cells) {
+    if (shown && shown.textContent !== numbers[name]) shown.textContent = numbers[name];
   }
 }
 

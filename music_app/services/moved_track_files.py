@@ -182,7 +182,8 @@ SONG_PATH_COLUMNS = {
 }
 # The user's rows that name the song's record alone, and so move with it, and the column that holds it: a record with
 # one is not empty.
-USER_ROWS_BY_TRACK = {"app.saved_loop_orders": "track_id", "library.cue_corrections": "track_id"}
+USER_ROWS_BY_TRACK = {"app.saved_loop_orders": "track_id", "library.cue_corrections": "track_id",
+                      "integration.lastfm_match_choices": "track_id"}
 # One row per account, or per library, and path.
 _UNIQUE_BY = {
     "app.track_preferences": "account_id",

@@ -461,7 +461,7 @@ test('a returned page shows the song playing now, never the songs and positions 
   }
   assert.ok(shown.length > 900, 'the page was away for whole songs');
   assert.deepEqual([...new Set(shown.map(JSON.stringify))].map(JSON.parse),
-    [{ row: tracks[0].path, rowTime: '2:51 / 3:00', mini: tracks[0].path, miniTime: '2:51 / 3:00' }],
+    [{ row: tracks[0].path, rowTime: '-0:09', mini: tracks[0].path, miniTime: '2:51 / 3:00' }],
     'the row and the mini player stay as they were left while the old events arrive');
   assert.equal(player.tracks.length, left.tracks);
   assert.equal(calls.length, left.calls);

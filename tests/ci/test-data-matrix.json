@@ -121147,6 +121147,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a pointer that only passes over the half heart opens nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-pointer-that-only-passes-over-the-half-heart-opens-nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
     "case": "the half heart's choices are reached and left with the keyboard",
     "profile": null,
     "setupScope": "suite",

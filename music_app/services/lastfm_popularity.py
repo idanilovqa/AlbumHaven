@@ -236,7 +236,7 @@ def _recalculate_songs(connection: Any, artist_id: int, library_id: int, lists: 
             found[song_id] = Plays(row["plays"], row["listeners"], estimated=row["guessed"] or song_id in emptied)
     _add_composers(connection, mine, found, {song_id: row["artist"] for song_id, row in looked_up.items()})
     # A song whose lookup has no answer yet keeps the number it had: an edited title never empties it meanwhile.
-    _store(connection, "track", [song.id for song in mine if song.id in found or song.id in looked_up], found)
+    _store(connection, "track", [song.id for song in mine if song.id in found], found)
 
 
 def _add_composers(connection: Any, songs: Sequence[LocalSong], found: dict[int, Plays],

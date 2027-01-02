@@ -64,6 +64,12 @@ NOT_THE_USERS = {
     "library.local_track_files": "the record", "library.cue_track_segments": "read from the sheet",
     "library.local_track_waveform_peaks": "derived", "library.local_track_file_text_corrections": "derived from tags",
     "library.prevented_file_aliases": "found again", "library.local_track_decoded_lengths": "derived",
+    # Last.fm: the plays and loves stay with the account and are matched again; the rest is looked up again.
+    "integration.lastfm_plays": "matched again", "integration.lastfm_track_plays": "counted again",
+    "integration.lastfm_love_tracks": "matched again", "integration.lastfm_unmatched_names": "listed again",
+    "integration.lastfm_track_fingerprints": "derived", "integration.lastfm_song_lookups": "looked up again",
+    "integration.lastfm_composer_songs": "looked up again",
+    "integration.lastfm_earlier_song_names": "the record's own earlier names",
 }
 
 

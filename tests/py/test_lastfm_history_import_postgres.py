@@ -67,7 +67,7 @@ def library(connect, runtime_url, monkeypatch):
     monkeypatch.setattr(history, "get_lastfm_loved_tracks", lastfm.loved_tracks)
     monkeypatch.setattr(history, "get_lastfm_total_scrobbles", lambda _config, *, session: len(lastfm.plays))
     monkeypatch.setattr(history, "load_saved_lastfm_sessions",
-                        lambda _connection, _ids: {account_id: LastfmSession("listener", "key", "")})
+                        lambda _config, _connection, _ids: {account_id: LastfmSession("listener", "key", "")})
     monkeypatch.setattr(history, "PAGE_PAUSE_SECONDS", 0)
     monkeypatch.setattr("music_app.worker.enqueue", lambda _config, kind, **options: queued.append((kind, options)))
     yield SimpleNamespace(account_id=account_id, library_id=library_id, lastfm=lastfm, queued=queued,
@@ -653,7 +653,7 @@ def _send(library, monkeypatch) -> list[tuple[str, str, bool]]:
     monkeypatch.setattr(lastfm_love_sync, "set_lastfm_love",
                         lambda _config, *, session, artist, title, loved: sent.append((artist, title, loved)))
     monkeypatch.setattr(lastfm_love_sync, "load_saved_lastfm_sessions",
-                        lambda _connection, _ids: {library.account_id: LastfmSession("listener", "key", "")})
+                        lambda _config, _connection, _ids: {library.account_id: LastfmSession("listener", "key", "")})
     lastfm_love_sync.run_love_send_job(SimpleNamespace(
         payload={"account_id": library.account_id}, config=library.config, checkpoint=lambda: None))
     return sent
@@ -755,7 +755,7 @@ def test_a_love_that_cannot_be_sent_waits_and_an_unconnected_account_sends_nothi
     _connect_lastfm(library)
     _love(library, path, "loved")
     monkeypatch.setattr(lastfm_love_sync, "load_saved_lastfm_sessions",
-                        lambda _connection, _ids: {library.account_id: LastfmSession("listener", "key", "")})
+                        lambda _config, _connection, _ids: {library.account_id: LastfmSession("listener", "key", "")})
 
     def refuse(_config, **_love):
         raise LastfmError("Last.fm is unavailable.", retryable=True)

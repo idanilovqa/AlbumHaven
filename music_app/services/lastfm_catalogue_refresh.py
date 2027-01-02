@@ -163,9 +163,17 @@ def run_schedule_job(context) -> None:
     try:
         if not in_web or time.monotonic() - _process_started >= WEB_START_SECONDS:
             with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
-                for artist_id in store.take_recounts(connection, 1 if in_web else RECOUNT_BATCH):
-                    recalculate_artist(connection, artist_id)
+                edited = store.take_recounts(connection, 1 if in_web else RECOUNT_BATCH)
                 connection.commit()
+                for artist_id in edited:
+                    # One artist that cannot be counted costs neither the others nor the pages below; its next
+                    # refresh counts it.
+                    try:
+                        recalculate_artist(connection, artist_id)
+                        connection.commit()
+                    except Exception:
+                        connection.rollback()
+                        context.logger.exception("The Last.fm numbers of edited artist %s could not be counted.", artist_id)
                 due, played = _due_now(context, connection, 1 if in_web else DUE_BATCH)
                 songs_due = bool(store.due_songs(connection, 1))
                 waiting = history_store.accounts_to_match(connection)

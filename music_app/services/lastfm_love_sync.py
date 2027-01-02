@@ -42,7 +42,8 @@ def apply_new_loves(connection: Any, account_id: int, library_id: int) -> None:
         {"account_id": account_id, "library_id": library_id})
 
 
-def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved: bool) -> bool:
+def note_love_change(config: Any, connection: Any, account_id: int, track_ref: str, *,
+                     loved: bool) -> bool:
     """Records that the user turned a song's Love on or off, in the transaction that saves it, and says whether
     a change now waits to be sent. Nothing is sent for an account that is not connected to Last.fm."""
     song = connection.execute(
@@ -53,7 +54,7 @@ def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved:
            left join library.local_albums albums on albums.id = tracks.album_id
            left join library.local_artists album_artists on album_artists.id = albums.artist_id
            where files.private_path = %s""", (track_ref,)).fetchone()
-    session = song and load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
+    session = song and load_saved_lastfm_sessions(config, connection, [account_id]).get(account_id)
     if not session:
         return False
     ties = connection.execute(
@@ -148,7 +149,7 @@ def run_love_send_job(context) -> None:
     account_id = int(context.payload["account_id"])
     waiting = False
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
-        session = load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
+        session = load_saved_lastfm_sessions(context.config, connection, [account_id]).get(account_id)
         changes = connection.execute(
             "select id, artist, title, loved, requested_at from integration.lastfm_love_changes "
             "where account_id = %s order by id", (account_id,)).fetchall()

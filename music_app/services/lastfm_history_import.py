@@ -152,7 +152,7 @@ def run_import_job(context) -> None:
     account_id, lengths = int(context.payload["account_id"]), False
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
         state = store.load_state(connection, account_id)
-        session = load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
+        session = load_saved_lastfm_sessions(context.config, connection, [account_id]).get(account_id)
         # A disconnected account, or one connected to another Last.fm user, imports nothing until it asks again.
         if state is None or session is None or session.username != state["provider_username"]:
             return
@@ -391,6 +391,15 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
     matched = [(name_id, play, match) for (name_id, play), match in zip(plays, matcher.match_plays(heard))
                if name_id is not None]
     settled, by_id = store.plays_settled_by_foobar(connection, account_id), {song.id: song for song in songs}
+
+    def add_links(answers: Sequence[Match]) -> None:
+        store.add_artist_links(connection, account_id, sorted({*links, *(
+            (store.sent_artist_key(play.artist), song_artists[match.song_id])
+            for (_name_id, play, _match), match in zip(matched, answers)
+            if match.song_id is not None and song_artists[match.song_id])}))
+
+    # The lists read which library artists a name belongs to, so the matcher's own answers are known first.
+    add_links([match for _name_id, _play, match in matched])
     as_long = _store_unmatched(connection, account_id, library_id, by_id, song_artists, matched, every_song)
     matches = [Match("foobar", song.id, song.album_id, match.candidates)
                if (song := by_id.get(settled.get((play.timestamp, name_id)))) else
@@ -408,10 +417,7 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
         for (name_id, play, _match), match in zip(matched, matches)])
     store.replace_track_plays(connection, account_id, matcher.count_plays(matches),
                               None if every_song else [song.id for song in songs])
-    links = links + [(store.sent_artist_key(play.artist), song_artists[match.song_id])
-                     for (_name_id, play, _match), match in zip(matched, matches)
-                     if match.song_id is not None and song_artists[match.song_id]]
-    store.add_artist_links(connection, account_id, sorted(set(links)))
+    add_links(matches)
     # A love marks the songs its title was matched to by hand, before those of the same title.
     chosen_songs: dict[tuple[str, str], list[int]] = {}
     for (artist, title, _album), song_id in choices.items():

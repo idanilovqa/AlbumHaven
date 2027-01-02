@@ -127893,6 +127893,124 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js",
+    "case": "FTC-MBID-090 Combine of an album whose two folders are rated differently asks which rating stays: both folders shown with cover, name and rating, none chosen, Cancel moves nothing, and the chosen rating is the combined album's",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "rating-choice-on-combine",
+    "databaseScenarios": [
+      "problematic-files:owned-album-in-two-rated-folders"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-two-rated-folders"
+    ],
+    "expectedContracts": [
+      "rating-choice-shows-both-folders-with-cover-name-rating",
+      "rating-choice-nothing-preselected",
+      "rating-choice-cancel-moves-nothing",
+      "rating-choice-kept-on-combined-album"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-090",
+      "filesystemCopy": "media/cases/ftc-mbid-090"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2027-01-01",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group rating-choice-on-combine): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "library inventory/albums/tracks for the owned folder written by a Full Rescan and removed by the cleanup rescan",
+          "app.album_ratings: the album's rating seeded from its files' tags, then the chosen rating (provenance rating_choice) and one Rating chosen log entry",
+          "Combine's recorded relocation of two files, its journal marks and projections"
+        ],
+        "filesystem": [
+          "writable media root: new folder \"E2E Bonus Join <uuid>\" (Glass Harbor early 3 MP3s, Glass Harbor late 2 MP3s, cover.png each, an Album Rating tag per folder) tests/e2e/helpers/bonusJoinFixture.js createBonusJoinFixture",
+          "Combine moves the two Glass Harbor late MP3s into Glass Harbor early"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "managedAppLifecycle stop/restart in beforeEach and afterEach drops all in-process app state",
+          "worker storageState login reused"
+        ],
+        "providers": [
+          "post-rescan automatic cover lookup queries the loopback cover provider for the owned albums only"
+        ],
+        "background": [
+          "the album separation pass queued by each scan (music_app/services/album_separation_drain.py queue_drain)",
+          "the post-scan cover lookup, awaited by waitForScanAndCoverRefreshIdle"
+        ]
+      },
+      "ownedResources": [
+        "artist E2E Bonus Join <uuid> (Glass Harbor in two folders)",
+        "media dir media/E2E Bonus Join <uuid>"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js (afterEach)",
+        "mechanism": "stop app, rm owned media dir, restart app, Full Rescan + wait idle, then restore the remembered cover-miss rows",
+        "provesConsistency": false,
+        "evidence": "the rescan removes the owned albums and the join row goes with its bonus album; nothing checks ids, sequences, History events or projections return to their start, so the harness whole restore is the boundary"
+      },
+      "integrity": "Test asserts the question's two rows (cover, name, rating, track count), no choice in advance, both folders and every file in place after Cancel, and one folder with the chosen rating on the card after the answered Combine and a reload; no post-cleanup verification beyond the harness restore report.",
+      "processGroup": "own-app: managedAppLifecycle stops/restarts the app twice and Full Rescans the whole library",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "restarts the app process and runs whole-library Full Rescans with a background cover lookup in beforeEach/afterEach"
+      },
+      "evidence": [
+        "tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js",
+        "tests/e2e/helpers/bonusJoinFixture.js",
+        "tests/e2e/poms/ratingChoiceDialog.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the rows Combine, the rating question and the scan write are not traced statement by statement here",
+      "matchesCurrentMatrix": false,
+      "proposedChange": "test-data-matrix row FTC-MBID-090: stateMode owned-mutation -> global-mutation with globalMutationReason \"stops/restarts the app and runs whole-library Full Rescans (beforeEach/afterEach) around its owned media\"; keep setupScope isolated, appProcessScope isolated, setupGroup rating-choice-on-combine",
+      "owns": {
+        "tables": [
+          {
+            "table": "app.album_ratings",
+            "key": {
+              "album": "<the owned album>"
+            },
+            "keyNote": "seeded by the scan and written by the rating question; removed with the owned album by the cleanup rescan and the harness restore",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "artist": "E2E Bonus Join <uuid>"
+            },
+            "keyNote": "scanned from the owned media folder and removed by the cleanup rescan",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
     "case": "FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good",
     "profile": "functional-core",

@@ -2250,6 +2250,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan": [
       127.7
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js|FTC-MBID-090 Combine of an album whose two folders are rated differently asks which rating stays: both folders shown with cover, name and rating, none chosen, Cancel moves nothing, and the chosen rating is the combined album's": [
+      60
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good": [
       127.7
     ],

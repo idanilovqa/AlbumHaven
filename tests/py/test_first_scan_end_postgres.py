@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from pathlib import Path
 from threading import Lock
 
@@ -236,6 +237,20 @@ def test_live_a_first_scan_leaves_what_its_whole_publication_left(new_library, m
     assert _in_any_order(memory["short"]) == _in_any_order(memory["whole"]), "the running app knows the same relations"
 
 
+def _plain_album(fixture):
+    return {song["path"]: song for song in (
+        _song(fixture, f"Artist A/Plain/{number:02d}.flac", album_artist="Artist A", artist="Artist A", album="Plain",
+              track_number=number) for number in (1, 2))}
+
+
+def _shown_and_waiting(fixture):
+    """The albums the gallery shows, and how many album changes still wait to be published."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        shown = connection.execute("select distinct album_key from library.gallery_membership_entries").fetchall()
+        waiting = connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"]
+    return [row["album_key"] for row in shown], waiting
+
+
 def test_live_a_first_scan_builds_the_gallery_start_up_did_not(watcher_repair_inventory, monkeypatch):  # noqa: F811
     """Start-up's gallery preparation failed or was skipped. The first page would wait for it until the next start."""
     from music_app.services.gallery_projection_postgres import root_gallery_header_missing
@@ -246,16 +261,80 @@ def test_live_a_first_scan_builds_the_gallery_start_up_did_not(watcher_repair_in
     assert root_gallery_header_missing(fixture.config)
     monkeypatch.setitem(globals(), "_finish_live_reconciliation", lambda _config: None)  # only what the scan leaves
 
-    _first_scan(fixture, {
-        song["path"]: song for song in (_song(fixture, f"Artist A/Plain/{number:02d}.flac", album_artist="Artist A",
-                                              artist="Artist A", album="Plain", track_number=number)
-                                        for number in (1, 2))})
+    _first_scan(fixture, _plain_album(fixture))
 
     assert not root_gallery_header_missing(fixture.config)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        shown = connection.execute("select distinct album_key from library.gallery_membership_entries").fetchall()
-        waiting = connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"]
-    assert ([row["album_key"] for row in shown], waiting) == (["artist a::plain"], 0)
+    assert _shown_and_waiting(fixture) == (["artist a::plain"], 0)
+
+
+def test_live_a_first_scan_waits_for_the_gallery_start_up_is_still_preparing(watcher_repair_inventory, monkeypatch):  # noqa: F811
+    """Start-up read the empty library before the scan and publishes its gallery while the scan ends: the gallery
+    still shows every album the scan stored."""
+    from music_app.services import gallery_projection_postgres as gallery, library_browse_postgres as browse
+    from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
+
+    fixture = watcher_repair_inventory
+    assert ensure_relation_projection_ready(fixture.config)["ready"]
+    reading, scan_ends, failed = threading.Event(), threading.Event(), []
+    prepare, refresh = browse._prepare_root_gallery_snapshot, gallery.refresh_gallery_after_quick_scan
+
+    def held(*args, **kwargs):
+        if threading.current_thread() is start_up:
+            reading.set()
+            assert scan_ends.wait(60)
+        return prepare(*args, **kwargs)
+
+    def start_ups_part():
+        try:
+            gallery.ensure_gallery_projection_ready(fixture.config)
+        except Exception as error:
+            failed.append(error)
+
+    def refreshing(*args, **kwargs):
+        assert start_up.is_alive() and gallery.root_gallery_header_missing(fixture.config)
+        scan_ends.set()
+        return refresh(*args, **kwargs)
+
+    monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot", held)
+    monkeypatch.setattr(gallery, "refresh_gallery_after_quick_scan", refreshing)
+    monkeypatch.setitem(globals(), "_finish_live_reconciliation", lambda _config: None)  # only what the scan leaves
+    start_up = threading.Thread(target=start_ups_part, daemon=True)
+    start_up.start()
+    try:
+        assert reading.wait(60)
+        _first_scan(fixture, _plain_album(fixture))
+    finally:
+        scan_ends.set()
+        start_up.join(60)
+
+    assert failed == [] and not start_up.is_alive()
+    assert _shown_and_waiting(fixture) == (["artist a::plain"], 0)
+
+
+def test_live_a_first_scan_after_the_apps_own_start(watcher_repair_inventory, monkeypatch):  # noqa: F811
+    """Through start-up's own function, with nothing prepared by the test: the gallery it leaves is the one the scan
+    keeps current, batch by batch, and a tag save after the scan leaves nothing waiting."""
+    from types import SimpleNamespace
+
+    from music_app.services import gallery_projection_postgres as gallery, state as state_service
+
+    fixture = watcher_repair_inventory
+    monkeypatch.setattr(state_service, "PostgresLibraryBrowseRepository", lambda _config: SimpleNamespace(
+        queue_settings_projection_prewarm=lambda: None))
+    app = SimpleNamespace(config=fixture.config, library_state={}, logger=logging.getLogger("first-scan"))
+    state_service.ensure_runtime_relation_projection_ready(app)
+    assert app.library_state["relation_projection_ready"] is True
+    assert not gallery.root_gallery_header_missing(fixture.config)
+    monkeypatch.setitem(globals(), "_finish_live_reconciliation", lambda _config: None)  # only what the scan leaves
+    entries = _plain_album(fixture)
+    _first_scan(fixture, entries)
+    assert _shown_and_waiting(fixture) == (["artist a::plain"], 0)
+
+    path, entry = next(iter(entries.items()))
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=entry["library_root_id"], active_file_entries={path: {**entry, "title": "Another title"}},
+        caller="tag_edit")
+    assert _shown_and_waiting(fixture) == (["artist a::plain"], 0)
 
 
 def test_live_a_first_scans_cue_sheet_is_stored_as_its_whole_publication_stored_it(new_library, monkeypatch):

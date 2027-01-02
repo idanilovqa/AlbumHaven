@@ -37,7 +37,7 @@ PINNED_VERSION = 22
 # reads that, and an artist still in review is looked at again when his albums next are.
 # 20: an album title with umlauts is also the one that spells them out; 0993 queues the undecided albums titled so.
 # 21: a later disc is a bonus disc by its songs only after discs holding the whole standard edition.
-# 22: no release decision changes; the joins of whole discs of one release are decided again (0994 queues them).
+# 22: no release decision changes; the joins of whole discs of one release are decided again (0997 queues them).
 PINNED_FINGERPRINT = "5abdab249b459e388ff0e63c73774a5b6896095a302ac2836ebffb2e6ab613d7"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.

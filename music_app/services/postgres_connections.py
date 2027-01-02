@@ -18,6 +18,7 @@ from time import monotonic, perf_counter, sleep
 from weakref import WeakSet
 
 from music_app.services import foreground_requests
+from music_app.services.session_connection_pool import session_pool_class
 
 try:  # Keep schema-independent tooling importable.
     from psycopg import Connection, Cursor, Error, OperationalError, ServerCursor
@@ -218,7 +219,7 @@ _SESSION_DEFAULTS = (
 _SESSION_SETTINGS = frozenset(name for name, _default in _SESSION_DEFAULTS)
 # State the server keeps for the session (an advisory lock, LISTEN) cannot be restored that way. Its
 # holders lease from this workload, whose connections expire on return: closing one ends whatever its
-# holder left behind, and the pool opens the replacement in the background.
+# holder left behind, and the pool opens the replacement once no request runs (session_connection_pool.py).
 _SESSION_WORKLOAD = "session"
 # An edit holds its session lease through the media writes, so session leases need the request
 # pool's headroom or a fifth concurrent save would wait for the first.
@@ -330,7 +331,8 @@ def pooled_connection(
         if pool is None:
             connect_state = _connect_states[pool_key] = _ConnectState()
             warmer_key = (database_url, normalized_workload) if warm_minimum else None
-            pool = ConnectionPool(
+            pool_class = session_pool_class(ConnectionPool) if normalized_workload == _SESSION_WORKLOAD else ConnectionPool
+            pool = pool_class(
                 conninfo=database_url,
                 connection_class=_state_recording_connection_class(connect_state),
                 min_size=0,

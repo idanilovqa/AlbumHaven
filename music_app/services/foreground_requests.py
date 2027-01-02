@@ -31,6 +31,7 @@ _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 _changed = Condition()
 _in_flight = 0
+_quiet_since = float("-inf")  # when the last request ended
 # The byte this server sets for its worker, by the name the worker opens it under; and the one a worker reads.
 _shared: tuple[str, mmap.mmap] | None = None
 _server: mmap.mmap | None = None
@@ -176,9 +177,10 @@ def _started() -> None:
 
 
 def _finished() -> None:
-    global _in_flight
+    global _in_flight, _quiet_since
     with _changed:
         _in_flight -= 1
+        _quiet_since = monotonic()
         if _shared is not None and _in_flight == 0:
             _shared[1][0] = 0
         _changed.notify_all()
@@ -186,6 +188,11 @@ def _finished() -> None:
 
 def busy() -> bool:
     return _in_flight > 0 or (_server is not None and _server[0] != 0)
+
+
+def quiet_seconds() -> float:
+    """For how long no request has been in flight; 0 while one is. A worker sees only whether its server has one now."""
+    return 0.0 if busy() else monotonic() - _quiet_since
 
 
 def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:

@@ -57,7 +57,7 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
   }
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait({ onScanBusy: async () => { decision = await holdJoinDecision(); } });
+  await appBarActions.triggerFullRescanAndWait({ onScanBusy: async () => { decision = await holdJoinDecision(page); } });
   await appBarActions.waitForScanAndCoverRefreshIdle();
 
   // What the page asked for its gallery, and what it was answered.

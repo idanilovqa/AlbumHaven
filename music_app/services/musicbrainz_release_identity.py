@@ -194,6 +194,8 @@ from music_app.services.tracklist_sections import (
 # albums titled either way.
 # 21: a later disc of the matched edition is a bonus disc by its songs only when the discs before it hold all of the
 # standard edition's songs (``edition_main_discs``).
+# 22: whole discs of one release are one album also when the album of the earliest disc is titled as the release and a
+# later one by its disc's own name (album_bonus_joins); 0994 queues the albums held for discs of one release.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a certain release whose tracks pair in the release's order, "parts" those without a
@@ -203,7 +205,7 @@ from music_app.services.tracklist_sections import (
 # A decision of a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
                           13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs", 18: "uncertain",
-                          19: "named", 20: "named", 21: "discs"}
+                          19: "named", 20: "named", 21: "discs", 22: "named"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # The reason of a job that asks MusicBrainz nothing: the releases stored for its albums say whose they are (0967).
 CERTAIN_ALBUM_ARTIST = "certain_album_artist"

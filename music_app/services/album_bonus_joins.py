@@ -23,11 +23,13 @@ whatever their sizes:
 - Two albums the matcher holds for two discs of one release are its main discs (``main_disc``) unless the
   edition or B's name calls the later one a bonus or B is plainly M's disc with a name of its own.
 - Full discs of one release are one album (``_full_disc_sets``): every album the matcher holds for a disc of the
-  release is that whole disc in its order, no two of them are one disc, and their titles name one album (the same
-  name before a disc's number, or each begins with the release's title). Each later disc joins the album of the
-  earliest, as the release's disc it is. A set that is less than that stays as above; so do the albums of a box,
-  each under a title of its own. While the user holds a disc of the set apart, no other disc of it is joined anew;
-  a disc already joined stays (decided where the decisions are stored, which knows the user's records).
+  release is that whole disc in its order, no two of them are one disc, and their titles name one album: the same
+  name before a disc's number; or the album of the earliest disc begins with the release's title, and each later
+  one does too or has a name of its own that numbers no disc of another album ("Live In Marrow", not "Marrow CD2").
+  Each later disc joins the album of the earliest, as the release's disc it is. A set that is less than that stays
+  as above; so do the albums of a box, which is titled as none of them. While the user holds a disc of the set
+  apart, no other disc of it is joined anew; a disc already joined stays (decided where the decisions are stored,
+  which knows the user's records).
 - The disc number in a title or folder ("CD2") puts the discs in order: a disc is never the bonus of a later one.
 - A copy of a song of M in another folder counts as that song: it neither hides M's folder nor lacks in an edition.
 - Exactly one M fits (``several_mains`` otherwise), an M that is itself another album's bonus not counted.
@@ -186,12 +188,13 @@ def _full_disc_sets(grouped: list[tuple[Mapping[str, object], Mapping[str, objec
     sets = {}
     for mbid, albums in held.items():
         positions = [position for position, _index, _places in albums]
+        by_disc = [index for _position, index, _places in sorted(albums, key=lambda held: held[0])]
         if mbid in several or len(albums) < 2 or len(set(positions)) < len(positions) \
                 or any(places is None for *_album, places in albums) \
-                or not _titles_name_one_album([grouped[index][0].get("title") for _position, index, _places in albums],
+                or not _titles_name_one_album([grouped[index][0].get("title") for index in by_disc],
                                               releases[mbid].get("title")):
             continue
-        _first, main, _places = min(albums)
+        main = by_disc[0]
         sets.update({index: (main, {"release_mbid": mbid, "bonus_places": places, "bonus_disc": position,
                                     "whole_disc": True})
                      for position, index, places in albums if index != main})
@@ -199,10 +202,24 @@ def _full_disc_sets(grouped: list[tuple[Mapping[str, object], Mapping[str, objec
 
 
 def _titles_name_one_album(titles: list[object], release_title: object) -> bool:
+    """Whether the titles of a release's discs, in the discs' order, name one album (see the module)."""
     names = {_album_name(title) for title in titles}
-    release = fold(release_title)
-    return (len(names) == 1 and "" not in names) or bool(release) and all(
-        fold(title).startswith(release) for title in titles)
+    if len(names) == 1 and "" not in names:
+        return True
+    release, first = fold(release_title), _album_name(titles[0])
+    if not release:
+        return False
+    if all(fold(title).startswith(release) for title in titles):
+        return True
+    # The earliest disc's album is titled as the release, whole words: "Live" is not the album "Livewire".
+    if not f"{fold(titles[0])} ".startswith(f"{release} "):
+        return False
+
+    def own_name(title: object) -> bool:
+        album, number, _name = _titled_disc(title)
+        return not number or not album or _album_name(title) == first
+
+    return all(fold(title).startswith(release) or own_name(title) for title in titles[1:])
 
 
 def _whole_disc(songs: list[Mapping[str, object]], edition: Mapping[str, object],

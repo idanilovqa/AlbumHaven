@@ -145,3 +145,32 @@ def test_full_initializer_can_replace_malformed_legacy_alias_maps(old_maps):
             assert connection.execute("select metadata #> '{scan_cache,relation_views,alias_to_canonical}' from library.libraries where id=%s", (library_id,)).fetchone()[0] == {}
         finally:
             connection.rollback()
+
+
+def test_the_facts_read_of_a_save_is_planned_once_on_its_connection_and_never_for_its_values():
+    # On real PostgreSQL: the second and third reads on a connection reuse the plan the first one made, whatever
+    # albums they name. Left to the server's own choice the statement was planned again for every save.
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from music_app.services import scoped_relation_projection as scoped
+
+    database_url = _isolated_runtime_database_url_or_skip()
+    setup_url = os.environ.get('ALBUM_HAVEN_SCAN_PERFORMANCE_SETUP_DATABASE_URL', '')
+    if not setup_url:
+        pytest.skip('An isolated migrator URL is required.')
+    isolatedPostgres.prepare_isolated_database(setup_url, database_url)
+    query = """select facts.album_id from library.local_relation_album_facts facts
+        where facts.library_id=%(library_id)s and facts.album_id=any(%(album_ids)s::bigint[])"""
+    with psycopg.connect(database_url, row_factory=dict_row) as connection:
+        for album_ids in ([1], [2, 3, 4], list(range(1, 41))):
+            assert scoped._read_facts(connection, query, {'library_id': 1, 'album_ids': album_ids},
+                                      albums=len(album_ids)).fetchall() == []
+        kept = connection.execute(
+            "select generic_plans, custom_plans from pg_prepared_statements where statement like %s",
+            ('%local_relation_album_facts facts%',)).fetchall()
+        assert [(row['generic_plans'], row['custom_plans']) for row in kept] == [(3, 0)]
+        # A larger batch is not the kept plan's: it is planned for its own values, with no statement kept.
+        scoped._read_facts(connection, query, {'library_id': 1, 'album_ids': list(range(1, 101))}, albums=100)
+        assert connection.execute("select count(*) as kept from pg_prepared_statements where statement like %s",
+                                  ('%local_relation_album_facts facts%',)).fetchone()['kept'] == 1

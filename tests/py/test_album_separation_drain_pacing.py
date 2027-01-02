@@ -24,8 +24,10 @@ def test_albums_queued_before_the_start_are_decided_after_the_first_pages_and_no
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://start", "ALBUM_HAVEN_BACKGROUND_MODE": "inprocess"}
     monkeypatch.setattr(separation.time, "sleep", lambda seconds: events.append(("slept", seconds)))
     monkeypatch.setattr(foreground_requests, "wait_between_requests", between_requests)
-    monkeypatch.setattr(separation, "drain", lambda _config: events.append("pass"))
+    # Another test's application may have left a pass of its own behind: only this start's are counted.
+    monkeypatch.setattr(separation, "drain", lambda passed: events.append("pass") if passed == config else None)
     monkeypatch.setattr(separation, "_QUEUED", set())
+    monkeypatch.setattr(separation, "_STARTS", [])
 
     separation.queue_drain_after_start(config, after_seconds=5.0)
     for _ in range(100):

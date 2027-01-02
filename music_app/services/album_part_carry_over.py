@@ -321,8 +321,7 @@ _COVER_KEYS = ("cover_selection_origin", "cover_selection_provenance", "selected
                "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
                "local_cover_width", "local_cover_height", "cover_selection_repair_previous", "absent_cover",
                "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request")
-COVER_KEYS = _COVER_KEYS
-_COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
+COVER_KEYS_SQL = _COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
 # The fields as they are stored: a saved order of covers keeps its empty values. The part's last save is not the
 # album's, and the order takes a revision neither album had: a save that is open on the album must see the change.
 _REVISION = """case when jsonb_typeof({0}.metadata -> 'selected_covers_revision') = 'number'

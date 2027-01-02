@@ -466,7 +466,8 @@ def test_a_folder_moved_whole_takes_the_albums_chosen_covers_and_its_cover_befor
     cover, older = disc / "cover.jpg", disc / "older cover.jpg"
     cover.write_bytes(b"the chosen picture")
     older.write_bytes(b"the picture shown before the join")
-    chosen = [{"kind": "local", "path": str(cover)}]
+    # A saved order of covers, as the app stores one: each with its id, and the order's revision.
+    chosen = [{"selection_id": "chosen-1", "kind": "local", "path": str(cover)}]
     with isolatedPostgres._connect(setup_url) as connection:
         tracks = connection.execute(
             "select tracks.id, tracks.library_id, tracks.album_id from library.local_tracks tracks"
@@ -492,9 +493,11 @@ def test_a_folder_moved_whole_takes_the_albums_chosen_covers_and_its_cover_befor
             {"cover": str(cover), "album_id": tracks[0]["album_id"], "fields": json.dumps({
                 "cover_selection_origin": "user", "cover_selection_provenance": "explicit",
                 "cover_revision": hashlib.sha256(cover.read_bytes()).hexdigest(), "selected_covers": chosen,
+                "selected_covers_revision": 1,
                 "cover_before_join": {"join": "harbour-nights", "cover_path": str(older),
                                       "fields": {"selected_local_cover_source_path": str(older),
-                                                 "selected_covers": [{"kind": "local", "path": str(older)}]},
+                                                 "selected_covers": [{"selection_id": "older-1", "kind": "local",
+                                                                      "path": str(older)}]},
                                       "shown": [str(cover), None, chosen]}})})
     service = _steps_service(setup_url, tmp_path, [], None)
     service._count = lambda _moved: None
@@ -510,7 +513,7 @@ def test_a_folder_moved_whole_takes_the_albums_chosen_covers_and_its_cover_befor
                                       (tracks[0]["album_id"],)).fetchone()
 
     moved = album()
-    there = [{"kind": "local", "path": str(new / "cover.jpg")}]
+    there = [{"selection_id": "chosen-1", "kind": "local", "path": str(new / "cover.jpg")}]
     assert not disc.exists() and (new / "cover.jpg").read_bytes() == b"the chosen picture"
     assert moved["cover_path"] == str(new / "cover.jpg")
     assert moved["metadata"]["selected_covers"] == there
@@ -518,7 +521,8 @@ def test_a_folder_moved_whole_takes_the_albums_chosen_covers_and_its_cover_befor
     assert before["shown"] == [str(new / "cover.jpg"), None, there], "still what the row shows: the join can be taken apart"
     assert before["cover_path"] == str(new / "older cover.jpg")
     assert before["fields"] == {"selected_local_cover_source_path": str(new / "older cover.jpg"),
-                                "selected_covers": [{"kind": "local", "path": str(new / "older cover.jpg")}]}
+                                "selected_covers": [{"selection_id": "older-1", "kind": "local",
+                                                     "path": str(new / "older cover.jpg")}]}
     assert before["join"] == "harbour-nights"
 
     # Undo: the same files back, and every path with them.

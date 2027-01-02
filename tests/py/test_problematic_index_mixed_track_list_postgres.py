@@ -126,6 +126,26 @@ def test_live_album_details_mark_the_foreign_song_with_the_album_it_belongs_to(l
         "the album's own song carries no such mark")
 
 
+def test_live_the_foreign_songs_icon_opens_the_albums_own_entry_with_its_mixed_track_list(labelled_library):
+    """An album with problems of its own is listed under its own key. Opened by a song before the list is loaded,
+    its detail has no row to take the label from, so the answer carries it."""
+    fixture = labelled_library
+    plain, _quiet, song = _join(fixture)
+    by_track = fixture.repository.build_problematic_file_detail_payload_for_track_path
+
+    opened = by_track(song["private_path"], musicbrainz_owner=True)
+    listed = _by_name(_page(fixture))["Plain Album"]
+    assert opened["key"] == listed["key"] == plain["album_key"], "the album is listed by its own problems"
+    assert opened["detail_loaded"] is True
+    assert MIXED in opened["problem_reasons"]
+    assert opened["mixed_track_list"] == listed["mixed_track_list"]
+    assert [reason for reason in listed["problem_reasons"] if reason not in opened["problem_reasons"]] == []
+
+    plainly = by_track(song["private_path"])
+    assert MIXED not in plainly["problem_reasons"] and "mixed_track_list" not in plainly, (
+        "the labels are the library owner's alone")
+
+
 def test_live_the_foreign_songs_icon_opens_the_entry_of_an_album_listed_by_its_labels_alone(one_folder_library):
     fixture = one_folder_library
     plain, quiet, song = _join(fixture)

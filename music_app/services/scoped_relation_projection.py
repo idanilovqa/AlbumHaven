@@ -764,6 +764,28 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
+# The most albums (ids and keys together) the facts read takes on a kept plan. A plan made without the values suits
+# a batch of a few albums; a larger batch, and a replay of the whole journal, is planned for its own values as before.
+_KEPT_PLAN_MOST_ALBUMS = 64
+
+
+def _keeps_plans(connection) -> bool:
+    """Whether the connection is a database's own (a lease's, or one opened directly), not a test's stand-in."""
+    from psycopg import Connection
+
+    return isinstance(getattr(connection, "_connection", connection), Connection)
+
+
+def _read_facts(connection, query: str, params: Mapping[str, object], *, albums: int | None):
+    """The facts read of ``albums`` albums (None: a replay of the whole journal): on the plan its connection keeps
+    (postgres_connections.execute_on_one_plan) for a few albums, planned for its values otherwise."""
+    if albums is not None and albums <= _KEPT_PLAN_MOST_ALBUMS and _keeps_plans(connection):
+        from music_app.services.postgres_connections import execute_on_one_plan
+
+        return execute_on_one_plan(connection, query, params)
+    return connection.execute(query, params)
+
+
 def separation_tracks_select(batch_ids: str, *, whole_journal: bool, songs_read: tuple[str, str] | None = None) -> str:
     """The facts read's column of the batch's separation tracks (album_separation_postgres), as one JSON array;
     null for a replay of the whole journal, which may name every album of the library and leaves separation to
@@ -906,7 +928,9 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     separation_tracks = separation_tracks_select(
         batch_ids, whole_journal=whole_journal, songs_read=("mine_by_album", "%(copy_album_ids)s::bigint[]"))
     shared_songs = "" if whole_journal else f", {MINE_BY_ALBUM_CTE}"
-    rows = connection.execute(f"""with {COPY_LINK_CTES}{shared_songs}
+    # A save names a few albums, and planning this statement took nearly all of its time there (tens of
+    # milliseconds against a few): the save's connection keeps its plan.
+    rows = _read_facts(connection, f"""with {COPY_LINK_CTES}{shared_songs}
         select facts.*, null::bigint[] as copy_linked_ids, null::jsonb as separation_tracks
         from library.local_relation_album_facts facts
         where facts.library_id=%(library_id)s and (facts.album_key=any(%(album_keys)s::text[])
@@ -915,7 +939,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         select (null::library.local_relation_album_facts).*, array(select id from copy_linked), {separation_tracks}""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
          'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0),
-         **matching_parameters(config)}).fetchall()
+         **matching_parameters(config)}, albums=None if whole_journal else len(ids) + len(keys)).fetchall()
     old = [{key: value for key, value in row.items() if key not in ('copy_linked_ids', 'separation_tracks')}
            for row in rows if row['copy_linked_ids'] is None]
     last = next(row for row in rows if row['copy_linked_ids'] is not None)

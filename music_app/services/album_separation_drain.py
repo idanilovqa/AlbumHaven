@@ -26,7 +26,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterable, Mapping
-from threading import Lock
+from threading import Lock, Thread
 from typing import Any
 
 from music_app.services.runtime_shutdown import create_daemon_executor
@@ -48,6 +48,7 @@ REASON = "album_separation_drain"
 ENABLED_KEY = "ALBUM_HAVEN_ALBUM_SEPARATION_PASS_ENABLED"
 
 _EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-album-separation")
+_STARTS: list[Thread] = []  # the starts still waiting for their time (under _QUEUED_LOCK)
 _QUEUED_LOCK = Lock()
 _QUEUED: set[str] = set()
 
@@ -549,7 +550,13 @@ def queue_drain_after_start(config: Mapping[str, object], *, after_seconds: floa
         if database_url in _QUEUED:
             return
         _QUEUED.add(database_url)  # a save's request meanwhile is taken by this pass
-    _EXECUTOR.submit(_drain_after_start, dict(config), database_url, after_seconds)
+    # The wait is a thread of its own: the pass's single thread only ever runs passes, so neither another pass nor
+    # the shutdown's wait for that thread stands behind a start that is still waiting.
+    waiting = Thread(target=_drain_after_start, args=(dict(config), database_url, after_seconds), daemon=True,
+                     name="albumhaven-album-separation-start")
+    with _QUEUED_LOCK:
+        _STARTS[:] = [*(start for start in _STARTS if start.is_alive()), waiting]
+    waiting.start()
 
 
 def _drain_after_start(config: dict[str, object], database_url: str, after_seconds: float) -> None:
@@ -558,7 +565,11 @@ def _drain_after_start(config: dict[str, object], database_url: str, after_secon
     if after_seconds:
         time.sleep(after_seconds)
     foreground_requests.wait_between_requests()
-    _drain_in_process(config, database_url)
+    try:
+        _EXECUTOR.submit(_drain_in_process, config, database_url)
+    except RuntimeError:  # the application shut down meanwhile: the albums stay queued for the next start
+        with _QUEUED_LOCK:
+            _QUEUED.discard(database_url)
 
 
 def _drain_in_process(config: dict[str, object], database_url: str) -> None:
@@ -582,5 +593,9 @@ def run_drain_job(context: Any) -> None:
 
 
 def wait_for_background_work(timeout: float = 600) -> None:
-    """Tests: wait until a queued in-process pass has finished."""
+    """Tests: wait until a queued in-process pass has finished, a start's waiting one included."""
+    with _QUEUED_LOCK:
+        starts = list(_STARTS)
+    for start in starts:
+        start.join(timeout)
     _EXECUTOR.submit(lambda: None).result(timeout=timeout)

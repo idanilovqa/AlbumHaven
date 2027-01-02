@@ -4173,8 +4173,9 @@ class PostgresLibraryBrowseRepository:
         """Album Details opens a track's problem without waiting for the full
         Problematic Files list, which can take tens of seconds on a large library.
 
-        A track of an album listed by its MusicBrainz labels alone (a song of another album in a mixed track
-        list) opens that entry, for the library owner (``musicbrainz_owner``), who alone sees those labels."""
+        For the library owner (``musicbrainz_owner``), who alone sees the MusicBrainz labels, the answer carries
+        the labels the album's entry is listed with, and a track of an album listed by those labels alone (a song
+        of another album in a mixed track list) opens that entry."""
         path = str(track_path or "").strip()
         if not path:
             return None
@@ -4231,8 +4232,11 @@ class PostgresLibraryBrowseRepository:
             if detail is not None:
                 if musicbrainz_artist:
                     detail["musicbrainz_artist"] = musicbrainz_artist
-                return detail
-        entry = (problematic_index.album_label_entry(self, album_ids[0])
+                # Opened before the list is loaded, the detail has no row to take its labels from.
+                listed = (problematic_index.album_entry(self, album_ids[0], labels_alone=False)
+                          if musicbrainz_owner and len(album_ids) == 1 else None)
+                return detail if listed is None else musicbrainz_problem_labels.carry_labels(listed, detail)
+        entry = (problematic_index.album_entry(self, album_ids[0], labels_alone=True)
                  if musicbrainz_owner and len(album_ids) == 1 else None)
         # The entry is its own detail; the client finds it again by the track it was asked for.
         return None if entry is None else {

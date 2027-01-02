@@ -8,12 +8,13 @@ import os
 from uuid import uuid4
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from music_app.services.album_bonus_join_apply import apply_bonus_joins
 from music_app.services.album_bonus_joins import songs_signature
 from tests.e2e.support import isolatedPostgres
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, largest_reads
-from tests.py.test_album_bonus_join_apply_live import _songs
+from tests.py.test_album_bonus_join_apply_live import _listed, _songs
 
 SMALL, LARGE = 20, 4000
 # The move updates the stored tally of the artists whose albums changed (0369), and that tally reads the artist's own
@@ -118,6 +119,49 @@ def test_live_the_bonus_join_step_reads_by_key_whatever_the_joins_or_the_library
     assert one_large.scanned_rows <= one_small.scanned_rows + 20, largest_reads(one_large)
     assert many_large.scanned_rows <= 20 * one_large.scanned_rows, largest_reads(many_large)
     assert one_large.scanned_rows < LARGE / 4, "a keyed read: nothing like the library's rows"
+
+
+COVERS = ("/covers/solenium/front.jpg", "/covers/solenium extras/front.jpg")
+
+
+def _chosen_covers(connection, library_id, bonus_id):
+    """Both albums of the join get a cover chosen in the app: two files, two pictures by their folders' stored
+    listings. Returns the main album's key."""
+    import base64
+
+    keys = connection.execute(
+        "select joins.main_album_key, joins.bonus_album_key from library.album_bonus_joins joins"
+        " join library.local_albums bonus on bonus.library_id = joins.library_id"
+        " and bonus.album_key = joins.bonus_album_key where bonus.id = %s", (bonus_id,)).fetchone()
+    for key, path, shade in zip((keys["main_album_key"], keys["bonus_album_key"]), COVERS, (40, 200)):
+        connection.execute(
+            "update library.local_albums set cover_path = %s, metadata = metadata || %s"
+            " where library_id = %s and album_key = %s",
+            (path, Jsonb({"cover_selection_origin": "user", "cover_selection_provenance": "explicit"}),
+             library_id, key))
+        _listed(connection, library_id, path,
+                "v1:600:600:" + base64.b64encode(bytes([shade]) * 768).decode("ascii"))
+    return keys["main_album_key"]
+
+
+def test_live_a_join_of_two_albums_with_different_covers_chosen_in_the_app_runs_no_statement_more(setup_url, capsys):
+    """The two covers and their folders' listings come with the step's own read, and the joined album's selection
+    is written by the statement that records the join."""
+    plain = _measure(setup_url, pairs=1, others=SMALL)
+    counts = OperationCounts()
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, bonus_ids = _library(connection, pairs=1, others=SMALL, other_artists=SMALL // ALBUMS_AN_ARTIST)
+        main_key = _chosen_covers(connection, library_id, bonus_ids[0])
+        assert apply_bonus_joins(CountingConnection(connection, counts, scan_rows=True), library_id, bonus_ids)
+        shown = connection.execute(
+            "select metadata -> 'selected_covers' as covers from library.local_albums"
+            " where library_id = %s and album_key = %s", (library_id, main_key)).fetchone()["covers"]
+        assert [cover["path"] for cover in shown] == list(COVERS), "the joined album shows both, its own first"
+        connection.rollback()
+    with capsys.disabled():
+        print(f"\n1 join, two chosen covers: {counts.sql_statements} statements, {counts.scanned_rows} rows read;"
+              f" {largest_reads(counts)}")
+    assert counts.sql_statements == plain.sql_statements <= 5
 
 
 def test_live_a_join_for_an_artist_of_130_albums_reads_no_more_in_a_large_library(setup_url, capsys):

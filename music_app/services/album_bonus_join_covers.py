@@ -14,52 +14,55 @@ The main album's row remembers what it showed before (``cover_before_join``, as 
 album_part_carry_over.COVER_ON_BONUS_JOIN_SQL) and shows it again when the join is no longer applied, unless its
 covers were changed since. The bonus album's row keeps its own throughout.
 
-Keyed reads: the joined records' two albums, then the listings of those covers' folders. One write for the batch.
+The join's own statements carry it: its read of the records names the two albums' covers where both were chosen,
+with the stored listings of those covers' folders, read by key (``BOTH_CHOSEN_SQL``), and the statement that
+records the join applied writes the selection (``SHOWN_SQL``).
 """
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Mapping
-from typing import Any
 from uuid import uuid4
 
-from music_app.services.album_part_carry_over import COVER_KEYS
+from music_app.services.album_part_carry_over import COVER_KEYS_SQL
 from music_app.services.artbox_same_picture import path_key
-from music_app.services.local_cover_inventory import root_key
 from music_app.services.ordered_cover_references import project_selected_cover_metadata
 from music_app.services.ordered_cover_selection import current_cover_reference, source_identity
 from music_app.services.picture_signature import same_picture
 
 _MOST = 3
-# The joined records whose two albums each hold a cover chosen in the app, a main album's first join first. A main
-# album that remembers a join's cover already takes no other.
-_BOTH_CHOSEN_SQL = """
-select main.id as album_id, joins.bonus_album_key, main.cover_path, main.metadata,
-       bonus.cover_path as bonus_cover_path, bonus.metadata as bonus_metadata
-from library.album_bonus_joins joins
-join library.local_albums main on main.library_id = joins.library_id and main.album_key = joins.main_album_key
-join library.local_albums bonus on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
-where joins.library_id = %(library_id)s and joins.bonus_album_key = any(%(keys)s::text[])
-  and joins.state = 'joined' and main.id <> bonus.id
-  and main.metadata ->> 'cover_selection_provenance' = 'explicit'
-  and bonus.metadata ->> 'cover_selection_provenance' = 'explicit'
-  and not main.metadata ? 'cover_before_join'
-order by main.id, joins.bonus_disc nulls last, joins.bonus_album_key
-"""
-_SIGNATURES_SQL = """
-select candidate ->> 'path' as path, candidate ->> 'picture_signature' as signature
-from library.local_cover_inventories inventory
-cross join jsonb_array_elements(inventory.candidates) as candidate
-where inventory.library_id = %(library_id)s and inventory.root_path = any(%(roots)s::text[])
-  and candidate ? 'picture_signature'
-"""
-_SHOW_SQL = """
-update library.local_albums target
-set metadata = target.metadata || given.patch
-from jsonb_to_recordset(%(rows)s::jsonb) as given(album_id bigint, patch jsonb)
-where target.id = given.album_id
-"""
+_SAVED = """jsonb_array_elements(case when jsonb_typeof({0}.metadata -> 'selected_covers') = 'array'
+                                            then {0}.metadata -> 'selected_covers' else '[]'::jsonb end)"""
+# The stored picture signatures of the two albums' local covers, by path: from the cover listings of the covers'
+# folders, each read by its key (local_cover_inventory.root_key: the folder as written, or as Windows names it).
+_SIGNATURES = f"""(select coalesce(jsonb_object_agg(candidate ->> 'path', candidate -> 'picture_signature'),
+                                   '{{}}'::jsonb)
+     from (select distinct left(cover.path, length(cover.path)
+                                  - strpos(reverse(translate(cover.path, chr(92), '/')), '/')) as folder
+           from (select main.cover_path as path union all select bonus.cover_path
+                 union all select saved ->> 'path' from {_SAVED.format("main")} saved
+                 union all select saved ->> 'path' from {_SAVED.format("bonus")} saved) cover
+           where cover.path is not null) folders
+     join library.local_cover_inventories inventory
+       on inventory.library_id = joins.library_id
+      and inventory.root_path in (folders.folder, lower(translate(folders.folder, '/', chr(92))))
+     cross join jsonb_array_elements(inventory.candidates) as candidate
+     where candidate ? 'picture_signature')"""
+_FIELDS = f"""(select coalesce(jsonb_object_agg(field.key, field.value), '{{{{}}}}'::jsonb)
+               from jsonb_each({{0}}.metadata) as field where field.key = any({COVER_KEYS_SQL}))"""
+# A column of the join's record (`joins`, its albums `main` and `bonus`): the two albums' covers where each holds
+# one chosen in the app, else null. A main album that remembers a join's cover already takes no other.
+BOTH_CHOSEN_SQL = f"""case when main.id <> bonus.id and not main.metadata ? 'cover_before_join'
+    and main.metadata ->> 'cover_selection_provenance' = 'explicit'
+    and bonus.metadata ->> 'cover_selection_provenance' = 'explicit'
+  then jsonb_build_object('album_id', main.id, 'cover_path', main.cover_path, 'metadata', {_FIELDS.format("main")},
+                          'bonus_cover_path', bonus.cover_path, 'bonus_metadata', {_FIELDS.format("bonus")},
+                          'signatures', {_SIGNATURES}) end"""
+# A part of the statement that records the joins applied: the selections of ``both_chosen_covers`` (%(covers)s).
+SHOWN_SQL = """update library.local_albums target
+  set metadata = target.metadata || given.patch
+  from jsonb_to_recordset(%(covers)s::jsonb) as given(album_id bigint, patch jsonb)
+  where target.id = given.album_id"""
 
 
 def _covers(cover_path: object, metadata: object) -> list[dict[str, object]]:
@@ -104,31 +107,26 @@ def _revision(metadata: Mapping[str, object]) -> int:
     return revision if type(revision) is int and revision >= 0 else 0
 
 
-def show_both_chosen_covers(cursor: Any, library_id: int, bonus_keys: list[str]) -> None:
-    """For the joins just applied: each main album whose cover and whose bonus album's cover were both chosen in
-    the app shows both (the module's rule)."""
-    pairs: dict[int, Mapping[str, object]] = {}
-    for row in cursor.execute(_BOTH_CHOSEN_SQL, {"library_id": int(library_id), "keys": bonus_keys}).fetchall():
-        pairs.setdefault(int(row["album_id"]), row)
-    covers = {album_id: (_covers(row["cover_path"], row["metadata"]),
-                         _covers(row["bonus_cover_path"], row["bonus_metadata"])) for album_id, row in pairs.items()}
-    paths = {str(cover["path"]) for sides in covers.values() for side in sides for cover in side
-             if cover["kind"] == "local"}
-    signatures = {path_key(row["path"]): row["signature"] for row in cursor.execute(_SIGNATURES_SQL, {
-        "library_id": int(library_id), "roots": sorted({root_key(os.path.dirname(path)) for path in paths}),
-    }).fetchall()} if paths else {}
+def both_chosen_covers(records: list[Mapping[str, object]]) -> str:
+    """For the joins about to be applied (their records, each with its ``both_chosen``): the selection each main
+    album shows whose cover and whose bonus album's were both chosen in the app (the module's rule), as the rows
+    ``SHOWN_SQL`` writes. A main album's first join counts."""
+    pairs: dict[int, tuple[str, Mapping[str, object]]] = {}
+    for record in sorted(records, key=lambda record: (record.get("bonus_disc") or 99, str(record["bonus_album_key"]))):
+        if chosen := record.get("both_chosen"):
+            pairs.setdefault(int(chosen["album_id"]), (str(record["bonus_album_key"]), chosen))
     rows = []
-    for album_id, (main, bonus) in covers.items():
-        shown = joined_covers(main, bonus, signatures)
+    for album_id, (bonus_key, chosen) in pairs.items():
+        shown = joined_covers(
+            _covers(chosen["cover_path"], chosen["metadata"]),
+            _covers(chosen["bonus_cover_path"], chosen["bonus_metadata"]),
+            {path_key(path): signature for path, signature in (chosen.get("signatures") or {}).items()})
         if shown is None:
             continue
-        metadata = pairs[album_id]["metadata"]
+        fields = chosen["metadata"]
         rows.append({"album_id": album_id, "patch": {
             "selected_covers": shown,
-            "selected_covers_revision": 1 + max(_revision(metadata), _revision(pairs[album_id]["bonus_metadata"])),
-            "cover_before_join": {
-                "join": pairs[album_id]["bonus_album_key"], "cover_path": pairs[album_id]["cover_path"],
-                "fields": {key: metadata[key] for key in COVER_KEYS if key in metadata},
-                "shown": [pairs[album_id]["cover_path"], metadata.get("remote_cover_url"), shown]}}})
-    if rows:
-        cursor.execute(_SHOW_SQL, {"rows": json.dumps(rows)})
+            "selected_covers_revision": 1 + max(_revision(fields), _revision(chosen["bonus_metadata"])),
+            "cover_before_join": {"join": bonus_key, "cover_path": chosen["cover_path"], "fields": fields,
+                                  "shown": [chosen["cover_path"], fields.get("remote_cover_url"), shown]}}})
+    return json.dumps(rows)

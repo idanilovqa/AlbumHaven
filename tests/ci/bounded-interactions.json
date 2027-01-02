@@ -19998,9 +19998,9 @@
     },
     {
       "id": "py:services/album_separation_drain.py#_drain_after_start",
-      "action": "The album separation pass of the application's start: after the start's delay and between requests, the same pass as a save's request runs",
+      "action": "The album separation pass of the application's start: a thread of its own waits the start's delay and for a moment between requests, then hands the same pass as a save's request to the pass's single thread",
       "entrypoints": [
-        "py:music_app/services/album_separation_drain.py#_drain_after_start:background:executor"
+        "py:music_app/services/album_separation_drain.py#_drain_after_start:background:thread"
       ],
       "owners": [
         "music_app/services/album_separation_drain.py"

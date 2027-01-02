@@ -195,6 +195,7 @@ def _as_decided(record: Mapping[str, object], songs: list[Mapping[str, object]])
 # main album that name one of its songs: the same songs joined before, under another title.
 def _records_sql() -> str:
     from music_app.services.album_bonus_joins import disc_of_release_sql
+    from music_app.services.album_bonus_join_covers import BOTH_CHOSEN_SQL
     from music_app.services.album_part_carry_over import BONUS_JOIN_CHOICES_DIFFER_SQL
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
@@ -254,7 +255,8 @@ select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins
   array(select own.id
         from (select tracks.id from library.local_tracks tracks where tracks.album_id = main.id offset 0) own
         where own.id <> all(joins.bonus_track_ids) and own.id <> all(aside.track_ids) order by own.id) as main_own_ids,
-  bonus.id is not null and main.id is not null and {BONUS_JOIN_CHOICES_DIFFER_SQL} as choices_differ
+  bonus.id is not null and main.id is not null and {BONUS_JOIN_CHOICES_DIFFER_SQL} as choices_differ,
+  {BOTH_CHOSEN_SQL} as both_chosen
 from library.album_bonus_joins joins
 left join library.local_albums main
   on main.library_id = joins.library_id and main.album_key = joins.main_album_key
@@ -347,9 +349,10 @@ where joins.library_id = %(library_id)s and joins.bonus_album_key = any(%(keys)s
 # batch). The main album takes one rating per account: of several bonus albums joined to it in one batch, the first
 # by key carries its rating, and that record alone names it (it leaves with that record's songs).
 def _joined_sql() -> str:
+    from music_app.services.album_bonus_join_covers import SHOWN_SQL
     from music_app.services.album_part_carry_over import COVER_ON_BONUS_JOIN_SQL
 
-    return _JOINED_SQL.replace("__COVER__", COVER_ON_BONUS_JOIN_SQL)
+    return _JOINED_SQL.replace("__COVER__", COVER_ON_BONUS_JOIN_SQL).replace("__COVERS__", SHOWN_SQL)
 
 
 _JOINED_SQL = """
@@ -374,6 +377,8 @@ with joined as (
   returning id, account_id, album_key, rating, updated_at
 ), covered as (
   __COVER__
+), shown as (
+  __COVERS__
 )
 update library.album_bonus_joins joins
 set applied_at = now(),
@@ -482,7 +487,7 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
     lines."""
     from psycopg.rows import dict_row
 
-    from music_app.services.album_bonus_join_covers import show_both_chosen_covers
+    from music_app.services.album_bonus_join_covers import both_chosen_covers
     from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
     from music_app.services.log_history_postgres import append_many
 
@@ -509,8 +514,8 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         } if moves else set()
         joined = [step.bonus_key for step in steps if step.kind == "join"]
         if joined:
-            cursor.execute(_joined_sql(), {**parameters, "keys": joined})
-            show_both_chosen_covers(cursor, int(library_id), joined)
+            covers = both_chosen_covers([records[key] for key in joined])
+            cursor.execute(_joined_sql(), {**parameters, "keys": joined, "covers": covers})
         # A join no longer applied: the bonus album left without a song follows the rating rule (the module's),
         # and a main album left without a song is retired. The retirement's own rule (no track, no applied join)
         # decides; a row that holds a track stays.

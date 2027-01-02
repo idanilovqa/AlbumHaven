@@ -208,3 +208,19 @@ def test_a_file_without_an_album_answers_under_the_album_its_own_tag_names(liste
     with listener.connect() as connection:
         found = {song.id: song for song in store.read_songs(connection, listener.library_id)[0]}
     assert (found[loose].tag_album, found[held].tag_album) == ("Pier Sessions", "")
+
+
+def test_a_name_counts_on_its_one_similar_song_once_last_fm_says_the_played_one_is_as_long(listener):
+    [lanterns] = _add_album(listener, "Quiet Harbour", "Harbour Songs", ["Evening Lanterns"])
+    # The song lasts 361 s.
+    listener.lengths["Evening Lantern Parade"] = 362
+    listener.lastfm.plays = [_play(2, "Quiet Harbour", "Evening Lantern Parade"),
+                             _play(3, "Quiet Harbour", "Evening Lantern Parade")]
+    _import(listener)
+    assert _track_plays(listener) == {} and _sections(listener)["need"] == 1
+
+    # The length arrived after the run; the next one places the plays, and later runs leave them there.
+    for _again in range(2):
+        _run(listener)
+        assert _track_plays(listener) == {lanterns: (2, 0)}
+        assert _sections(listener) == {"need": 0, "version": 0, "split": 0, "none": 0, "yours": 0}

@@ -6,10 +6,12 @@ from __future__ import annotations
 def track_numbers_sql(track_id: str, account_id: str) -> str:
     """A SQL value: one song's Last.fm numbers as jsonb, null when it has none. The account's own (see
     _imported_sql) are there once its history is imported; `listens` is everyone's plays of the song, with
-    `listens_estimated` and the 0-100 `popularity`, there once a number is stored: unknown, never zero."""
+    `listens_estimated` and the 0-100 `popularity`, there once a number is stored: unknown, never zero;
+    `listens_composer` is how many of them stand under the composer's name."""
     return f"""nullif(coalesce({_imported_sql(track_id, account_id)}, '{{}}'::jsonb) || coalesce((
       select jsonb_build_object('listens', everyone.plays, 'listens_estimated', everyone.estimated,
-                                'popularity', everyone.score)
+                                'popularity', everyone.score) || case when everyone.composer_plays is null
+        then '{{}}'::jsonb else jsonb_build_object('listens_composer', everyone.composer_plays) end
       from integration.lastfm_popularity everyone
       where everyone.kind = 'track' and everyone.local_id = {track_id} and everyone.plays is not null),
       '{{}}'::jsonb), '{{}}'::jsonb)"""
@@ -81,6 +83,8 @@ def lastfm_track_stats(source: object) -> dict[str, object]:
         shown["lastfm_love_shared"] = bool(numbers.get("love_shared"))
     if "listens" in numbers:
         stats.update(listens=int(numbers["listens"]), listens_estimated=bool(numbers.get("listens_estimated")))
+        if numbers.get("listens_composer") is not None:
+            stats["listens_composer"] = int(numbers["listens_composer"])
         if numbers.get("popularity") is not None:
             stats["popularity"] = int(numbers["popularity"])
     return {"track_stats": stats, **shown} if stats else {}

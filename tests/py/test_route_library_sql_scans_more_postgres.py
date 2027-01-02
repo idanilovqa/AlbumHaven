@@ -257,9 +257,11 @@ def _played_name(library) -> None:
     with isolatedPostgres._connect(library.fixture.setup_url) as connection:
         connection.execute("delete from integration.lastfm_play_names where account_id = %s", (account_id,))
         connection.execute(
-            """insert into integration.lastfm_import_state (account_id, history_complete, matched_at, plays_stored)
-               values (%s, true, now(), 1)
-               on conflict (account_id) do update set history_complete = true, matched_at = now()""", (account_id,))
+            """insert into integration.lastfm_import_state
+                 (account_id, library_id, provider_username, history_complete, matched_at, plays_stored)
+               values (%s, %s, 'scan-listener', true, now(), 1)
+               on conflict (account_id) do update set history_complete = true, matched_at = now()""",
+            (account_id, library.actor.current_library_id))
         name_id = connection.execute(
             """insert into integration.lastfm_play_names (account_id, artist, title, album, artist_key)
                values (%s, 'Owner', 'Quayside Lantern', '', 'owner') returning id""", (account_id,)).fetchone()["id"]
@@ -291,6 +293,14 @@ def _chosen_name(library) -> None:
     _choose_match(library)
 
 
+def _uncounted_song(library) -> None:
+    """A song Last.fm gave no plays for."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("""insert into integration.lastfm_popularity (kind, local_id, plays, estimated, score, score_version)
+                              values ('track', %s, 0, false, 0, 1) on conflict (kind, local_id) do update set plays = 0""",
+                           (library.track_id,))
+
+
 def _unread_artist(library) -> None:
     """The album's artist has a Last.fm page that was not read for a day."""
     with isolatedPostgres._connect(library.fixture.setup_url) as connection:
@@ -304,6 +314,15 @@ def _unread_artist(library) -> None:
             """insert into integration.lastfm_artist_page_links (artist_id, page_id)
                select artist_id, %s from library.local_albums where id = %s on conflict do nothing""",
             (page["id"], library.album_id))
+
+
+def _uncounted_total(library) -> None:
+    assert _match(library, "GET", "/summary")["no_count"]["missing"] == 1
+
+
+def _uncounted_page(library) -> None:
+    _status, _headers, body = library.request("GET", "/utilities/lastfm/no-count", query={"section": "missing"})
+    assert [song["id"] for song in decode_json(body)["items"]] == [library.track_id]
 
 
 def _visit(library) -> None:
@@ -326,6 +345,8 @@ REQUESTS = {
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_choose_match": _choose_match,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_match_songs": _match_songs,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches": lambda library: _match(library, "GET", "", query={"section": "need"})["items"][0],
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches_summary": _uncounted_total,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_no_count": _uncounted_page,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_take_match_back": lambda library: _match(
         library, "DELETE", f"/{library.state['name_id']}/choice")["item"],
     "py:routes/api_wave_b_asgi_routes.py#track_preference_read": lambda library: library.request(
@@ -351,6 +372,8 @@ SETUPS = {
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_choose_match": _played_name,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_match_songs": _played_name,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches": _played_name,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_matches_summary": _uncounted_song,
+    "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_no_count": _uncounted_song,
     "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_take_match_back": _chosen_name,
     "py:routes/api_read_asgi_routes.py#dismiss_library_warning": lambda library: library.state.update(
         warning_token=_warned(library)),

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 from http.client import HTTPException
+import re
 from typing import Any
 from urllib.parse import urlencode
 from urllib.error import HTTPError, URLError
@@ -10,8 +12,9 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
-from music_app.services.lastfm_postgres import LastfmPostgresAdapter
+from music_app.services.lastfm_postgres import LastfmPostgresAdapter, lastfm_session_key_box
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
+from music_app.services.song_names import with_guest_in
 
 _FALLBACK_IANA_TIMEZONE_PREFIXES = {
     "Africa",
@@ -64,6 +67,8 @@ class LastfmSession:
     username: str
     session_key: str
     connected_at: str
+    # Where what is sent names a featured artist: one of FEATURED_PLACES.
+    featured_artists: str = "title"
 
 
 @dataclass(frozen=True)
@@ -128,6 +133,8 @@ def clear_lastfm_settings(config: dict[str, Any], *, account_id=None) -> None:
     next_settings: dict[str, Any] = {}
     if timezone_name:
         next_settings["user_timezone"] = timezone_name
+    if "featured_artists" in settings:
+        next_settings["featured_artists"] = settings["featured_artists"]
     save_lastfm_settings(config, next_settings, account_id=account_id)
 
 
@@ -140,16 +147,33 @@ def lastfm_scrobbling_available(config: dict[str, Any], *, account_id) -> bool:
     return lastfm_api_enabled(config) and get_saved_lastfm_session(config, account_id=account_id) is not None
 
 
+FEATURED_PLACES = ("title", "artist")
+
+
+def _featured_place(settings: dict[str, Any]) -> str:
+    place = settings.get("featured_artists")
+    return place if place in FEATURED_PLACES else FEATURED_PLACES[0]
+
+
+def save_lastfm_featured_place(config: dict[str, Any], place: object, *, account_id=None) -> dict[str, Any]:
+    if place not in FEATURED_PLACES:
+        raise LastfmError("Choose where to put featured artists.")
+    settings = load_lastfm_settings(config, account_id=account_id)
+    save_lastfm_settings(config, {**settings, "featured_artists": place}, account_id=account_id)
+    return build_lastfm_status(config, account_id=account_id)
+
+
 def get_saved_lastfm_session(config: dict[str, Any], *, account_id=None) -> LastfmSession | None:
     return _session_from_settings(load_lastfm_settings(config, account_id=account_id))
 
 
-def load_saved_lastfm_sessions(connection, account_ids) -> dict[int, LastfmSession]:
+def load_saved_lastfm_sessions(config: Mapping[str, object], connection, account_ids) -> dict[int, LastfmSession]:
     """The connected session of each account, read in one query on the caller's connection."""
     from music_app.services.lastfm_account_settings import load_settings_for_accounts
+    session_keys = lastfm_session_key_box(config)
     sessions = {
         account_id: _session_from_settings(settings)
-        for account_id, settings in load_settings_for_accounts(connection, account_ids).items()
+        for account_id, settings in load_settings_for_accounts(connection, account_ids, session_keys).items()
     }
     return {account_id: session for account_id, session in sessions.items() if session is not None}
 
@@ -160,11 +184,15 @@ def _session_from_settings(settings: dict[str, Any]) -> LastfmSession | None:
     connected_at = str(settings.get("connected_at") or "").strip()
     if not username or not session_key:
         return None
-    return LastfmSession(username=username, session_key=session_key, connected_at=connected_at)
+    return LastfmSession(username=username, session_key=session_key, connected_at=connected_at,
+                         featured_artists=_featured_place(settings))
 
 
 def get_lastfm_user_timezone(config: dict[str, Any], *, account_id=None) -> str:
-    settings = load_lastfm_settings(config, account_id=account_id)
+    return _user_timezone(load_lastfm_settings(config, account_id=account_id))
+
+
+def _user_timezone(settings: dict[str, Any]) -> str:
     try:
         return normalize_lastfm_user_timezone(settings.get("user_timezone"))
     except LastfmError:
@@ -181,14 +209,13 @@ def save_lastfm_user_timezone(config: dict[str, Any], timezone_name: object, *, 
 
 
 def build_lastfm_status(config: dict[str, Any], *, account_id=None) -> dict[str, Any]:
-    settings = load_lastfm_settings(config, account_id=account_id)
+    return _status_of(config, load_lastfm_settings(config, account_id=account_id))
+
+
+def _status_of(config: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     username = str(settings.get("username") or "").strip()
     session_key = str(settings.get("session_key") or "").strip()
     connected = bool(username and session_key)
-    try:
-        user_timezone = normalize_lastfm_user_timezone(settings.get("user_timezone"))
-    except LastfmError:
-        user_timezone = ""
     return {
         "key": "lastfm",
         "title": "Last.FM",
@@ -197,7 +224,8 @@ def build_lastfm_status(config: dict[str, Any], *, account_id=None) -> dict[str,
         "connected": connected,
         "username": username if connected else "",
         "connected_at": str(settings.get("connected_at") or "").strip(),
-        "user_timezone": user_timezone,
+        "user_timezone": _user_timezone(settings),
+        "featured_artists": _featured_place(settings),
     }
 
 
@@ -261,7 +289,8 @@ def _lastfm_error_from_parsed_body(body: bytes, *, fallback: str, http_status: i
     return LastfmError(message, retryable=retryable_http_error)
 
 
-_CONTROL_CHARACTERS = bytes(code for code in range(32) if code not in (9, 10, 13))
+# What no XML may hold (XML 1.0, 2.2).
+_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 def _post_lastfm(config: dict[str, Any], method: str, params: dict[str, Any]) -> ET.Element:
@@ -325,10 +354,10 @@ def _post_lastfm(config: dict[str, Any], method: str, params: dict[str, Any]) ->
             error_kind="network_error",
         ) from exc
     try:
-        # Some names on Last.fm hold control characters, which no XML may: one would lose the whole answer. A
-        # search's answer names elements by a prefix it does not declare.
-        root = ET.fromstring(body.translate(None, _CONTROL_CHARACTERS).replace(b"<opensearch:", b"<").replace(
-            b"</opensearch:", b"</"))
+        # Some names on Last.fm hold characters that no XML may: one would lose the whole answer. A search's
+        # answer names elements by a prefix it does not declare.
+        root = ET.fromstring(_NOT_XML.sub("", body.decode("utf-8", errors="replace")).replace(
+            "<opensearch:", "<").replace("</opensearch:", "</"))
     except ET.ParseError as exc:
         raise _lastfm_error_from_body(
             body,
@@ -372,14 +401,23 @@ def authenticate_lastfm(
         "session_key": session_key,
         "connected_at": connected_at,
     }
-    normalized_timezone = normalize_lastfm_user_timezone(user_timezone) if str(user_timezone or "").strip() else get_lastfm_user_timezone(config, account_id=account_id)
+    saved = load_lastfm_settings(config, account_id=account_id)
+    if place := saved.get("featured_artists"):
+        settings["featured_artists"] = place
+    normalized_timezone = (normalize_lastfm_user_timezone(user_timezone) if str(user_timezone or "").strip()
+                           else _user_timezone(saved))
     if normalized_timezone:
         settings["user_timezone"] = normalized_timezone
     save_lastfm_settings(config, settings, account_id=account_id)
-    return build_lastfm_status(config, account_id=account_id)
+    return _status_of(config, settings)
 
 
 _UNSET_SESSION = object()
+
+
+def _sent_names(payload: dict[str, Any], session: LastfmSession) -> tuple[str, str]:
+    return with_guest_in(session.featured_artists, str(payload.get("artist") or "").strip(),
+                         str(payload.get("track") or "").strip())
 
 
 def update_now_playing(config: dict[str, Any], payload: dict[str, Any], *, session=_UNSET_SESSION) -> LastfmSubmissionOutcome:
@@ -387,8 +425,7 @@ def update_now_playing(config: dict[str, Any], payload: dict[str, Any], *, sessi
         session = get_saved_lastfm_session(config)
     if session is None:
         return LastfmSubmissionOutcome(sent=False, outcome="not_connected", message="Last.fm account is not connected.")
-    artist = str(payload.get("artist") or "").strip()
-    track = str(payload.get("track") or "").strip()
+    artist, track = _sent_names(payload, session)
     if not artist or not track:
         return LastfmSubmissionOutcome(sent=False, outcome="invalid_payload", message="Artist and track are required.")
     _post_lastfm(
@@ -412,8 +449,7 @@ def scrobble_track(config: dict[str, Any], payload: dict[str, Any], *, session=_
         session = get_saved_lastfm_session(config)
     if session is None:
         return LastfmSubmissionOutcome(sent=False, outcome="not_connected", message="Last.fm account is not connected.")
-    artist = str(payload.get("artist") or "").strip()
-    track = str(payload.get("track") or "").strip()
+    artist, track = _sent_names(payload, session)
     timestamp = int(payload.get("timestamp") or 0)
     if not artist or not track or timestamp <= 0:
         return LastfmSubmissionOutcome(sent=False, outcome="invalid_payload", message="Artist, track, and timestamp are required.")
@@ -490,9 +526,10 @@ def scrobble_tracks(
         raise ValueError(f"A Last.fm scrobble batch holds 1 to {LASTFM_SCROBBLE_BATCH_LIMIT} listens.")
     params: dict[str, Any] = {"sk": session.session_key}
     for index, payload in enumerate(payloads):
+        artist, track = _sent_names(payload, session)
         params.update({
-            f"artist[{index}]": str(payload.get("artist") or "").strip(),
-            f"track[{index}]": str(payload.get("track") or "").strip(),
+            f"artist[{index}]": artist,
+            f"track[{index}]": track,
             f"timestamp[{index}]": int(payload.get("timestamp") or 0),
             f"album[{index}]": str(payload.get("album") or "").strip(),
             f"albumArtist[{index}]": str(payload.get("album_artist") or "").strip(),

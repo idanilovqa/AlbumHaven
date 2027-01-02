@@ -86,6 +86,48 @@ test('a run says which measures it took the new way: the measure-method-changed 
   }
 });
 
+test('a renamed measure keeps its history: a run recorded under the old name counts for the new one', (t) => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maxima-renamed-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const run = path.join(directory, 'performance-result-a', 'history', 'a', 'runs', '2026-01-01T00-00-00-000Z');
+  fs.mkdirSync(run, { recursive: true });
+  const result = (key, actual) => ({ key, metricId: `a.${key}`, contractName: 'ci', units: 'ms', actual, passed: true });
+  fs.writeFileSync(path.join(run, 'metrics.json'), JSON.stringify({
+    rawMetrics: { benchmarkValidation: { results: [result('coldMs', 120), result('jumpMs', 150)] } },
+  }));
+  assert.deepEqual(recorded.runResults(directory, { 'a.coldMs': 'a.firstMs' }).map(({ metricId, actual }) => [metricId, actual]),
+    [['a.firstMs', 120], ['a.jumpMs', 150]]);
+});
+
+test('no committed file still uses the old name of a renamed measure, and each new name has a budget', () => {
+  const rules = JSON.parse(fs.readFileSync(recorded.RULES_PATH, 'utf8'));
+  const contract = timesContract.loadPerformanceTimesContract();
+  const maxima = fs.readFileSync(recorded.MAXIMA_PATH, 'utf8');
+  const { renamedMeasures, ...others } = rules;
+  assert.ok(Object.keys(renamedMeasures).length > 0);
+  for (const [before, today] of Object.entries(renamedMeasures)) {
+    assert.ok(contract[today]?.ci, `${today} has its budget`);
+    assert.equal(before in contract, false, before);
+    assert.equal(maxima.includes(`"${before}"`) || JSON.stringify(others).includes(`"${before}"`), false, before);
+  }
+});
+
+test('Problematic Files opened right after a start is recorded in every run and judged by no budget yet', () => {
+  const spec = fs.readFileSync(require.resolve('../e2e/utilityProblematicFiles/utilitiesResponsiveness.spec.js'), 'utf8');
+  const id = 'utility-problematic-files-isolated-postgres.duringStartupProblematicApiMs';
+  assert.match(spec, /key: 'recorded-measure',[\s\S]{0,300}metricId: 'utility-problematic-files-isolated-postgres\.duringStartupProblematicApiMs'/);
+  assert.equal(id in timesContract.loadPerformanceTimesContract(), false);
+  // It comes last: the restart must not change what the measures before it read.
+  const restart = spec.indexOf('await managedAppLifecycle.restart();');
+  assert.ok(restart > spec.indexOf('await settingsModalAppBarActions.closeSettings();'));
+  assert.ok(restart > spec.indexOf('setMetricsPayload('));
+  // Only an open that began before the warm-up's end is this measure.
+  assert.match(spec.slice(restart), /startup_warmup_complete/);
+  assert.equal(spec.slice(restart).includes('waitForStartupWarmupComplete('), false);
+});
+
 test('a measure a run only records has no budget: it is read from its own checkpoint and must get a ceiling once it has the runs', () => {
   const os = require('node:os');
   const path = require('node:path');

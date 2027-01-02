@@ -12,7 +12,7 @@ function load(overrides = {}) {
   }, lastfmScrobbles: { summary: null, loading: false, submitting: false } } }, escapeHtml: value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
     cloneRuntimeJson: value => JSON.parse(JSON.stringify(value)), renderUtilityModalContent(){},
     formatLogHistoryTimestamp: value => value, getDetectedBrowserTimeZone:()=> 'America/Denver',getSupportedBrowserTimeZones:()=>[],
-    showRepairAlert(){}, showToast(){}, closeTagEditorExceptionMenu(){}, showsTrackListens: () => true,
+    showRepairAlert(){}, showToast(){}, closeTagEditorExceptionMenu(){}, showsTrackListens: () => true, wantsTrackPopularity: () => false,
     getTagEditorElements: () => ({ form: null }), getUtilityModalElements: () => ({}), document: { querySelector: () => null }, console, setTimeout, clearTimeout, ...overrides };
   context.window = context; vm.createContext(context);
   for (const file of ['button-component.js','path-input.js','runtime/utility-loop-playback.js','runtime/library-settings.js','runtime/utility-list-builders.js','runtime/utility-renderers-and-actions.js'])
@@ -32,7 +32,7 @@ test('connected Scrobbling shows three separate Last.fm counts and an enabled sh
  const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true,username:'listener',listen_history_count:9,pending_scrobble_count:8,playback_statistics:{full_plays:4,partial_plays:2,total_listening_seconds:3661}});
  assert.match(html,/Last\.FM/); assert.match(html,/Connected/);
  assert.match(html,/data-lastfm-scrobbled[^>]*>Scrobbled: 17</);
- assert.match(html,/data-lastfm-total[^>]*>LastFM Total: 12000</);
+ assert.match(html,/data-lastfm-total[^>]*>LastFM Total: 12,000</);
  assert.match(html,/data-lastfm-pending[^>]*>Pending: 3</);
  assert.match(html,/data-submit-lastfm-scrobbles="1"/);
  assert.doesNotMatch(html,/data-submit-lastfm-scrobbles="1"[^>]*disabled/);
@@ -54,18 +54,37 @@ test('a scrobble summary refresh updates the plays and Total listening time with
  assert.match(shown(),/Full plays<\/dt><dd>87</);assert.match(shown(),/Partial plays<\/dt><dd>82</);assert.match(shown(),/7 hours 25 minutes/);
 });
 
-test('the Last.fm history section follows the import from start to ready and offers Match again', async () => {
+test('the statistics show the Last.fm listening time and the total with what was only played here, once the import is done', async () => {
+ const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener'};
+ const answers=[
+  {ok:true,phase:'reading',plays_stored:1200,plays_expected:250000,error:'',can_import:true,listened_seconds:null,unscrobbled_seconds:null},
+  {ok:true,phase:'ready',plays_stored:250000,plays_expected:250000,error:'',can_import:true,listened_seconds:2923200,unscrobbled_seconds:64800},
+ ];
+ const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>answers.shift()}),
+  document:{querySelector:()=>null},setTimeout:()=>1,clearTimeout(){}});
+ const shown=()=>c.buildUtilityIntegrationDetail(lastfm);
+ assert.match(shown(),/Last\.fm listening time<\/dt><dd[^>]*>Loading\.\.\.</);
+ await c.loadLastfmHistoryImport();
+ assert.match(shown(),/Last\.fm listening time<\/dt><dd[^>]*>After the import</);
+ await c.loadLastfmHistoryImport();
+ assert.match(shown(),/Last\.fm listening time<\/dt><dd[^>]*>~812 hours</);
+ assert.match(shown(),/All listening<\/dt><dd[^>]*>~830 hours</);
+ // Not connected: the statistics are Album Haven's own.
+ assert.doesNotMatch(c.buildUtilityIntegrationDetail({...lastfm,connected:false}),/Last\.fm listening time/);
+});
+
+test('the Last.fm history section follows the import from start to ready, which leaves nothing to press', async () => {
  const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener'};
  const answers=[
   {ok:true,phase:'not_started',plays_stored:0,plays_expected:0,error:'',can_import:true},
-  {ok:true,phase:'reading',plays_stored:1200,plays_expected:225745,error:'',can_import:true},
-  {ok:true,phase:'ready',plays_stored:225745,plays_expected:225745,error:'',can_import:true},
+  {ok:true,phase:'reading',plays_stored:1200,plays_expected:250000,error:'',can_import:true},
+  {ok:true,phase:'ready',plays_stored:250000,plays_expected:250000,error:'',can_import:true},
  ];
  const requests=[],timers=[];
  // The section on screen; closing the page hides it, which ends the following.
  const section={offsetParent:{},outerHTML:''};
  const c=loadLastfmActions({fetch:async(url,options={})=>{requests.push([url,options.method||'GET',options.body||'']);return {ok:true,json:async()=>answers.shift()};},
-  document:{querySelector:()=>section},setTimeout:(run,delay)=>{timers.push([run,delay]);return timers.length;},clearTimeout(){},
+  document:{querySelector:selector=>selector.endsWith('[data-lastfm-history]')?section:null},setTimeout:(run,delay)=>{timers.push([run,delay]);return timers.length;},clearTimeout(){},
   });
  const shown=()=>c.buildUtilityIntegrationDetail(lastfm);
  assert.match(shown(),/Listening history and loved songs/);
@@ -78,29 +97,89 @@ test('the Last.fm history section follows the import from start to ready and off
 
  await c.loadLastfmHistoryImport({start:true});
  assert.deepEqual(requests.at(-1),['/utilities/integrations/lastfm/history-import','POST','{"rematch":false}']);
- assert.match(shown(),/Reading your history: 1,200 of 225,745 plays\.</);
+ assert.match(shown(),/Reading your history: 1,200 of 250,000 plays\.</);
  assert.match(shown(),/>Importing\.\.\.<[\s\S]*|data-lastfm-history-import="1"[^>]*disabled/);
  // A running import is read again a few seconds later; a finished one is not.
  assert.equal(timers.length,1);assert.equal(timers[0][1],3000);
 
- assert.match(section.outerHTML,/Reading your history: 1,200 of 225,745 plays/);
+ assert.match(section.outerHTML,/Reading your history: 1,200 of 250,000 plays/);
  await timers[0][0]();
- assert.match(shown(),/225,745 plays imported\. New plays are added about every 30 minutes\.</);
- assert.match(shown(),/>Match again</);
+ assert.match(shown(),/250,000 plays imported\. New plays and loved songs are checked every 5 minutes\.</);
+ assert.doesNotMatch(shown(),/data-lastfm-history-import/);
  assert.equal(timers.length,1);
- // The choice appears once an import exists, starts off, and a tick saves only itself.
- assert.match(shown(),/data-lastfm-unlove-removed="1"> <span>Unlove tracks unloved on Last\.fm</);
- answers.push({ok:true,phase:'ready',plays_stored:225745,plays_expected:225745,error:'',can_import:true,unlove_removed:true});
- await c.loadLastfmHistoryImport({unloveRemoved:true});
- assert.deepEqual(requests.at(-1),['/utilities/integrations/lastfm/history-import','POST','{"unlove_removed":true}']);
- assert.match(shown(),/data-lastfm-unlove-removed="1" checked>/);
+ // The loved songs are named once Last.fm listed them all, also when it listed none or one.
+ for(const [loves,text] of [[1204,'1,204 loved songs'],[1,'1 loved song'],[0,'0 loved songs']]){
+  c.state.utility.lastfmHistory.status.loves_listed=loves;
+  assert.ok(c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true}).includes(`250,000 plays and ${text} imported.`),text);
+ }
+});
+
+test('request capture: reading the Last.fm import asks once, whatever the number of plays', async () => {
+ await measureInteractionContract('js:runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport', {
+  setup(plays) {
+   const {createRequestCapture,jsonResponse}=require('../helpers/request-capture');
+   const capture=createRequestCapture(()=>jsonResponse({ok:true,phase:'ready',plays_stored:plays,plays_expected:plays,error:'',can_import:true}));
+   return {capture,c:loadLastfmActions({fetch:capture.fetch,document:{querySelector:()=>null},setTimeout(){},clearTimeout(){}})};
+  },
+  async act({capture,c}) {
+   const before=capture.requests.length;
+   await c.loadLastfmHistoryImport();
+   assert.match(c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true}),/plays imported/);
+   return {requests:capture.requests.slice(before)};
+  },
+ });
+});
+
+test('the Last.fm switches change nothing until Apply, which saves them together and keeps them after a refusal', async () => {
+ const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener'};
+ const status={ok:true,phase:'ready',plays_stored:5,plays_expected:5,error:'',can_import:true,unlove_sends:true,unlove_removed:false};
+ const posts=[],device=[],scores=[];let listens=true,popularity=false,answer={ok:true,body:status};
+ const c=loadLastfmActions({fetch:async(_url,options={})=>{if(options.method)posts.push(options.body);return {ok:answer.ok,json:async()=>answer.body};},
+  document:{querySelector:()=>null},setTimeout(){},clearTimeout(){},showsTrackListens:()=>listens,setTrackListensShown:value=>{listens=value;device.push(value);},
+  wantsTrackPopularity:()=>popularity,setTrackPopularityShown:value=>{popularity=value;scores.push(value);}});
+ const on=name=>new RegExp(`data-lastfm-choice="${name}"[^>]* checked>`).test(c.buildUtilityIntegrationDetail(lastfm));
+ const canApply=()=>!/data-lastfm-choices-apply="1"[^>]*disabled|disabled[^>]*data-lastfm-choices-apply="1"/.test(c.buildUtilityIntegrationDetail(lastfm));
+ // Without an import there are no loves to choose about.
+ assert.doesNotMatch(c.buildUtilityIntegrationDetail(lastfm),/Removing Love/);
+ await c.loadLastfmHistoryImport();
+ assert.deepEqual([on('show_listens'),on('unlove_sends'),on('unlove_removed'),canApply()],[true,true,false,false]);
+
+ // The Popularity column is off until asked for.
+ assert.equal(on('show_popularity'),false);
+ c.chooseLastfmSetting('show_popularity',true);
+ assert.deepEqual([on('show_popularity'),canApply(),popularity],[true,true,false]);
+ c.chooseLastfmSetting('show_listens',false);c.chooseLastfmSetting('unlove_sends',false);
+ assert.deepEqual([on('show_listens'),on('unlove_sends'),canApply(),listens,posts.length],[false,false,true,true,0]);
+ answer={ok:false,body:{ok:false,error:'Not saved.'}};
+ await c.applyLastfmChoices();
+ assert.deepEqual([listens,on('unlove_sends'),canApply()],[false,false,true]);
+ answer={ok:true,body:{...status,unlove_sends:false}};
+ await c.applyLastfmChoices();
+ assert.deepEqual(posts,['{"unlove_sends":false}','{"unlove_sends":false}']);
+ assert.deepEqual([device,scores,on('unlove_sends'),canApply()],[[false],[true],false,false]);
+});
+
+test('the place of featured artists is shown while connected, saved at once and put back when it fails', async () => {
+ const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener',featured_artists:'title'};
+ const requests=[],toasts=[];let ok=true;
+ const c=loadLastfmActions({fetch:async(url,options={})=>{requests.push([url,options.body]);return {ok,json:async()=>ok?{ok,integration:lastfm}:{ok,error:'Not saved.'}};},
+  showToast:text=>toasts.push(text)});
+ c.state.utility.integrations=[lastfm];
+ const chosen=()=>/value="(\w+)" data-lastfm-featured-artists="1" checked/.exec(c.buildUtilityIntegrationDetail(lastfm))?.[1];
+ assert.equal(chosen(),'title');
+ await c.saveLastfmFeaturedArtists('artist');
+ assert.deepEqual(requests,[['/utilities/integrations/lastfm','{"featured_artists":"artist"}']]);
+ assert.equal(chosen(),'artist');
+ ok=false;await c.saveLastfmFeaturedArtists('title');
+ assert.equal(chosen(),'artist');assert.deepEqual(toasts,['Not saved.']);
+ assert.doesNotMatch(c.buildUtilityIntegrationDetail({...lastfm,connected:false}),/Featured artists/);
 });
 
 test('a failed import shows its message and the section is absent while Last.fm is disconnected', async () => {
  const delays=[];
  const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>({ok:true,phase:'reading',plays_stored:400,plays_expected:900,
   error:'Album Haven could not finish reading your Last.fm history. It will try again.',can_import:true})}),
-  document:{querySelector:()=>({offsetParent:{},outerHTML:''})},setTimeout:(_run,delay)=>{delays.push(delay);return 1;},clearTimeout(){}});
+  document:{querySelector:selector=>selector.endsWith('[data-lastfm-history]')?{offsetParent:{},outerHTML:''}:null},setTimeout:(_run,delay)=>{delays.push(delay);return 1;},clearTimeout(){}});
  await c.loadLastfmHistoryImport();
  const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true});
  assert.match(html,/data-lastfm-history-status[^>]*>Album Haven could not finish reading your Last\.fm history\. It will try again\.</);
@@ -246,7 +325,7 @@ test('Submit queues the background run, shows the expected result at once, and c
  assert.match(busy, /Submitting\.\.\./);
  // Optimistic: every pending scrobble counted as sent before the worker answers.
  assert.match(busy, /data-lastfm-scrobbled[^>]*>Scrobbled: 137</);
- assert.match(busy, /data-lastfm-total[^>]*>LastFM Total: 12120</);
+ assert.match(busy, /data-lastfm-total[^>]*>LastFM Total: 12,120</);
  assert.match(busy, /data-lastfm-pending[^>]*>Pending: 0</);
  const rendersBeforeProgress = renders;
  await runLastfmPolls(server, 3);
@@ -471,7 +550,7 @@ test('reopening loaded Integrations explicitly retries the Last.fm summary witho
 test('Integrations shows the remembered Last.fm total at once and later updates only that number',async()=>{
  // An earlier version's per-username key: read once, then moved into the one key (owner, 2026-12-04).
  const stored=new Map([['albumHaven.lastfmTotal.listener','12000'],['albumHaven.lastfmTotal.someone-else','5']]);
- const totalNode={textContent:'LastFM Total: 12000'};let renders=0;let resolveTotal;const requests=[];
+ const totalNode={textContent:'LastFM Total: 12,000'};let renders=0;let resolveTotal;const requests=[];
  const c=loadLastfmActions({
   getLocalStorageItem:key=>stored.has(key)?stored.get(key):'',setLocalStorageItem:(key,value)=>stored.set(key,value),
   removeLocalStorageItemsWithPrefix:prefix=>{const keys=[...stored.keys()].filter(key=>key.startsWith(prefix));keys.forEach(key=>stored.delete(key));return keys;},
@@ -485,14 +564,14 @@ test('Integrations shows the remembered Last.fm total at once and later updates 
  const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener'};
  c.state.utility.integrations=[lastfm];
  const load=c.loadLastfmScrobbleSummary(lastfm);
- assert.match(c.buildUtilityIntegrationDetail(lastfm),/LastFM Total: 12000</);
+ assert.match(c.buildUtilityIntegrationDetail(lastfm),/LastFM Total: 12,000</);
  await load;
  assert.deepEqual(requests,['/utilities/integrations/lastfm/scrobbles','/utilities/integrations/lastfm/scrobbles?refresh_total=1']);
- assert.match(c.buildUtilityIntegrationDetail(lastfm),/Scrobbled: 17<[\s\S]*LastFM Total: 12000<[\s\S]*Pending: 3</);
+ assert.match(c.buildUtilityIntegrationDetail(lastfm),/Scrobbled: 17<[\s\S]*LastFM Total: 12,000<[\s\S]*Pending: 3</);
  const rendersBeforeFresh=renders;
  resolveTotal({ok:true,json:async()=>({ok:true,scrobbled:99,lastfm_total:12345,lastfm_total_current:true,pending:9,can_submit:true})});
  await new Promise(resolve=>setTimeout(resolve,0));
- assert.equal(totalNode.textContent,'LastFM Total: 12345');
+ assert.equal(totalNode.textContent,'LastFM Total: 12,345');
  assert.equal(renders,rendersBeforeFresh);
  assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary),JSON.stringify({scrobbled:17,lastfm_total:12345,pending:3,too_old:0,can_submit:true}));
  assert.deepEqual([...stored.keys()],['albumHaven.lastfmTotal'],'the per-username keys were moved away');
@@ -513,7 +592,7 @@ test('a failed Last.fm total refresh keeps the remembered number on screen',asyn
  await c.loadLastfmScrobbleSummary(lastfm);
  resolveTotal({ok:true,json:async()=>({ok:true,scrobbled:17,lastfm_total:null,lastfm_total_current:false,pending:3,can_submit:true})});
  await new Promise(resolve=>setTimeout(resolve,0));
- assert.equal(totalNode.textContent,'LastFM Total: 12000');
+ assert.equal(totalNode.textContent,'LastFM Total: 12,000');
  assert.equal(c.state.utility.lastfmScrobbles.summary.lastfm_total,12000);
 });
 
@@ -980,6 +1059,7 @@ test('bounded interaction: confirmed listens read an open statistics page once, 
 test('the Last.fm settings offer to show or hide Last.fm listens on this device', () => {
   for (const shown of [true, false]) {
     const html = load({ showsTrackListens: () => shown }).buildUtilityIntegrationDetail({ key: 'lastfm', connected: true, api_configured: true, username: 'listener' });
-    assert.match(html, shown ? /data-lastfm-show-listens="1" checked> <span>Show everyone's Last\.fm listens and popularity on this device</ : /data-lastfm-show-listens="1"> <span>Show everyone's Last\.fm listens/);
+    assert.match(html, /aria-label="Show public Last\.fm play counts on this device"/);
+    assert.equal(/data-lastfm-choice="show_listens"[^>]* checked>/.test(html), shown);
   }
 });

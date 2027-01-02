@@ -68,6 +68,7 @@ jobs:
                   raise RuntimeError('Editor patch hash mismatch')
               subprocess.run(['git', 'apply', '--index', '--unidiff-zero', '--whitespace=error'], input=patch, check=True)
               subprocess.run(['git', 'rm', str(transport), *map(str, parts)], check=True)
+          subprocess.run(['npm', 'ci', '--ignore-scripts'], check=True)
           subprocess.run(['node', 'scripts/build-runtime-bundle.cjs'], check=True)
           subprocess.run(['git', 'add', 'music_app/static/js/runtime-bundle.js'], check=True)
       - name: Commit verified source and generated bundle on the task branch only

@@ -1,22 +1,31 @@
-/* Last.fm matches: two entries of the Problematic Files list. "Last.fm" lists the names played there that have no
-   sure song in the library and lets the owner choose one; "Played, but not in your library" lists the albums the
-   library lacks. The lists are read page by page, a section's first page once it is open and on screen, and only the
+/* Last.fm matches: three entries of the Problematic Files list. "Last.fm" lists the names played there that have no
+   sure song in the library and lets the listener choose one; "Played, but not in your library" lists the albums the
+   library lacks; "No public count" lists the library's songs that Last.fm gave no plays for, by reason. The lists are read page by page, a section's first page once it is open and on screen, and only the
    rows near the screen are mounted. The songs a name may be open in a FloatingWindow, or in the row on a phone. */
 const LASTFM_MATCHES_ENTRY = { key: 'lastfm:matches', entity_kind: 'lastfm_matches' };
 const LASTFM_ALBUMS_ENTRY = { key: 'lastfm:missing-albums', entity_kind: 'lastfm_matches' };
+const LASTFM_NO_COUNT_ENTRY = { key: 'lastfm:no-count', entity_kind: 'lastfm_matches' };
 const LASTFM_SECTIONS = [
   ['need', 'Needs a match'],
-  ['version', 'Another version played'],
+  ['version', 'Versions missing from your library'],
   ['split', 'Several recordings'],
   ['none', 'Not in library'],
   ['yours', 'Chosen by you'],
 ];
+const LASTFM_NO_COUNT_SECTIONS = [
+  ['unknown', 'Unknown artist'],
+  ['various', 'Credited to Various'],
+  ['untitled', 'No real title'],
+  ['unheard', 'On Last.fm with 0 plays'],
+  ['missing', 'Not found on Last.fm'],
+];
 const LASTFM_REASONS = {
   similar_title: 'Similar title',
+  wrong_album: 'Not on the album Last.fm names',
   same_title: 'Same title, may be another song',
   related_artist: 'By a related artist',
   several_recordings: 'Several recordings',
-  other_version: 'Another version played',
+  other_version: 'Version missing from your library',
   artist_not_in_library: 'Artist not in your library',
   song_not_in_library: 'Song not in your library',
 };
@@ -53,17 +62,25 @@ function showLastfmFailure(error) {
   showToast(String(error?.message || error), 'error', 4800);
 }
 
-// ---- The two entries of the Problematic Files list ----
+// ---- The entries of the Problematic Files list ----
 
 function isLastfmMatchesKey(key) {
-  return key === LASTFM_MATCHES_ENTRY.key || key === LASTFM_ALBUMS_ENTRY.key;
+  return key === LASTFM_MATCHES_ENTRY.key || key === LASTFM_ALBUMS_ENTRY.key || key === LASTFM_NO_COUNT_ENTRY.key;
 }
 
 function setLastfmSummary(summary) {
   lastfmMatches.summary = summary;
-  lastfmMatches.entries = !summary?.available ? []
-    : summary.missing_albums ? [LASTFM_MATCHES_ENTRY, LASTFM_ALBUMS_ENTRY] : [LASTFM_MATCHES_ENTRY];
+  // The library's songs without a count need no import of anyone's plays.
+  lastfmMatches.entries = [...(summary?.available ? [LASTFM_MATCHES_ENTRY] : []),
+    ...(summary?.available && summary.missing_albums ? [LASTFM_ALBUMS_ENTRY] : []),
+    ...(lastfmNoCountTotal(summary) ? [LASTFM_NO_COUNT_ENTRY] : [])];
 }
+
+// Every section of the entry but the names the account already chose a song for.
+const lastfmUnmatchedTotal = (summary) => ['need', 'version', 'split', 'none'].reduce((total, key) => total + (summary?.sections?.[key] || 0), 0);
+const lastfmNoCountTotal = (summary) => Object.values(summary?.no_count || {}).reduce((total, songs) => total + songs, 0);
+const lastfmSectionsOf = (key) => (key === LASTFM_NO_COUNT_ENTRY.key ? LASTFM_NO_COUNT_SECTIONS : LASTFM_SECTIONS);
+const isLastfmNoCountSection = (section) => LASTFM_NO_COUNT_SECTIONS.some(([key]) => key === section);
 
 // Read once for each opening of Settings; the entries of the opening before stand until it answers.
 function loadLastfmMatchesSummary() {
@@ -106,11 +123,13 @@ function withLastfmMatchEntries(items, entries) {
 
 function getLastfmEntryNavigationOptions(entry, selected) {
   const summary = lastfmMatches.summary;
-  const matches = entry.key === LASTFM_MATCHES_ENTRY.key;
-  const label = matches ? 'Last.fm' : 'Played, but not in your library';
+  const [label, subtitle] = {
+    [LASTFM_MATCHES_ENTRY.key]: ['Last.fm', `${lastfmCount(lastfmUnmatchedTotal(summary), 'song', 'songs')} not matched`],
+    [LASTFM_ALBUMS_ENTRY.key]: ['Played, but not in your library', lastfmCount(summary?.missing_albums, 'album', 'albums')],
+    [LASTFM_NO_COUNT_ENTRY.key]: ['No public count', lastfmCount(lastfmNoCountTotal(summary), 'song', 'songs')],
+  }[entry.key];
   return {
-    variant: 'wide', action: true, key: entry.key, selected, label, title: label,
-    subtitle: matches ? `${lastfmCount(summary?.sections?.need, 'song', 'songs')} to match` : lastfmCount(summary?.missing_albums, 'album', 'albums'),
+    variant: 'wide', action: true, key: entry.key, selected, label, title: label, subtitle,
     artworkHtml: LASTFM_MARK_HTML, attributes: { 'data-problematic-album-key': entry.key },
   };
 }
@@ -132,7 +151,7 @@ function showLastfmNumbers() {
 }
 
 const lastfmPlacedText = (summary) => `${lastfmNumber(summary.placed)} of your ${lastfmNumber(summary.plays)} plays have a song in your library.${summary.can_choose ? ' Match the others here.' : ''}`;
-const lastfmSectionTitle = (key, title) => `${title} (${lastfmNumber(lastfmMatches.summary?.sections?.[key])})`;
+const lastfmSectionTitle = (key, title) => `${title} (${lastfmNumber({ ...lastfmMatches.summary?.sections, ...lastfmMatches.summary?.no_count }[key])})`;
 
 // ---- The detail: its lists ----
 
@@ -152,19 +171,22 @@ function renderLastfmMatchesDetail(detail, key) {
     return;
   }
   const albums = key === LASTFM_ALBUMS_ENTRY.key;
-  const keys = albums ? ['albums'] : LASTFM_SECTIONS.map(([section]) => section);
+  const noCount = key === LASTFM_NO_COUNT_ENTRY.key;
+  const sections = lastfmSectionsOf(key);
+  const keys = albums ? ['albums'] : sections.map(([section]) => section);
   const slot = (section) => `<div class="lastfm-list" data-lastfm-list="${section}">${lastfmLoadingHtml(section)}</div>`;
   if (!albums) {
     const collapsed = state.utility.collapsedSections;
     keys.forEach((section, index) => { collapsed[`lastfm:${section}`] ??= index > 0; });
   }
   detail.innerHTML = `<div class="lastfm-matches" data-lastfm-view="${key}">
-    <h3 class="utility-detail-title">${albums ? 'Played, but not in your library' : 'Last.fm'}</h3>
+    <h3 class="utility-detail-title">${getLastfmEntryNavigationOptions({ key }, false).label}</h3>
     <p class="utility-rule-description">${albums
     ? 'You played these albums on Last.fm, but your library does not have them. Songs you have in another version are counted there. When you add the album, its plays move to it.'
-    : lastfmPlacedText(summary)}</p>
+    : noCount ? 'Last.fm gave no number of plays for these songs of your library. A song leaves this list once its count is found.'
+      : lastfmPlacedText(summary)}</p>
     <div class="utility-rule-detail lastfm-filter">${searchInputHtml('lastfm-filter', albums ? 'Filter these albums' : 'Filter these songs')}</div>
-    ${albums ? slot('albums') : LASTFM_SECTIONS.map(([section, title]) => buildUtilityCollapsibleSection(`lastfm:${section}`, lastfmSectionTitle(section, title), slot(section))).join('')}
+    ${albums ? slot('albums') : sections.map(([section, title]) => buildUtilityCollapsibleSection(`lastfm:${section}`, lastfmSectionTitle(section, title), slot(section))).join('')}
   </div>`;
   const view = {
     key, mobile, root: detail.firstElementChild, canChoose: summary.can_choose === true, query: '', timer: 0,
@@ -200,7 +222,7 @@ async function loadLastfmPage(section) {
   try {
     const query = new URLSearchParams({ q: view.query, after: page.next || '' });
     if (section !== 'albums') query.set('section', section);
-    const data = await requestLastfmMatches(`${section === 'albums' ? 'missing-albums' : 'matches'}?${query}`);
+    const data = await requestLastfmMatches(`${section === 'albums' ? 'missing-albums' : isLastfmNoCountSection(section) ? 'no-count' : 'matches'}?${query}`);
     if (!current()) return;
     const known = new Set(page.items.map((item) => item.id));
     page.items.push(...data.items.filter((item) => !known.has(item.id)).map((item) => ({ ...item, key: String(item.id) })));
@@ -223,8 +245,16 @@ function lastfmTable(view, section) {
       ...base, ariaLabel: 'Albums you played that are not in your library',
       columns: phone ? '1fr 1fr' : 'minmax(200px,1fr) 64px 64px 150px',
       columnsConfig: [{ key: 'song', label: 'Album on Last.fm' }, { key: 'length', label: 'Songs' },
-        ...(phone ? [] : [{ key: 'plays', label: 'Plays' }, { key: 'why', label: 'Counted on your songs' }])],
+        ...(phone ? [] : [{ key: 'plays', label: 'Plays' }, { key: 'why', label: 'Added to songs you own' }])],
       emptyHtml: `<p class="utility-detail-meta lastfm-empty">${view.query ? 'No albums match your filter.' : 'No albums.'}</p>`,
+    };
+  }
+  if (isLastfmNoCountSection(section)) {
+    return {
+      ...base, ariaLabel: LASTFM_NO_COUNT_SECTIONS.find(([key]) => key === section)[1],
+      columns: phone ? '1fr' : 'minmax(200px,1fr) minmax(180px,.9fr) 64px',
+      columnsConfig: [{ key: 'song', label: 'Song' }, ...(phone ? [] : [{ key: 'album', label: 'Album' }, { key: 'length', label: 'Length' }])],
+      emptyHtml: `<p class="utility-detail-meta lastfm-empty">${view.query ? 'No songs match your filter.' : 'No songs.'}</p>`,
     };
   }
   const action = view.canChoose;
@@ -239,7 +269,9 @@ function lastfmTable(view, section) {
   };
 }
 
-const lastfmLineHtml = (title, meta) => `<div class="utility-rule-album-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>`
+const lastfmChipHtml = (text) => `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(text)}</span>`;
+// A name with what is to be said about it as labels beside it, and a line of facts under it.
+const lastfmLineHtml = (title, meta, labels = []) => `<div class="utility-rule-album-title lastfm-labelled" title="${escapeHtml(title)}">${escapeHtml(title)}${labels.map(lastfmChipHtml).join('')}</div>`
   + `<div class="utility-rule-album-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</div>`;
 const lastfmSentText = (item) => [item.artist, item.album].filter(Boolean).join(' · ');
 const lastfmSongPlace = (song) => song.album || (song.folder ? `Folder “${song.folder}”` : 'No album');
@@ -247,16 +279,16 @@ const lastfmSongLabels = (song) => (song.labels || []).map((label) => LASTFM_SON
 const lastfmSongDisc = (song) => (song.disc ? `Disc ${song.disc}` : '');
 
 function lastfmSongLineHtml(song, labels = []) {
-  return lastfmLineHtml(song.title, [...labels, song.artist, lastfmSongPlace(song), lastfmSongDisc(song), song.year,
-    formatTrackDuration(song.length)].filter(Boolean).join(' · '));
+  return lastfmLineHtml(song.title, [song.artist, lastfmSongPlace(song), lastfmSongDisc(song), song.year,
+    formatTrackDuration(song.length)].filter(Boolean).join(' · '), labels);
 }
 
-// What became of a name: the owner's choice, the version its plays are counted on, or why it has no song.
+// What became of a name: the listener's choice, the version its plays are counted on, or why it has no song.
 function lastfmWhyHtml(item) {
   if (item.choice) return item.choice.song ? lastfmSongLineHtml(item.choice.song) : lastfmLineHtml('Not in my library', 'Your choice');
   if (item.counted) return lastfmSongLineHtml(item.counted, lastfmSongLabels(item.counted));
   const reason = LASTFM_REASONS[item.reason];
-  return reason ? `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(reason)}</span>` : '';
+  return reason ? lastfmChipHtml(reason) : '';
 }
 
 function lastfmRow(view, section, item) {
@@ -265,9 +297,17 @@ function lastfmRow(view, section, item) {
     return { key: `albums:${item.id}`, cells: {
       song: lastfmLineHtml(item.album, item.artist),
       length: phone ? [lastfmCount(item.songs, 'song', 'songs'), lastfmCount(item.plays, 'play', 'plays'),
-        item.counted ? `${lastfmNumber(item.counted)} counted on your songs` : ''].filter(Boolean).join(' · ') : lastfmNumber(item.songs),
+        item.counted ? `${lastfmNumber(item.counted)} added to songs you own` : ''].filter(Boolean).join(' · ') : lastfmNumber(item.songs),
       plays: lastfmNumber(item.plays),
       why: item.counted ? lastfmCount(item.counted, 'play', 'plays') : '–',
+    } };
+  }
+  if (isLastfmNoCountSection(section)) {
+    const album = lastfmLineHtml(lastfmSongPlace(item), [item.year, lastfmSongDisc(item)].filter(Boolean).join(' · '));
+    return { key: `${section}:${item.id}`, cells: {
+      song: phone ? lastfmLineHtml(item.title, [item.artist, lastfmSongPlace(item), formatTrackDuration(item.length)].filter(Boolean).join(' · '))
+        : lastfmLineHtml(item.title, item.artist),
+      album, length: formatTrackDuration(item.length) || '–',
     } };
   }
   const key = `${section}:${item.id}`;
@@ -332,7 +372,7 @@ function mountLastfmList(view, section, page) {
       if (finder?.element && finder.key === `${section}:${item.id}`) row.append(finder.element);
     },
     onNearEnd: ({ scrolled }) => {
-      // Only a list on screen reads on, and after a failure only once the owner scrolls.
+      // Only a list on screen reads on, and after a failure only once the page is scrolled.
       const shown = view.pages.get(section);
       if (view.onScreen.has(section) && shown.loaded && (!shown.failed || scrolled)) void loadLastfmPage(section);
     },
@@ -375,9 +415,13 @@ function lastfmLengthText(finder) {
   return length ? `${formatTrackDuration(length)} on Last.fm` : length === 0 ? 'Last.fm has no length for this song' : '';
 }
 
+// Beside the chosen song, or "Not in my library" when that is the choice: the choice goes, and matching decides again.
+const lastfmUndoHtml = (songId, choice) => window.ButtonComponent.renderButton({ label: 'Undo', size: 'small',
+  hidden: !choice || (choice.song?.id ?? null) !== songId, attributes: { 'data-lastfm-undo': songId ?? 'none' } });
+
 function lastfmFinderHtml(finder) {
   return `<p class="lastfm-sent">${finder.inRow ? '' : `${escapeHtml(lastfmSentText(finder.item))}<br>`}<strong data-lastfm-length>${lastfmLengthText(finder)}</strong></p>${
-    searchInputHtml('lastfm-song-search', 'Search your library')}<div class="lastfm-offers" data-lastfm-offers>${lastfmOffersHtml(finder)}</div><div class="lastfm-finder-actions">${
+    searchInputHtml('lastfm-song-search', 'Search your library')}<div class="lastfm-offers" data-lastfm-offers>${lastfmOffersHtml(finder)}</div><div class="lastfm-finder-actions">${lastfmUndoHtml(null, finder.item.choice)}${
     window.ButtonComponent.renderButton({ label: 'Not in my library', className: 'action-button--destructive',
       attributes: { 'data-lastfm-none': '1', 'aria-pressed': String(Boolean(finder.item.choice && !finder.item.choice.song)) } })}</div>`;
 }
@@ -391,13 +435,13 @@ function lastfmOffersHtml(finder) {
   const rows = found.songs.map((song) => {
     const labels = lastfmSongLabels(song);
     const facts = [song.artist, lastfmSongPlace(song), lastfmSongDisc(song)].filter(Boolean).join(' · ');
-    return window.NavigationTree.renderItem({
+    return `<div class="lastfm-result">${window.NavigationTree.renderItem({
       variant: 'wide', action: true, key: `song-${song.id}`, selected: song.id === chosen, label: song.title,
-      subtitle: [...labels, facts].join(' · '), year: song.year || '', count: formatTrackDuration(song.length) || null,
+      subtitle: facts, chips: labels, year: song.year || '', count: formatTrackDuration(song.length) || null,
       artworkHtml: buildUtilityAlbumArtbox({}, { label: lastfmSongPlace(song), source: song.cover_url || '' }),
       title: [song.title, facts, song.year, ...labels].filter(Boolean).join('\n'),
       attributes: { 'data-lastfm-song': song.id },
-    });
+    })}${lastfmUndoHtml(song.id, finder.item.choice)}</div>`;
   });
   const others = found.others ? (found.others === 1 ? '1 other song found, but it is not this song.'
     : `${lastfmNumber(found.others)} other songs found, but they are not this song.`) : '';
@@ -449,7 +493,6 @@ function toggleLastfmFinder(row) {
     }
     lastfmMatches.finder = finder;
     const root = lastfmFinderRoot(finder);
-    root.querySelector('.floating-window__title').title = item.title;
     root.querySelector('input').focus({ preventScroll: true });
   }
   markLastfmFinderRow();
@@ -495,7 +538,16 @@ function showLastfmChoice(finder, choice) {
   root.querySelectorAll('[data-lastfm-song]').forEach((row) => {
     window.NavigationTree.setItemSelected(row, row.getAttribute('data-lastfm-song') === String(choice?.song?.id));
   });
-  root.querySelector('[data-lastfm-none]').setAttribute('aria-pressed', String(Boolean(choice && !choice.song)));
+  const none = root.querySelector('[data-lastfm-none]');
+  none.setAttribute('aria-pressed', String(Boolean(choice && !choice.song)));
+  const chosen = choice ? String(choice.song?.id ?? 'none') : null;
+  root.querySelectorAll('[data-lastfm-undo]').forEach((button) => {
+    const key = button.getAttribute('data-lastfm-undo');
+    // The pressed Undo leaves; the keyboard stays at the song it stood beside.
+    if (key !== chosen && button === document.activeElement) (key === 'none' ? none : button.previousElementSibling).focus({ preventScroll: true });
+    button.hidden = key !== chosen;
+    window.ButtonComponent.setDisabled(button, lastfmMatches.saving.has(finder.item.id));
+  });
 }
 
 // The song's row (or "Not in my library", with no song) pressed: chosen, or, when it is the choice already, undone.
@@ -506,15 +558,15 @@ async function chooseLastfmSong(songId) {
   const undo = Boolean(choice) && (choice.song?.id ?? null) === songId;
   lastfmMatches.saving.add(id);
   showLastfmChoice(finder, undo ? null : { song: songId === null ? null : { id: songId } });
+  let reply = null;
   try {
-    const reply = await requestLastfmMatches(`matches/${id}/choice`, undo ? { method: 'DELETE' } : { method: 'PUT', body: { song_id: songId } });
-    applyLastfmChoice(finder, reply);
+    reply = await requestLastfmMatches(`matches/${id}/choice`, undo ? { method: 'DELETE' } : { method: 'PUT', body: { song_id: songId } });
   } catch (error) {
-    showLastfmChoice(finder, finder.item.choice);
     showLastfmFailure(error);
-  } finally {
-    lastfmMatches.saving.delete(id);
   }
+  lastfmMatches.saving.delete(id);
+  if (reply) applyLastfmChoice(finder, reply);
+  else showLastfmChoice(finder, finder.item.choice);
 }
 
 // Only the name's own rows and the numbers change; every other row stays as it is.
@@ -551,7 +603,7 @@ function applyLastfmChoice(finder, { item: saved, summary }) {
 
 function lastfmSectionOf(item) {
   return { other_version: 'version', several_recordings: 'split', artist_not_in_library: 'none', song_not_in_library: 'none',
-    similar_title: 'need', same_title: 'need', related_artist: 'need' }[item.reason] || '';
+    similar_title: 'need', same_title: 'need', wrong_album: 'need', related_artist: 'need' }[item.reason] || '';
 }
 
 // ---- Events, from the page's own click and input handlers ----
@@ -561,12 +613,14 @@ function handleLastfmMatchesClick(event) {
   if (!view) return false;
   const pressed = (attribute) => event.target.closest(`[${attribute}]`);
   const song = pressed('data-lastfm-song');
+  const undo = pressed('data-lastfm-undo');
   const retry = pressed('data-lastfm-retry');
   const toggle = event.target.closest('[data-utility-section-toggle^="lastfm:"]');
   // The whole row opens and closes its songs, not only the looking glass.
   const row = pressed('data-lastfm-find')?.closest('[data-lastfm-row]')
     || (event.target.closest('button, input, .lastfm-finder') ? null : pressed('data-lastfm-row'));
-  if (song || pressed('data-lastfm-none')) void chooseLastfmSong(song ? Number(song.getAttribute('data-lastfm-song')) : null);
+  if (undo) void chooseLastfmSong(lastfmMatches.finder.item.choice?.song?.id ?? null);
+  else if (song || pressed('data-lastfm-none')) void chooseLastfmSong(song ? Number(song.getAttribute('data-lastfm-song')) : null);
   else if (toggle) toggleLastfmSection(toggle);
   else if (retry) void loadLastfmPage(retry.getAttribute('data-lastfm-retry'));
   else if (row) toggleLastfmFinder(row);

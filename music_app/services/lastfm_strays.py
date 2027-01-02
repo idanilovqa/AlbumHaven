@@ -7,7 +7,7 @@ connected with the album's, or list the album less than the album's own artist d
 own; and the page must list the album's songs."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,7 +51,7 @@ class Listing:
     # The library's artist family joins the two, or the page's artist plays on an album of the title: a song on a
     # compilation says nothing of an album of that name of its own.
     related: bool = False
-    # The library files this very album under the page's artist.
+    # The library files this very album under the page's artist, or has that artist play most of it.
     sure: bool = False
     # Songs of these titles the page's artist has on other albums here.
     elsewhere: frozenset[str] = field(default_factory=frozenset)
@@ -179,7 +179,7 @@ def divided(albums: Sequence[Mapping[str, Sequence[int]]]) -> list[dict[str, int
 def apply_strays(strays: tuple[Sequence[Stray], Sequence[Stray]], tracks: dict[str, tuple[int, int | None]],
                  albums: dict[str, int]) -> None:
     """Adds what the artist gets to its track and album counts, and takes the songs of others' albums out of what its
-    pages list. A song left with none keeps its entry: nobody has to look it up."""
+    pages list. A song left with none keeps its entry, and is looked up by itself."""
     gained, given = strays
     for item in gained:
         albums[item.album_key] = albums.get(item.album_key, 0) + item.plays
@@ -210,7 +210,9 @@ def _find(connection: Any, artist_id: int, library_id: int, name: str,
         held = albums.get(key) or Album(title, key, frozenset(), frozenset())
         albums[key] = Album(held.title, key, held.songs | {song for song, _by in songs[album_id]},
                             held.own_songs | {song for song, by in songs[album_id] if by in (None, artist_id)})
-        players[key] |= {by for _song, by in songs[album_id] if by not in (None, artist_id)}
+        of_players = Counter(by for _song, by in songs[album_id] if by not in (None, artist_id))
+        players[key] |= of_players.keys()
+        filed[key] |= {by for by, played in of_players.items() if played >= LISTED_PART * len(songs[album_id])}
     for row in connection.execute("select id, artist_id from library.local_albums where id = any(%s)"
                                   " and artist_id <> %s", (ids["albums"], artist_id)).fetchall():
         filed[titles[row["id"]][1]].add(row["artist_id"])

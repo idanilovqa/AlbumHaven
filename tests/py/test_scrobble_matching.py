@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from music_app.services.audio_fingerprint import same_recording
 from music_app.services.scrobble_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
 
 T = 1_700_000_000
@@ -192,6 +193,28 @@ def test_copies_share_an_estimate_and_do_not_weaken_their_albums_part():
     assert counts[11] == SongPlays(0, 5)
 
 
+def test_a_title_on_two_discs_is_the_one_on_the_disc_the_sitting_was_of_even_out_of_order():
+    songs = [LocalSong(1, 10, ("Artist",), "Song", "Album", 1, 1, 300.0), LocalSong(2, 20, ("Artist",), "Song", "Other", 1, 1, 240.0),
+             *[LocalSong(10 + n, 10, ("Artist",), f"Road {n}", "Album", 1, 5 + n, 200.0) for n in range(3)],
+             *[LocalSong(20 + n, 20, ("Artist",), f"Shore {n}", "Other", 1, 5 + n, 200.0) for n in range(3)]]
+    matches = _match(songs, (T, "Artist", "Shore 2", ""), (T + 300, "Artist", "Song", ""), (T + 600, "Artist", "Shore 0", ""),
+                     (T + 90_000, "Artist", "Road 1", ""), (T + 90_300, "Artist", "Road 0", ""), (T + 90_600, "Artist", "Song", ""),
+                     (T + 900_000, "Artist", "Song", ""))
+    assert [(match.song_id, match.evidence) for match in matches][1] == (2, "neighbours")
+    assert matches[5].song_id == 1
+    assert matches[6].song_id is None
+
+
+def test_an_estimate_sits_among_the_plays_of_the_songs_on_its_own_disc():
+    # One album, two discs: the first is played daily, the bonus disc twice. Both hold "Song".
+    songs = [LocalSong(1, 10, ("Artist",), "Song", "Album", 1, 1, 300.0), LocalSong(2, 10, ("Artist",), "Song", "Album", 2, 1, 240.0),
+             *[LocalSong(10 + n, 10, ("Artist",), f"Road {n}", "Album", 1, 2 + n, 200.0) for n in range(3)],
+             *[LocalSong(20 + n, 10, ("Artist",), f"Shore {n}", "Album", 2, 2 + n, 200.0) for n in range(3)]]
+    placed = [match for n in range(3) for match in _placed(10 + n, 40) + _placed(20 + n, 2)]
+    counts = PlayMatcher(songs).count_plays(placed + [Match("ambiguous", None, 10, (1, 2))] * 84)
+    assert (counts[1], counts[2]) == (SongPlays(0, 80), SongPlays(0, 4))
+
+
 def test_another_recording_in_a_second_edition_stays_another_song():
     [match] = _match(_two_editions(300.0), (T, "Artist", "Song", "Album"))
     assert (match.song_id, match.candidates) == (None, (2, 5))
@@ -301,7 +324,7 @@ def test_a_song_played_from_an_album_the_library_lacks_is_the_artists_only_song_
 
 
 def test_a_live_album_or_an_album_with_one_shared_title_is_not_a_repeat():
-    # Its songs are other versions of the library's.
+    # Its songs are other takes, which the library lacks: they count on the studio ones until it has them.
     assert _learned(FIRST, _sent_as("Artist", ["Second Song", "Third Song"], "Live in Town")) == [
         ("other_version", 2), ("other_version", 3)]
     assert _learned(FIRST + OTHER, _sent_as("Artist", ["Overture", "Unknown", "Unheard"], "Missing Album"))[0] == (
@@ -435,6 +458,41 @@ def test_a_new_recording_of_a_whole_album_keeps_its_own_counts():
     assert PlayMatcher(first + again).recording(11) == 11
 
 
+@pytest.mark.parametrize("held, sent", [("'74", "'74"), ("I Hold the Lantern High", "I Hold the Lantern High"),
+                                        ("Tie Your Lantern Down", "Tie You Lantern Down")])
+def test_a_live_albums_song_counts_on_the_studio_one_whatever_its_name_is_made_of(held, sent):
+    [match] = _match([LocalSong(1, 10, ("Artist",), held, "First", None, 2, 340.0)], (T, "Artist", sent, "Live at the Pier CD1"))
+    assert (match.song_id, match.evidence) == (1, "other_version")
+
+
+def test_a_title_an_old_tag_cut_off_is_the_played_one_on_the_album_the_play_names():
+    songs = [LocalSong(1, 10, ("Artist",), "Instrumental (Lantern Tide / D", "Pier Nights - Live", None, 5, 209.0),
+             LocalSong(2, 11, ("Artist",), "Lantern Tide (Deep Harbour)", "Elsewhere", None, 6, 209.0),
+             LocalSong(3, 10, ("Artist",), "Other Song", "Pier Nights - Live", None, 6, 300.0)]
+    [match] = _match(songs, (T, "Artist", "Instrumental (Lantern Tide / Deep Harbour)", "Pier Nights - Live"))
+    assert match.song_id == 1
+
+
+def test_a_short_name_with_another_word_is_another_song():
+    [match] = _match([LocalSong(1, 10, ("Artist",), "Flight", "First", None, 2, 340.0)], (T, "Artist", "Fight", "Live at the Pier"))
+    assert match.song_id is None
+
+
+def test_an_album_named_with_an_ordinal_is_the_one_named_with_its_number():
+    songs = [LocalSong(1, 10, ("Artist",), "Song", "Keeper of the Seven Lamps, Pt. 2", None, 2, 280.0),
+             LocalSong(2, 11, ("Artist",), "Song", "Elsewhere", None, 2, 262.0)]
+    [match] = _match(songs, (T, "Artist", "Song", "Keeper of Seventh Lamps, Pt 2"))
+    assert match.song_id == 1
+
+
+@pytest.mark.parametrize("sent, album", [("Song - Live - 1991", "Elsewhere"), ("Song - 2012 - Remaster", "Elsewhere"),
+                                         ("Song - Mono", "Elsewhere"), ("Song (Somebody cover)", "Elsewhere"),
+                                         ("Song (Radio Edit)", "Song")])
+def test_a_version_the_library_lacks_counts_on_the_one_it_has_however_its_note_is_written(sent, album):
+    [match] = _match([LocalSong(1, 10, ("Artist",), "Song", "First", None, 2, 340.0)], (T, "Artist", sent, album))
+    assert (match.song_id, match.evidence) == (1, "other_version")
+
+
 def test_a_play_is_of_the_albums_own_disc_and_not_of_a_labelled_bonus_disc_with_the_same_titles():
     songs = [LocalSong(1, 10, ("Artist",), "Song", "First", None, 2, 340.0, folder="First"),
              LocalSong(2, 10, ("Artist",), "Song", "First", None, 2, 390.0, folder="CD2 (instrumental)")]
@@ -517,10 +575,7 @@ def test_a_version_the_library_lacks_counts_on_the_one_it_has_until_it_is_there(
     assert [(match.song_id, match.evidence) for match in matches[:2]] == [(1, "other_version")] * 2
     # Another song is never offered, nor is a name that many pieces share.
     assert [match.song_id for match in matches[2:]] == [None, None]
-    # Of two copies of one recording, the original album's stands for it.
-    copies = [replace(held[1], id=5, duration=354.0), replace(held[0], id=6)]
-    assert PlayMatcher(copies).match_plays(plays[:1])[0].song_id == 6
-    # With the album there, its plays are its own.
+    # With the album there, its plays leave the studio song for it.
     live = LocalSong(4, 30, ("Artist",), "Long Song", "Live in Town", 1, 5, 330.0, year=1979)
     matches = PlayMatcher([*held, live]).match_plays(plays)
     assert [match.song_id for match in matches[:2]] == [4, 1]
@@ -699,6 +754,26 @@ def test_what_two_songs_sound_like_decides_after_musicbrainz_and_before_their_le
     assert (PlayMatcher(songs).recording(2) == 1) is same
 
 
+@pytest.mark.parametrize("album, same", [("Collected", True), ("First (Instrumental)", False)])
+def test_songs_that_sound_nearly_alike_are_one_when_as_long_unless_an_album_calls_itself_another_version(album, same):
+    first = _sound(1)
+    nearly = bytes(value ^ 0x10 for value in first)
+    songs = [LocalSong(1, 10, ("Artist",), "Harbour", "First", 1, 1, 240.0, fingerprint=first),
+             LocalSong(2, 20, ("Artist",), "Harbour", album, 1, 5, 240.0, fingerprint=nearly)]
+    assert same_recording(first, nearly) is None
+    assert (PlayMatcher(songs).recording(2) == 1) is same
+
+
+def test_an_editions_longer_song_that_sounds_different_is_another_recording():
+    def edition(first_id, album_id, sound, length):
+        return [LocalSong(first_id + place, album_id, ("Artist",), title, "First", 1, place + 1, seconds, fingerprint=heard)
+                for place, (title, seconds, heard) in enumerate((
+                    ("Overture", 200.0, b""), ("Second Song", 210.0, b""), ("Harbour", length, _sound(sound))))]
+    for sound, same in ((1, True), (2, False)):
+        matcher = PlayMatcher([*edition(1, 10, 1, 240.0), *edition(11, 20, sound, 300.0)])
+        assert (matcher.recording(13) == 3) is same
+
+
 def test_only_songs_sharing_a_title_need_their_sound_and_only_where_musicbrainz_does_not_know_them():
     def song(song_id, title, recording="", artist="Artist"):
         return LocalSong(song_id, song_id * 10, (artist,), title, f"Album {song_id}", 1, 1, 240.0, recording)
@@ -724,3 +799,19 @@ def test_a_love_under_another_credit_marks_the_song_its_plays_are_of():
     matcher.learn_names(plays)
     assert [match.song_id for match in matcher.match_plays(plays)] == [2, 3]
     assert matcher.loved_songs("A Singer", "Second Song") == (2,)
+
+
+@pytest.mark.parametrize("sent, album, songs", [
+    ("Second Song / Third Song", "First", (2, 3)), ("Second Song/Third Song", "First", (2, 3)),
+    ("Second Song / Third Song", "", (2, 3)),
+    # Not neighbours, not on the album named, or one part the library lacks: no combined play.
+    ("Overture / Third Song", "First", None), ("Second Song / Third Song", "Other", None),
+    ("Second Song / Fourth Song", "First", None)])
+def test_two_songs_sent_as_one_title_count_the_play_on_each_when_they_follow_each_other(sent, album, songs):
+    matcher = PlayMatcher(FIRST + OTHER)
+    [match] = matcher.match_plays([Play(T, "Artist", sent, album)])
+    if songs is None:
+        assert match.evidence != "combined"
+        return
+    assert (match.evidence, match.song_id, match.candidates) == ("combined", songs[0], songs)
+    assert matcher.count_plays([match]) == {song_id: SongPlays(1, 0) for song_id in songs}

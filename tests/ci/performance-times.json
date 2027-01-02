@@ -177,7 +177,7 @@
   "search-all-artists-local-managed-chrome.jumpScrollVisibleCoversMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 390, "graceMs": 188, "hardCeilingMs": 578 } },
   "search-all-artists-local-managed-chrome.bi2SelectionMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 100, "graceMs": 58, "hardCeilingMs": 158 } },
   "search-all-artists-local-managed-chrome.bi2GalleryReadyMs": { "local": { "targetMs": 25, "graceMs": 200, "hardCeilingMs": 225 }, "ci": { "targetMs": 15, "graceMs": 46, "hardCeilingMs": 61 } },
-  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 170, "graceMs": 79, "hardCeilingMs": 249 } },
+  "utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 170, "graceMs": 79, "hardCeilingMs": 249 } },
     "utility-problematic-files-isolated-postgres.problematicReadyMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 450, "graceMs": 222, "hardCeilingMs": 672 } },
     "utility-problematic-files-isolated-postgres.problematicCachedEnterMs": { "local": { "targetMs": 175, "graceMs": 200, "hardCeilingMs": 375 }, "ci": { "targetMs": 80, "graceMs": 47, "hardCeilingMs": 127 } },
     "utility-problematic-files-isolated-postgres.problematicCachedExitMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 100, "graceMs": 47, "hardCeilingMs": 147 } },
@@ -210,7 +210,7 @@
     "local": { "targetMs": 390, "graceMs": 200, "hardCeilingMs": 590 },
     "ci": { "targetMs": 390, "graceMs": 192, "hardCeilingMs": 582 }
   },
-  "utility-problematic-files-isolated-postgres.coldFirstVisibleMs": {
+  "utility-problematic-files-isolated-postgres.firstOpenVisibleMs": {
     "local": { "targetMs": 320, "graceMs": 200, "hardCeilingMs": 520 },
     "ci": { "targetMs": 320, "graceMs": 160, "hardCeilingMs": 480 }
   },

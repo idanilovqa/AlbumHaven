@@ -1028,11 +1028,11 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
   },
   expectations: [
     {
-      key: 'coldProblematicApiMs',
+      key: 'firstOpenProblematicApiMs',
       checkpointKey: 'problematic-files-cold-api',
-      metricPath: 'coldProblematicApiMs',
+      metricPath: 'firstOpenProblematicApiMs',
       units: 'ms',
-      description: 'The bounded cold Problematic Files API targets one second and must remain within the 1200 ms hard ceiling.',
+      description: 'The API answer of the first Problematic Files open of a page targets one second and must remain within the 1200 ms hard ceiling.',
       // Historical 15-row HTTP-probe timings are retained in the benchmark notes;
       // native fetch timing on the 706-row fixture has no established baseline.
       observedBaseline: null,
@@ -1042,11 +1042,11 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       maxAllowed: 1200,
     },
     {
-      key: 'coldFirstVisibleMs',
+      key: 'firstOpenVisibleMs',
       checkpointKey: 'problematic-files-cold-first-visible-observed',
-      metricPath: 'coldFirstVisibleMs',
+      metricPath: 'firstOpenVisibleMs',
       units: 'ms',
-      description: 'The first detail of a cold Problematic Files open should be visible within its budget of the click.',
+      description: 'The first detail of the first Problematic Files open of a page should be visible within its budget of the click.',
       // Not judged before this row existed.
       observedBaseline: null,
       observedRange: { min: null, max: null },

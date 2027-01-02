@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+import logging
 from typing import Any
 
 from music_app.services.postgres_connections import leased_connection as _leased_connection
+from music_app.services.stored_secrets import SEALED_PREFIX, SecretBox, StoredSecretUnavailable
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
     import psycopg
@@ -36,6 +38,7 @@ class LastfmPostgresAdapter:
     ) -> None:
         self._database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
         self._connect = connect or _connect
+        self.session_keys = lastfm_session_key_box(config)
 
     def load_settings(self, *, account_id=None) -> dict[str, object]:
         if account_id is not None:
@@ -46,7 +49,7 @@ class LastfmPostgresAdapter:
             row = _first_row(connection.execute(_load_lastfm_settings_sql()))
         if row is None:
             return {}
-        return _settings_from_row(row)
+        return _settings_from_row(row, self.session_keys)
 
     def save_settings(self, settings: dict[str, object], *, account_id=None) -> dict[str, object]:
         if account_id is not None:
@@ -79,7 +82,7 @@ class LastfmPostgresAdapter:
                         _upsert_lastfm_session_sql(),
                         (
                             username,
-                            session_key,
+                            self.session_keys.seal(session_key, owner=username),
                             _jsonb(
                                 {
                                     "source": _SETTINGS_SOURCE,
@@ -93,6 +96,26 @@ class LastfmPostgresAdapter:
                 else:
                     connection.execute(_deactivate_lastfm_sessions_sql())
         return settings
+
+    def seal_saved_session_keys(self) -> int:
+        """Encrypts the session keys saved before the server had a key; how many there were. One row per account."""
+        if not self.session_keys.available:
+            return 0
+        with self._connect_to_database() as connection:
+            with _transaction(connection):
+                rows = connection.execute(
+                    """select id, provider_username, session_key_encrypted from integration.lastfm_sessions
+                       where session_key_encrypted is not null and not starts_with(session_key_encrypted, %s)
+                       for update""",
+                    (SEALED_PREFIX,),
+                ).fetchall()
+                for row in rows:
+                    connection.execute(
+                        "update integration.lastfm_sessions set session_key_encrypted = %s where id = %s",
+                        (self.session_keys.seal(row["session_key_encrypted"], owner=_text(row["provider_username"])),
+                         row["id"]),
+                    )
+        return len(rows)
 
     def load_sync_state(self) -> dict[str, object]:
         state = _empty_sync_state()
@@ -284,7 +307,11 @@ def _source_payload(value: object) -> object:
     return value
 
 
-def _settings_from_row(row: object) -> dict[str, object]:
+def lastfm_session_key_box(config: Mapping[str, object]) -> SecretBox:
+    return SecretBox(config, "lastfm-session-key")
+
+
+def _settings_from_row(row: object, session_keys: SecretBox) -> dict[str, object]:
     payload = _row_mapping(
         row,
         (
@@ -313,7 +340,11 @@ def _settings_from_row(row: object) -> dict[str, object]:
     if username:
         settings["username"] = username
     if session_key:
-        settings["session_key"] = session_key
+        try:
+            settings["session_key"] = session_keys.unseal(session_key, owner=username)
+        except StoredSecretUnavailable as error:
+            # Not connected, so waiting listens stay queued and the account can connect again.
+            logging.getLogger(__name__).error("A Last.fm connection cannot be read: %s", error)
     if connected_at:
         settings["connected_at"] = connected_at
     if timezone_name:

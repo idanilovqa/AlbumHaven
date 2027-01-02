@@ -15,7 +15,8 @@ MOST_KEYS = 100
 
 def read_gallery_listens(config: Any, library_id: int, album_ids: Sequence[int],
                          artists: Sequence[str]) -> dict[str, Any]:
-    """`albums` by album id and `artists` by the name asked for, each {plays, estimated}; one without a stored
+    """`albums` by album id and `artists` by the name asked for, each {plays, estimated}, an artist
+    also `pages`: the names its plays are read from on Last.fm, the most played first; one without a stored
     number is left out: unknown, never zero. `available` is false on a server that reads nothing from Last.fm."""
     if not catalogue_refresh_enabled(config):
         return {"available": False, "albums": {}, "artists": {}}
@@ -25,12 +26,16 @@ def read_gallery_listens(config: Any, library_id: int, album_ids: Sequence[int],
     names = {name: local_inventory_identity_key(name) for name in artists}
     with leased_connection(database_url(config)) as connection:
         rows = connection.execute(
-            """select 'album' as kind, album.id::text as key, everyone.plays, everyone.estimated
+            """select 'album' as kind, album.id::text as key, everyone.plays, everyone.estimated, null::text[] as pages
                from unnest(%(album_ids)s::bigint[]) as asked(id)
                join library.local_albums album on album.id = asked.id and album.library_id = %(library_id)s
                join integration.lastfm_popularity everyone on everyone.kind = 'album' and everyone.local_id = album.id
                union all
-               select 'artist', artist.artist_key, everyone.plays, everyone.estimated
+               select 'artist', artist.artist_key, everyone.plays, everyone.estimated,
+                      array(select page.name from integration.lastfm_artist_page_links link
+                            join integration.lastfm_artist_pages page on page.id = link.page_id
+                            where link.artist_id = artist.id and link.counted and not page.missing
+                            order by page.plays desc nulls last, page.name)
                from unnest(%(artist_keys)s::text[]) as asked(artist_key)
                join library.local_artists artist
                  on artist.library_id = %(library_id)s and artist.artist_key = asked.artist_key
@@ -38,7 +43,8 @@ def read_gallery_listens(config: Any, library_id: int, album_ids: Sequence[int],
                  on everyone.kind = 'artist' and everyone.local_id = artist.id""",
             {"album_ids": sorted(set(album_ids)), "library_id": library_id,
              "artist_keys": sorted(set(names.values()))}).fetchall()
-    found = {(row["kind"], row["key"]): {"plays": row["plays"], "estimated": row["estimated"]} for row in rows}
+    found = {(row["kind"], row["key"]): {"plays": row["plays"], "estimated": row["estimated"],
+                                         **({"pages": row["pages"]} if row["kind"] == "artist" else {})} for row in rows}
     return {
         "available": True,
         "albums": {str(album_id): found["album", str(album_id)] for album_id in album_ids

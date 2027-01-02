@@ -1222,6 +1222,50 @@ test('the desktop side bar waits for an open modal to close before its idle coll
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true, 'it collapses once nothing is open');
 });
 
+test('the gallery is held behind big overlays until the last is closed, and its scroll bar is measured once', () => {
+  const { context } = loadHelper({ isMobile: false });
+  const overlays = Object.fromEntries(['track-modal', 'image-lightbox', 'app-form-modal', 'non-album-modal', 'app-confirm-modal'].map(id => [id, { hidden: true, classList: createClassList() }]));
+  let measured = 0;
+  const gallery = { classList: createClassList(), clientWidth: 990, get offsetWidth() { measured += 1; return 1000; } };
+  const getElementById = context.document.getElementById;
+  context.document.getElementById = id => (id === 'albums-scroll' ? gallery : overlays[id] || getElementById(id));
+  let changed = null;
+  context.MutationObserver = class {
+    constructor(callback) { changed = callback; }
+    observe() {}
+  };
+  const show = (id, open) => { overlays[id].hidden = !open; changed(); };
+  const held = () => gallery.classList.contains('is-behind-overlay');
+  context.syncArtistsDrawerVisibility();
+  assert.equal(held(), false);
+
+  show('track-modal', true);
+  assert.equal(held(), true);
+  assert.equal(gallery.classList.contains('has-scroll-bar'), true);
+  show('image-lightbox', true);
+  show('image-lightbox', false);
+  assert.equal(held(), true, 'Album Details is still open');
+  assert.equal(measured, 1, 'an overlay over another one measures nothing');
+  show('app-confirm-modal', true);
+  show('track-modal', false);
+  assert.equal(held(), true, 'Album Details closed under a confirmation that is still up');
+  show('app-confirm-modal', false);
+  assert.equal(held(), false);
+  assert.equal(measured, 1, 'closing measures nothing');
+
+  show('non-album-modal', true);
+  assert.equal(held(), true, 'the Loose Tracks page');
+  show('non-album-modal', false);
+
+  overlays['app-form-modal'].classList.add('app-form-anchored');
+  show('app-form-modal', true);
+  assert.equal(held(), false, 'a form anchored to its control leaves the gallery free');
+  overlays['app-form-modal'].classList.remove('app-form-anchored');
+  show('app-form-modal', false);
+  show('app-form-modal', true);
+  assert.equal(held(), true, 'the same form as a window');
+});
+
 test('every search-results marker uses the selection accent, falling back to the player colour', () => {
   const cssRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css');
   const chrome = fs.readFileSync(path.join(cssRoot, 'app-chrome.css'), 'utf8');

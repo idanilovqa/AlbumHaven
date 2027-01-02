@@ -14,8 +14,8 @@ from functools import lru_cache
 from typing import Protocol
 
 from music_app.services.song_names import (
-    NUMBER_SIGN, OTHER_RECORDING, SAME_SPELLING, album_key, alike, artist_key, numbers_in, other_title_keys, plain_titles,
-    plain_words, title_key)
+    NUMBER_SIGN, OTHER_RECORDING, SAME_SPELLING, album_key, alike, artist_key, name_key, numbers_in, other_title_keys,
+    plain_titles, plain_words, title_key)
 
 # Within the album a source names, a title this close is that album's song.
 LOOSE_SPELLING = 0.72
@@ -41,19 +41,23 @@ _FOLDED = [(re.compile(pattern), plain) for pattern, plain in (
     ("shch|sch", "sh"), ("kh", "h"), ("ph", "f"), ("ck", "k"), ("tz|cz", "ts"), ("x", "ks"), ("w", "v"), ("[jy]", "i"),
     (r"(\w)\1+", r"\1"))]
 _MOVEMENT = re.compile(r"^[ivxlc]+ |^\d+ |\b(?:allegro|adagio|andante|largo|presto|allegretto|vivace|moderato|finale)\b")
+# A movement by its number ("III. Allegro", "2: Largo") or its tempo. "I Want You" and "7 Seas" are songs.
+_NUMBERED_MOVEMENT = re.compile(r"^\s*(?:[IVXLC]+|\d+)\s*[.:)]\s")
+_TEMPO = re.compile(r"\b(?:allegro|adagio|andante|largo|presto|allegretto|vivace|moderato|finale)\b")
 # Words a title gains or loses without becoming another title.
 LITTLE_WORDS = frozenset("the a an o oh".split())
-# What a title says beside its name about the version: "(Radio Edit)", " - Live", "[feat. Somebody]".
+# What a title says beside its name about the version: "(Radio Edit)", " - Live", " - Live - 1991", " - 2012 - Remaster",
+# "[feat. Somebody]".
 _VERSION_NOTE = re.compile(
-    r"\s*(?:[(\[][^)\]]*\b{0}\b[^)\]]*[)\]]|\s-\s[^-]*\b{0}\b[^-]*$)".format(
+    r"\s*(?:[(\[][^)\]]*\b{0}\b[^)\]]*[)\]]|(?:\s-\s\d{{4}})?\s-\s{1}\b{0}\b{1}(?:\s-\s\d{{4}})?$)".format(
         r"(?:live|version|edit|re-?mix(?:ed)?|mix|re-?master(?:ed)?|demo|acoustic|instrumental|unplugged|feat|ft|bonus"
-        r"|концерт\w*|акусти\w*)"), re.I)
+        r"|mono|stereo|cover|концерт\w*|акусти\w*|бонус\w*)", r"(?:(?!\s-\s).)*"), re.I)
 # Names many pieces share: two of them by one artist need not be one song.
 _COMMON_NAMES = frozenset(
     "intro outro overture prologue epilogue prelude interlude finale opening ending reprise introduction credits end"
     " main title titles theme suite untitled part".split())
 # What stands in for an artist on a collection.
-_NO_ONE = frozenset(("various artists", "various", "va", "v a"))
+NO_ONE = frozenset(("various artists", "various", "va", "v a"))
 # Written either way in one alphabet.
 _ONE_LETTER = str.maketrans("ёЁ", "еЕ")
 _OTHER_CUT = re.compile(r"\b(?:mix|edit|extended)\b", re.I)
@@ -61,7 +65,7 @@ _BESIDE_TITLE = re.compile(r"[(\[][^)\]]*[)\]]?|\s-\s.*$|\b(?:remix|mix|edit|dem
 _QUOTED = re.compile(r"[\"«“„]([^\"«»“”„]{4,})[\"»”“]")
 _SAME_MARK = {"акуст": "acous", "конце": "live"}
 _AFTER_ARTIST = re.compile(r":\s+|\s+[-–—]\s+")
-_JOINT = re.compile(r"\s+(?:feat|ft|featuring|with|vs|and|und|et|y|e|i)\.?\s+|\s*[&,/;+()\[\]]\s*", re.I)
+_JOINT = re.compile(r"\s+(?:feat|ft|featuring|with|vs|and|und|et|y|e|i|и)\.?\s+|\s*[&,/;+()\[\]]\s*", re.I)
 # Words an album name gains or loses between releases and sources.
 _PLAIN_ALBUM_WORDS = frozenset(
     "the a an of from and in to by ost original motion picture soundtrack score music film movie game tv series season"
@@ -107,6 +111,11 @@ def same_artist(left: str, right: str) -> bool:
                for one in names[0] for other in names[1])
 
 
+def stands_for_many(artist: str) -> bool:
+    """Whether the name ("Various", "V.A.") says only that a collection is by several artists."""
+    return name_key(artist) in NO_ONE
+
+
 def credited_artists(name: str) -> tuple[str, ...]:
     """The artists a joint credit names; none for a single one."""
     parts = tuple(dict.fromkeys(part.strip() for part in _JOINT.split(name) if part and len(part.strip()) > 1))
@@ -125,8 +134,12 @@ def title_words(title: str) -> str:
 def song_name(title: str) -> str:
     """The words that name the song in any version of it; empty for a name that many pieces share."""
     bare = _VERSION_NOTE.sub("", title).strip()
-    telling = [word for word in title_key(bare).split() if word not in LITTLE_WORDS and not word.isdigit()]
-    return "" if _MOVEMENT.search(title_key(bare)) or _COMMON_NAMES.issuperset(telling) else title_words(bare)
+    key = title_key(bare)
+    words = [word for word in key.split() if word not in LITTLE_WORDS]
+    telling = [word for word in words if not word.isdigit()]
+    # A number alone names a song ("'39"); a shared name with its number ("Part 2") does not.
+    shared = _COMMON_NAMES.issuperset(telling) and bool(telling or not words)
+    return "" if _NUMBERED_MOVEMENT.search(bare) or _TEMPO.search(key) or shared else title_words(bare)
 
 
 def _nearly_same_artist(left: str, right: str) -> bool:
@@ -281,7 +294,7 @@ class SongIdentity:
 
     def _is_collection(self, album_id: int) -> bool:
         artists = {artist_key(name) for song in self._albums[album_id] for name in song.artists}
-        return len(artists) > 2 or self._albums[album_id][0].collection or not artists.isdisjoint(_NO_ONE)
+        return len(artists) > 2 or self._albums[album_id][0].collection or not artists.isdisjoint(NO_ONE)
 
     def find(self, artist: str, title: str, album: str = "", heard: Sequence[int] = (),
              distinct: Callable[[Sequence[Song]], Sequence[Song]] = lambda songs: songs) -> Identified | None:

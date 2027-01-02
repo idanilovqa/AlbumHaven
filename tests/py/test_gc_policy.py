@@ -7,14 +7,25 @@ from music_app.services import gc_policy
 from music_app.services.scan_cache_persistence import ScanCacheReadStopped
 
 
-def test_freezing_start_up_objects_collects_first_then_moves_every_survivor_out_of_later_passes(monkeypatch):
-    calls = []
-    monkeypatch.setattr(gc_policy.gc, "collect", lambda: calls.append("collect") or 0)
-    monkeypatch.setattr(gc_policy.gc, "freeze", lambda: calls.append("freeze"))
-    monkeypatch.setattr(gc_policy.gc, "get_freeze_count", lambda: 1234)
+def test_freezing_start_up_objects_runs_no_collector_pass_because_requests_are_served_meanwhile():
+    passes = []
 
-    assert gc_policy.freeze_startup_objects() == 1234
-    assert calls == ["collect", "freeze"]
+    def note(phase, info):
+        if phase == "start":
+            passes.append(info["generation"])
+
+    thresholds = gc.get_threshold()
+    gc.collect()
+    gc.set_threshold(0)  # no pass by itself: one that runs was asked for
+    gc.callbacks.append(note)
+    try:
+        frozen = gc_policy.freeze_startup_objects()
+        assert passes == []
+        assert frozen == gc.get_freeze_count() > 0
+    finally:
+        gc.callbacks.remove(note)
+        gc.set_threshold(*thresholds)
+        gc.unfreeze()
 
 
 def test_a_frozen_object_is_skipped_by_full_collections():

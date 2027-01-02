@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { compare, formatComparison, unlimited, valuesOfRun } = require('../../scripts/ci/performance-reported-values.cjs');
+const { compare, formatComparison, unlimited, valuesOfRun, withStampDelays } = require('../../scripts/ci/performance-reported-values.cjs');
 
 const row = (key, actual, hardCeiling = 100) => ({ key, metricId: `target.${key}`, actual, units: 'ms', hardCeiling });
 
@@ -31,6 +31,51 @@ test('a value without a limit that got much slower is listed, though the run is 
   assert.deepEqual(outliers.map(({ id, value, largest, judged, small }) => ({ id, value, largest, judged, small })),
     [{ id: 'targetLocal: pressP95Ms', value: 528.8, largest: 21.5, judged: false, small: false }]);
   assert.match(formatComparison('3', { outliers, unknown: [] }, ['1', '2']), /\| targetLocal: pressP95Ms \| 528\.8 \| 24\.6 \| 21\.5, 21\.4 \| NONE \|/u);
+});
+
+test('each value is printed with the processor it was measured on, a run without that record with none', (t) => {
+  const on = (model, value) => {
+    const directory = runWith(t, { raw: { pressMs: value } });
+    if (model) fs.writeFileSync(path.join(directory, 'performance-result-target-1', 'ci-job.json'), JSON.stringify({ machine: { before: { model } } }));
+    return valuesOfRun(directory);
+  };
+  const others = [on('INTEL(R) XEON(R) PLATINUM 8573C', 21.5), on('AMD EPYC 7763 64-Core Processor', 30), on(null, 28)];
+  const text = formatComparison('3', compare(on('AMD EPYC 9V74 80-Core Processor', 298.3), others), ['1', '2', '4']);
+  assert.match(text, /\| 298\.3 \(EPYC 9V74\) \| 9\.9 \| 21\.5 \(XEON 8573C\), 30 \(EPYC 7763\), 28 \|/u);
+});
+
+test('a value of an older run is compared under the name it has today', (t) => {
+  const renamed = { 'target.coldMs': 'target.firstMs' };
+  const usual = valuesOfRun(runWith(t, { raw: { coldMs: 20 }, rows: [row('coldMs', 20)] }), { renamed });
+  const run = valuesOfRun(runWith(t, { raw: { firstMs: 200 }, rows: [row('firstMs', 200)] }), { renamed });
+  const { outliers, unknown } = compare(run, [usual]);
+  assert.deepEqual([outliers.map(({ id, before }) => [id, before]), unknown], [[['target.firstMs', [20]]], []]);
+});
+
+test('an outlier is printed with how late the log was stamped while its clock ran', (t) => {
+  const run = valuesOfRun(runWith(t, {
+    rows: [{ ...row('openMs', 300), checkpointKey: 'open' }], raw: { otherMs: 400 },
+    checkpoints: [{ key: 'open', timingMs: 300, recordedAt: '2026-01-01T00:00:10.000Z' }],
+  }));
+  const { outliers } = compare(run, [valuesOfRun(runWith(t, { rows: [row('openMs', 100)], raw: { otherMs: 100 } }))]);
+  const at = Date.parse('2026-01-01T00:00:10.000Z');
+  const delays = [{ at: at - 5000, delayMs: 90 }, { at: at - 200, delayMs: 21 }, { at: at - 100, delayMs: 13 }, { at, delayMs: 2 }];
+  const text = formatComparison('2', { outliers: withStampDelays(outliers, run.clocks, () => delays), unknown: [] }, ['1']);
+  assert.match(text, /\| target\.openMs \| 300, log stamps 13 ms late \|/u);
+  assert.match(text, /\| targetLocal: otherMs \| 400 \|/u);
+});
+
+test('of two jobs that measured one value, the processor of the larger number is printed', (t) => {
+  const directory = runWith(t, { raw: { pressMs: 40 } });
+  const first = path.join(directory, 'performance-result-target-1');
+  const second = path.join(directory, 'performance-result-target-2');
+  fs.cpSync(first, second, { recursive: true });
+  const metrics = path.join(second, 'history', 'targetLocal', 'runs', 'stamp-0', 'metrics.json');
+  fs.writeFileSync(metrics, fs.readFileSync(metrics, 'utf8').replace('40', '90'));
+  for (const [folder, model] of [[first, 'AMD EPYC 7763 64-Core Processor'], [second, 'AMD EPYC 9V45 96-Core Processor']]) {
+    fs.writeFileSync(path.join(folder, 'ci-job.json'), JSON.stringify({ machine: { before: { model } } }));
+  }
+  assert.equal(valuesOfRun(directory).processors.get('targetLocal: pressMs'), 'EPYC 9V45');
 });
 
 test('exactly the ratio is not above it, a small step in milliseconds is marked, a former 0 is an outlier', (t) => {

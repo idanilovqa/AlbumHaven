@@ -21,7 +21,7 @@ from music_app.services import lastfm_history_store as history_store
 from music_app.services.lastfm import LastfmError, lastfm_api_enabled
 from music_app.services.lastfm_matches import MATCH_JOB_KIND
 from music_app.services.lastfm_names import album_keys, track_keys
-from music_app.services.lastfm_popularity import recalculate_page, recalculate_totals
+from music_app.services.lastfm_popularity import recalculate_artist, recalculate_page, recalculate_totals
 
 REFRESH_JOB_KIND = "lastfm.catalogue_page"
 SCHEDULE_JOB_KIND = "lastfm.catalogue_schedule"
@@ -53,6 +53,8 @@ PLAYED_WINDOW_SECONDS = 15 * 60
 SCHEDULE_SECONDS = 2 * 60
 # Pages queued by one schedule run, and local artists given a page by one run.
 DUE_BATCH = 200
+# Artists whose songs were edited, counted again from the stored lists in one run: no request to Last.fm.
+RECOUNT_BATCH = 20
 LINK_BATCH = 500
 # A name from a history is the artist's own page when this part of its matched plays are the artist's songs.
 SAME_ARTIST_PART = 0.8
@@ -161,6 +163,9 @@ def run_schedule_job(context) -> None:
     try:
         if not in_web or time.monotonic() - _process_started >= WEB_START_SECONDS:
             with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
+                for artist_id in store.take_recounts(connection, 1 if in_web else RECOUNT_BATCH):
+                    recalculate_artist(connection, artist_id)
+                connection.commit()
                 due, played = _due_now(context, connection, 1 if in_web else DUE_BATCH)
                 songs_due = bool(store.due_songs(connection, 1))
                 waiting = history_store.accounts_to_match(connection)

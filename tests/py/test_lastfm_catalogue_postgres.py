@@ -13,7 +13,7 @@ from music_app.services import lastfm_catalogue_refresh as refresh
 from music_app.services import lastfm_catalogue_store as store
 from music_app.services.lastfm import LastfmError
 from music_app.services.lastfm_catalogue import ArtistTotals, PageItem, SimilarArtist
-from music_app.services.lastfm_popularity import read_popularity, score
+from music_app.services.lastfm_popularity import read_popularity, recalculate_artist, score
 from music_app.services.song_names import artist_key
 from tests.py.test_background_jobs_postgres import connect, runtime_url  # noqa: F401 (live fixtures)
 from tests.py.test_lastfm_history_import_postgres import _add_album, library  # noqa: F401 (live fixture)
@@ -80,11 +80,15 @@ def catalogue(library, monkeypatch):
     library.pages = pages
     # Names no other test or library uses.
     library.named = lambda name: f"{name} {library.account_id}"
+    # A name of its own without a digit, for what takes a name with one for a title.
+    letters = "z" + "".join("bghjknqrsw"[int(digit)] for digit in str(library.account_id))
+    library.worded = lambda name: f"{name} {letters}"
     yield library
     with library.owner_connect() as connection:
         connection.execute("delete from integration.lastfm_refresh_hold")
-        connection.execute("delete from integration.lastfm_artist_pages where name like %s",
-                           (f"% {library.account_id}",))
+        # Also "Name 7 & Friends": a page left behind would give its plays to a later test's album.
+        connection.execute("delete from integration.lastfm_artist_pages where name ~ %s or name = any(%s)",
+                           (rf"\m({library.account_id}|{letters})\M", ["Various", "V.A.", "Quiet Tide", "Rock"]))
         connection.execute("delete from integration.lastfm_popularity where updated_at > now() - interval '1 hour' "
                            "and kind = 'artist' and not exists (select 1 from library.local_artists a where a.id = local_id)")
         connection.commit()
@@ -220,8 +224,23 @@ def test_a_page_last_fm_does_not_have_leaves_the_artist_unknown(catalogue):
     assert _popularity(catalogue, "artist", [artist_id]) == {}
 
 
+def test_files_without_an_artist_get_no_page_and_are_looked_up_one_by_one(catalogue):
+    songs = _add_album(catalogue, "Unknown Artist", catalogue.named("First"), ["Harbour"])
+    _schedule(catalogue)
+    artist_id = _ids(catalogue, "local_artists", "name", "Unknown Artist")
+    with catalogue.connect() as connection:
+        recalculate_artist(connection, artist_id)
+        connection.commit()
+        assert connection.execute("select 1 from integration.lastfm_artist_page_links where artist_id = %s",
+                                  (artist_id,)).fetchone() is None
+        assert connection.execute("select 1 from integration.lastfm_song_lookups where track_id = any(%s)",
+                                  (list(songs),)).fetchone() is not None
+    assert _popularity(catalogue, "track", songs) == _popularity(catalogue, "artist", [artist_id]) == {}
+
+
 def test_an_album_the_library_credits_to_the_bands_fuller_name_takes_its_plays_there(catalogue):
-    singer, band = catalogue.named("Singer"), catalogue.named("Singer and Friends")
+    singer = catalogue.named("Paul Harbour")
+    band = f"{singer} and Friends"
     _add_album(catalogue, singer, "Alone", ["Harbour"])
     _add_album(catalogue, band, "Together", ["River"], song_artists=[singer])
     _schedule(catalogue)
@@ -406,7 +425,7 @@ def test_cards_and_headers_read_the_listens_of_this_librarys_albums_and_artists_
 
     found = read_gallery_listens(catalogue.config, catalogue.library_id, [first, unheard, first], asked)
     assert found == {"available": True, "albums": {str(first): {"plays": 1100, "estimated": False}},
-                     "artists": {band.upper(): {"plays": 5000, "estimated": False}}}
+                     "artists": {band.upper(): {"plays": 5000, "estimated": False, "pages": [band]}}}
     # Another library's keys answer nothing, and a server without a key says so.
     assert read_gallery_listens(catalogue.config, catalogue.library_id + 1, [first], [band]) == {
         "available": True, "albums": {}, "artists": {}}

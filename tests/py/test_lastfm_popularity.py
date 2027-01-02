@@ -44,6 +44,15 @@ def test_without_own_plays_the_albums_plays_divide_it_and_equal_parts_are_the_la
     assert sorted((equal[1].plays, equal[2].plays)) == [500, 501] and equal[1].estimated
 
 
+@pytest.mark.parametrize("plays, others, first", [(1000, 1, 990), (1000, 39, 899), (5, 2, 3)])
+def test_a_recording_nothing_is_known_of_has_a_small_part_of_the_titles_plays(plays, others, first):
+    songs = [_song(1, 10, "First", "Harbour", 100.0),
+             *(_song(number, number * 10, f"Live {number}", "Harbour", 100.0 + number * 20) for number in range(2, others + 2))]
+    found = track_plays(songs, _items(Harbour=plays), {}, {1: 7})
+    assert abs(found[1].plays - first) <= 15 and min(song.plays for song in found.values()) >= 1
+    assert sum(song.plays for song in found.values()) == plays
+
+
 def test_a_song_nothing_on_the_page_names_stays_unknown():
     assert track_plays([_song(1, 10, "First", "Harbour")], _items(Tide=7), {}, {}) == {}
 

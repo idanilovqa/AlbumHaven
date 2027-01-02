@@ -8,6 +8,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from music_app.services import lastfm_history_import as history
 from music_app.services.lastfm import LastfmError, LastfmScrobble, LastfmSession
@@ -260,7 +261,10 @@ def test_a_long_first_import_is_read_in_parts_that_give_the_lane_back(library, m
 
     assert 2 < runs < 8
     assert history.history_import_status(library.config, library.account_id) == {
-        "phase": "ready", "plays_stored": 6, "plays_expected": 6, "error": "", "unlove_removed": False}
+        "phase": "ready", "plays_stored": 6, "plays_expected": 6, "loves_listed": 0, "error": "",
+        # Six plays of a song of 341 s, and nothing played here that was too short to scrobble.
+        "listened_seconds": 6.0 * 341, "unscrobbled_seconds": 0.0,
+        "unlove_sends": True, "unlove_removed": False}
     assert _track_plays(library) == {song: (6, 0)}
 
 
@@ -275,6 +279,25 @@ def test_connecting_again_refreshes_only_an_account_that_imported_before(library
 
     assert [(kind, options["dedupe_key"]) for kind, options in library.queued] == [
         ("lastfm.history_import", str(library.account_id)), ("lastfm.love_send", str(library.account_id))]
+
+
+def test_opening_an_album_reads_plays_and_loves_again_but_not_more_than_twice_a_minute(library):
+    history.refresh_for_visit(library.config, library.account_id)
+    assert library.queued == []
+
+    _connect_lastfm(library)
+    _start(library)
+    _run(library)
+    library.queued.clear()
+    history.refresh_for_visit(library.config, library.account_id)
+    _rows(library, """update integration.lastfm_import_state set plays_counted_at = now() - interval '1 minute'
+                      where account_id = %s returning account_id""")
+    history.refresh_for_visit(library.config, library.account_id)
+
+    assert [(kind, options["dedupe_key"]) for kind, options in library.queued] == [
+        ("lastfm.history_import", str(library.account_id))] * 2
+    just_read, read_before = [options["delay_seconds"] for _kind, options in library.queued]
+    assert 0 < just_read <= history.VISIT_REFRESH_SECONDS and read_before == 0
 
 
 def test_an_account_last_fm_refuses_stops_until_it_connects_again(library):
@@ -466,6 +489,24 @@ def _read_all_loves_again(library) -> None:
     _run(library)
 
 
+def _loves_listed(library) -> object:
+    return history.history_import_status(library.config, library.account_id)["loves_listed"]
+
+
+def test_the_import_says_how_many_loved_songs_lastfm_lists_whether_or_not_the_library_has_them(library):
+    _connect_lastfm(library)
+    library.lastfm.loves = [LastfmScrobble(START + day, "Northern Lights", f"Song {day}") for day in range(5)]
+    _start(library)
+    assert _loves_listed(library) is None
+
+    _run(library)
+    assert _loves_listed(library) == 5  # three pages
+
+    library.lastfm.loves = library.lastfm.loves[:3]
+    _read_all_loves_again(library)
+    assert _loves_listed(library) == 3
+
+
 def _love_removed_on(library, path: str) -> object:
     return history.imported_track_plays(library.config, library.account_id, library.library_id, [path])[path][2]
 
@@ -481,11 +522,21 @@ def test_a_love_removed_on_lastfm_stays_here_and_differs_until_it_is_loved_there
     _run(library)
     assert _love_removed_on(library, path) is None
 
+    announced = """select refs from library.change_events
+                   where account_id = %s and 'track_preferences' = any(kinds) order by revision"""
+    before, listed = len(_rows(library, announced)), library.lastfm.loves
     library.lastfm.loves = []
     _read_all_loves_again(library)
 
     assert _preferences(library) == {path: ("loved", None)}
     assert _love_removed_on(library, path) is not None
+    # An open page is told, so its heart turns into half a heart by itself, and whole again when the love returns.
+    assert [row["refs"]["track_refs"] for row in _rows(library, announced)[before:]] == [[path]]
+    library.lastfm.loves = listed
+    _read_all_loves_again(library)
+    assert [row["refs"]["track_refs"] for row in _rows(library, announced)[before:]] == [[path]] * 2
+    library.lastfm.loves = []
+    _read_all_loves_again(library)
 
     save_track_preference(library.config, path, {"love_tier": "loved", "love_on_lastfm": True},
                           account_id=library.account_id, library_id=library.library_id)
@@ -506,7 +557,7 @@ def test_an_account_that_chose_so_loses_the_love_removed_on_lastfm_and_gets_it_b
     _start(library)
     _run(library)
     _love(library, obsessed_path, "obsessed")
-    history.set_unlove_removed(library.config, library.account_id, True)
+    history.save_love_choices(library.config, library.account_id, {"unlove_removed": True})
     assert history.history_import_status(library.config, library.account_id)["unlove_removed"] is True
 
     kept, library.lastfm.loves = library.lastfm.loves, []
@@ -522,6 +573,42 @@ def test_an_account_that_chose_so_loses_the_love_removed_on_lastfm_and_gets_it_b
     assert _love_removed_on(library, obsessed_path) is None
 
 
+def test_love_turned_off_here_stays_on_lastfm_for_an_account_that_chose_so(library):
+    songs = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
+    kept, sent = _add_files(library, songs)
+    _connect_lastfm(library)
+    library.lastfm.loves = [LastfmScrobble(START, "Northern Lights", title) for title in ("Overture", "Arrival")]
+    _start(library)
+    _run(library)
+    waiting = "select title, loved from integration.lastfm_love_changes where account_id = %s order by title"
+
+    history.save_love_choices(library.config, library.account_id, {"unlove_sends": False})
+    _love(library, kept, "off")
+    assert _rows(library, waiting) == []
+    # The next read lists it still, and does not turn it on again here.
+    _read_all_loves_again(library)
+    assert _preferences(library)[kept][0] == "off"
+
+    history.save_love_choices(library.config, library.account_id, {"unlove_sends": True})
+    _love(library, sent, "off")
+    assert [(row["title"], row["loved"]) for row in _rows(library, waiting)] == [("Arrival", False)]
+
+
+def test_plays_matched_by_older_rules_are_matched_again_by_the_next_run(library):
+    [song] = _add_album(library, "Northern Lights", "Dawn", ["Overture"])
+    library.lastfm.plays = [_play(0, "Northern Lights", "Overture", "Dawn")]
+    _start(library)
+    _run(library)
+    with library.owner_connect() as connection:
+        connection.execute("delete from integration.lastfm_track_plays where account_id = %s", (library.account_id,))
+        connection.execute("update integration.lastfm_import_state set matched_rules = 0 where account_id = %s",
+                           (library.account_id,))
+        connection.commit()
+    _run(library)
+    assert [row["track_id"] for row in _rows(
+        library, "select track_id from integration.lastfm_track_plays where account_id = %s")] == [song]
+
+
 def _add_files(library, track_ids: list[int]) -> list[str]:
     """Gives each song a file, the name preferences are kept under."""
     paths = [f"/{uuid.uuid4().hex}/{track_id}.flac" for track_id in track_ids]
@@ -533,8 +620,10 @@ def _add_files(library, track_ids: list[int]) -> list[str]:
     return paths
 
 
-def _connect_lastfm(library) -> None:
+def _connect_lastfm(library, **choices) -> None:
     with library.owner_connect() as connection:
+        connection.execute("insert into integration.lastfm_settings (account_id, provider_username, settings_payload) "
+                           "values (%s, 'listener', %s)", (library.account_id, Jsonb({"settings_payload": choices})))
         connection.execute("insert into integration.lastfm_sessions (account_id, provider_username, "
                            "session_key_encrypted) values (%s, 'listener', 'key')", (library.account_id,))
         connection.commit()
@@ -636,6 +725,21 @@ def test_a_love_set_here_is_sent_once_and_marks_only_its_own_song(library, monke
     _run(library)
 
     assert _preferences(library) == {first_path: ("loved", None)}
+
+
+@pytest.mark.parametrize("place, names", [
+    ("title", ("Northern Lights", "Overture (feat. Ada Moss)")), ("artist", ("Northern Lights feat. Ada Moss", "Overture"))])
+def test_a_love_names_the_guest_where_a_scrobble_does(library, place, names):
+    song, = _add_album(library, "Northern Lights feat. Ada Moss", "Dawn", ["Overture"])
+    path, = _add_files(library, [song])
+    _connect_lastfm(library, featured_artists=place)
+
+    _love(library, path, "loved")
+
+    assert _waiting(library) == [(*names, True)]
+    # What Last.fm is told to forget is what it was told to love.
+    _love(library, path, "off")
+    assert _waiting(library) == [(*names, False)]
 
 
 def test_a_love_that_cannot_be_sent_waits_and_an_unconnected_account_sends_nothing(library, monkeypatch):
@@ -750,3 +854,36 @@ def test_plays_follow_a_song_whose_title_or_artist_was_edited_and_only_that_arti
         connection.commit()
     _run(library)
     assert [len(artist_ids) for artist_ids in matched] == [1, 2]
+
+
+def test_a_songs_plays_stay_when_its_title_is_edited_to_one_last_fm_never_heard(library):
+    [gale] = _add_album(library, "Eastern Wind", "Storm", ["Gale"])
+    library.lastfm.plays = [_play(0, "Eastern Wind", "Gale", "Storm"), _play(1, "Eastern Wind", "Gale", "Storm")]
+    _start(library)
+    _run(library)
+    assert _track_plays(library) == {gale: (2, 0)}
+
+    with library.owner_connect() as connection:
+        connection.execute("update library.local_tracks set title = 'A Strong Wind' where id = %s", (gale,))
+        connection.commit()
+    _run(library)
+
+    assert _track_plays(library) == {gale: (2, 0)}
+
+
+def test_the_listening_time_follows_the_plays_as_later_runs_place_and_move_them(library):
+    _add_album(library, "Northern Lights", "Dawn", ["Arrival"])
+    library.lastfm.plays = [_play(0, "Northern Lights", "Arrival", "Dawn"), _play(1, "Northern Lights", "Harbour", "Dawn")]
+    _start(library)
+    _run(library)
+
+    def listened() -> float:
+        return history.history_import_status(library.config, library.account_id)["listened_seconds"]
+
+    # What _add_album makes a first song of "Dawn" last.
+    length = 341.0
+    assert listened() == length
+    # A new play of the song adds its length; nothing is added up anew.
+    library.lastfm.plays.append(_play(2, "Northern Lights", "Arrival", "Dawn"))
+    _run(library)
+    assert listened() == 2 * length

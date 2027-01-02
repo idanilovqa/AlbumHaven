@@ -50,10 +50,15 @@ def _text(element: ET.Element, path: str) -> str:
     return (element.findtext(path) or "").strip()
 
 
+def _sent(name: str) -> str:
+    """A name in a request that reads: Last.fm decodes those twice, so "Band + Friends" would be "Band   Friends"."""
+    return name.replace("%", "%25").replace("+", "%2B")
+
+
 def get_artist_totals(config: dict[str, Any], name: str) -> ArtistTotals | None:
     """The artist page's plays and listeners; None when Last.fm has no such page."""
     try:
-        root = _post_lastfm(config, "artist.getInfo", {"artist": name, "autocorrect": 0})
+        root = _post_lastfm(config, "artist.getInfo", {"artist": _sent(name), "autocorrect": 0})
     except LastfmError as error:
         if error.code == _NOT_FOUND_CODE:
             return None
@@ -87,7 +92,7 @@ def get_track_length(config: dict[str, Any], artist: str, title: str) -> int:
 
 def _track(config: dict[str, Any], artist: str, title: str) -> Any | None:
     try:
-        root = _post_lastfm(config, "track.getInfo", {"artist": artist, "track": title, "autocorrect": 0})
+        root = _post_lastfm(config, "track.getInfo", {"artist": _sent(artist), "track": _sent(title), "autocorrect": 0})
     except LastfmError as error:
         if error.code == _NOT_FOUND_CODE:
             return None
@@ -107,7 +112,8 @@ def _mbid(entry: Any) -> str:
 
 def _items(config: dict[str, Any], method: str, holder: str, item: str, name: str, page: int,
            ) -> tuple[list[PageItem], int]:
-    root = _post_lastfm(config, method, {"artist": name, "autocorrect": 0, "limit": ITEMS_PER_PAGE, "page": page})
+    root = _post_lastfm(config, method, {
+        "artist": _sent(name), "autocorrect": 0, "limit": ITEMS_PER_PAGE, "page": page})
     listed = root.find(holder)
     pages = (listed.get("totalPages") or "").strip() if listed is not None else ""
     if not pages.isdigit():
@@ -129,7 +135,7 @@ def get_artist_albums(config: dict[str, Any], name: str, page: int = 1) -> tuple
 
 
 def get_similar_artists(config: dict[str, Any], name: str, limit: int) -> list[SimilarArtist]:
-    root = _post_lastfm(config, "artist.getSimilar", {"artist": name, "autocorrect": 0, "limit": int(limit)})
+    root = _post_lastfm(config, "artist.getSimilar", {"artist": _sent(name), "autocorrect": 0, "limit": int(limit)})
     found = []
     for entry in root.findall("similarartists/artist"):
         try:
@@ -142,7 +148,7 @@ def get_similar_artists(config: dict[str, Any], name: str, limit: int) -> list[S
 
 
 def get_artist_tags(config: dict[str, Any], name: str) -> list[tuple[str, int]]:
-    root = _post_lastfm(config, "artist.getTopTags", {"artist": name, "autocorrect": 0})
+    root = _post_lastfm(config, "artist.getTopTags", {"artist": _sent(name), "autocorrect": 0})
     return [(_text(entry, "name"), _number(entry, "count") or 0)
             for entry in root.findall("toptags/tag") if _text(entry, "name")]
 

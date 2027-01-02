@@ -79,6 +79,9 @@ class PlaybackReferenceService:
         if not isinstance(secret, str) or len(secret.encode("utf-8")) < 32 or type(self._version) is not int or self._version < 1:
             raise PlaybackContractError(503)
         self._secret = secret.encode("utf-8")
+        previous = policy.get("previous")
+        self._previous = PlaybackReferenceService(
+            {**config, "hmac": previous}, clock=clock, connect=connect) if previous else None
 
     def _sign(self, domain, values):
         data = json.dumps(values, separators=(",", ":"))
@@ -92,6 +95,11 @@ class PlaybackReferenceService:
 
     def _verified(self, domain, token, length):
         """The integer fields of a token this key signed for [domain]; ValueError otherwise."""
+        if self._previous is not None:
+            try:
+                return self._previous._verified(domain, token, length)
+            except ValueError:
+                pass
         if not isinstance(token, str) or len(token) > 512:
             raise ValueError()
         encoded, signature = token.split(".")

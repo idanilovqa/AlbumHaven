@@ -34,6 +34,7 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.trackTableField.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.trackTableListens.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.trackTablePopularity.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
   {

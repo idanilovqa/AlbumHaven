@@ -9,14 +9,15 @@ from __future__ import annotations
 import math
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from music_app.services import lastfm_composers as composers
 from music_app.services import lastfm_history_store as history_store
 from music_app.services.lastfm_strays import apply_strays, moved_plays, settle_strays
 from music_app.services.scrobble_matching import (
     LocalSong, PlayMatcher, _song_title_key, whole_shares, without_bonus_discs)
-from music_app.services.song_names import album_key, title_key
+from music_app.services.song_names import album_key, artist_key, title_key
 
 # The plays that score 100, per kind. Fixed and versioned, so a new count never rescales the library.
 SCORE_VERSION = 1
@@ -32,6 +33,8 @@ class Plays:
     plays: int
     listeners: int | None = None
     estimated: bool = False
+    # How many of them Last.fm has under the composer's name.
+    composer: int | None = None
 
 
 def track_plays(songs: Sequence[LocalSong], track_items: Mapping[str, tuple[int, int | None]],
@@ -65,7 +68,7 @@ def track_plays(songs: Sequence[LocalSong], track_items: Mapping[str, tuple[int,
             if not any(weights.values()):
                 weights = {recording: max(album_items.get(album_key(song.album), 0) for song in group)
                            for recording, group in copies.items()}
-            shares, estimated = whole_shares(plays, weights), True
+            shares, estimated = _shares(plays, weights), True
         for recording, group in copies.items():
             for song in group:
                 earlier = found.get(song.id)
@@ -79,6 +82,19 @@ def track_plays(songs: Sequence[LocalSong], track_items: Mapping[str, tuple[int,
         if song.id not in found and (known := of_recording.get(matcher.recording(song.id))):
             found[song.id] = known
     return found
+
+
+def _shares(plays: int, weights: Mapping[int, int]) -> dict[int, int]:
+    """The plays divided among the recordings of one title. One that nothing is known of has a small part, not none:
+    a hundredth of the known, together at most about a tenth."""
+    least = sum(weights.values()) / max(100, 10 * sum(not weight for weight in weights.values()))
+    shares = whole_shares(plays, {recording: max(weight, least) for recording, weight in weights.items()})
+    for recording in [recording for recording, share in shares.items() if not share]:
+        most = max(shares, key=shares.__getitem__)
+        if shares[most] > 1:
+            shares[most] -= 1
+            shares[recording] = 1
+    return shares
 
 
 def recalculate_page(connection: Any, page_id: int, also: Collection[int] = ()) -> None:
@@ -108,10 +124,18 @@ def recalculate_artist(connection: Any, artist_id: int) -> None:
     from music_app.services import lastfm_catalogue_store as store
 
     artist = connection.execute(
-        "select id, library_id from library.local_artists where id = %s", (artist_id,)).fetchone()
+        "select id, name, library_id from library.local_artists where id = %s", (artist_id,)).fetchone()
     if artist is None:
         return
     _hold_numbers(connection)
+    if store.is_placeholder(artist["name"]):
+        # No artist, and no page: its songs have the numbers they were looked up with one by one.
+        _recalculate_songs(connection, artist_id, artist["library_id"], Lists({"album": {}, "track": {}}, {}))
+        for album in connection.execute(
+                "select id, title from library.local_albums where artist_id = %s order by id", (artist_id,)).fetchall():
+            _recalculate_album(connection, album["id"], None, album_key(album["title"]))
+        _store(connection, "artist", [artist_id], {})
+        return
     albums = {row["id"]: row for row in connection.execute(
         """select id, title, artist_id from library.local_albums
            where artist_id = %s
@@ -202,10 +226,38 @@ def _recalculate_songs(connection: Any, artist_id: int, library_id: int, lists: 
         # Its own title is a noisier name of a listed song.
         if song.id not in found and (known := track_items.get(lists.key("track", song.title))):
             found[song.id] = Plays(*known)
-    for song_id, row in store.want_songs(
-            connection, [song.id for song in mine if song.id not in found], list(found)).items():
-        found[song_id] = Plays(row["plays"], row["listeners"])
-    _store(connection, "track", [song.id for song in mine], found)
+    # Plays that all went to another artist's album, or to another recording of the title, leave a song with none: it
+    # shows what its own Last.fm page has, as an estimate, for the other song counts them too.
+    emptied = {song_id for song_id, plays in found.items() if not plays.plays}
+    looked_up = store.want_songs(connection, [song.id for song in mine if song.id not in found or song.id in emptied],
+                                 list(found.keys() - emptied))
+    for song_id, row in looked_up.items():
+        if row["plays"] or song_id not in emptied:
+            found[song_id] = Plays(row["plays"], row["listeners"], estimated=row["guessed"] or song_id in emptied)
+    _add_composers(connection, mine, found, {song_id: row["artist"] for song_id, row in looked_up.items()})
+    # A song whose lookup has no answer yet keeps the number it had: an edited title never empties it meanwhile.
+    _store(connection, "track", [song.id for song in mine if song.id in found or song.id in looked_up], found)
+
+
+def _add_composers(connection: Any, songs: Sequence[LocalSong], found: dict[int, Plays],
+                   filed_under: Mapping[int, str]) -> None:
+    """Adds to the songs' plays those of the same piece under its composer's name. `filed_under`: the artist of the
+    page a song was looked up on; where that is the composer, its plays are the composer's already."""
+    names = {song.id: composers.names_beside(song, filed_under.get(song.id, "")) for song in songs}
+    states = composers.composer_states(connection, {key for of_song in names.values() for key in of_song})
+    wanted: dict[int, dict[str, str]] = {}
+    for song_id, of_song in names.items():
+        page = artist_key(filed_under.get(song_id, ""))
+        if page in of_song and states.get(page):
+            wanted[song_id] = {}
+            if found[song_id].plays:
+                found[song_id] = replace(found[song_id], estimated=True, composer=found[song_id].plays)
+        else:
+            wanted[song_id] = {key: name for key, name in of_song.items() if states.get(key, False) is not False}
+    for song_id, row in composers.want_composer_songs(connection, wanted).items():
+        own = found.get(song_id, Plays(0))
+        found[song_id] = Plays(own.plays + row["plays"], max(filter(None, (own.listeners, row["listeners"])), default=None),
+                               estimated=True, composer=row["plays"])
 
 
 def _recalculate_album(connection: Any, album_id: int, owner_id: int | None, key: str) -> None:
@@ -248,7 +300,8 @@ def _recalculate_artist_total(connection: Any, artist_id: int) -> None:
     else:
         # Last.fm has no page of the name (a joint credit): its songs' plays, counted here.
         songs = connection.execute(
-            """select sum(popularity.plays)::bigint as plays
+            # A composer's plays are not the performer's.
+            """select nullif(sum(popularity.plays - coalesce(popularity.composer_plays, 0)), 0)::bigint as plays
                from (select id from library.local_tracks where artist_id = %s
                      union select track.id from library.local_albums album
                      join library.local_tracks track on track.album_id = album.id and track.artist_id is null
@@ -266,16 +319,18 @@ def _store(connection: Any, kind: str, local_ids: Sequence[int], found: Mapping[
         "delete from integration.lastfm_popularity where kind = %s and local_id = any(%s) and not (local_id = any(%s))",
         (kind, list(local_ids), list(found)))
     connection.execute(
-        """insert into integration.lastfm_popularity (kind, local_id, plays, listeners, estimated, score, score_version)
-           select %s, local_id, plays, listeners, estimated, score, %s
-           from unnest(%s::bigint[], %s::bigint[], %s::bigint[], %s::boolean[], %s::smallint[])
-             as sent(local_id, plays, listeners, estimated, score)
+        """insert into integration.lastfm_popularity (kind, local_id, plays, listeners, estimated, score, score_version,
+                                                     composer_plays)
+           select %s, local_id, plays, listeners, estimated, score, %s, composer
+           from unnest(%s::bigint[], %s::bigint[], %s::bigint[], %s::boolean[], %s::smallint[], %s::bigint[])
+             as sent(local_id, plays, listeners, estimated, score, composer)
            on conflict (kind, local_id) do update
              set plays = excluded.plays, listeners = excluded.listeners, estimated = excluded.estimated,
-                 score = excluded.score, score_version = excluded.score_version, updated_at = now()""",
+                 score = excluded.score, score_version = excluded.score_version,
+                 composer_plays = excluded.composer_plays, updated_at = now()""",
         (kind, SCORE_VERSION, list(found), [item.plays for item in found.values()],
          [item.listeners for item in found.values()], [item.estimated for item in found.values()],
-         [score(kind, item.plays) for item in found.values()]))
+         [score(kind, item.plays) for item in found.values()], [item.composer for item in found.values()]))
 
 
 def read_popularity(connection: Any, kind: str, local_ids: Sequence[int]) -> dict[int, dict[str, Any]]:

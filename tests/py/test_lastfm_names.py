@@ -1,5 +1,6 @@
 import pytest
 
+from music_app.services.song_names import artist_key
 from music_app.services.lastfm_names import Page, album_keys, name_keys, one_artist, track_keys
 
 
@@ -71,6 +72,9 @@ SONGS = ("tidewater", "silver rooms", "low sun", "the ferry")
     (_page("Lanterns", "a", 9000), _page("The Lanterns", "b", 9050)),
     (_page("Hollis,Ada", songs=SONGS), _page("Ada Hollis", "a", 90000, SONGS)),
     (_page("Ada Holliss", songs=SONGS[:3]), _page("Ada Hollis", "a", 90000, SONGS)),
+    *((_page(f"Lanterns{joint}Ada Moss"), _page("Lanterns & Ada Moss", "a", 900))
+      for joint in (" + ", ", ", " / ", " and ", " feat. ", " ft ", " with ")),
+    (_page("Ada Moss + Lanterns"), _page("Lanterns feat. Ada Moss")),
 ])
 def test_one_artist_under_two_names(left, right):
     assert one_artist(left, right) and one_artist(right, left)
@@ -83,9 +87,20 @@ def test_one_artist_under_two_names(left, right):
     (_page("Ada Holliss", songs=("tidewater", "x", "y", "z")), _page("Ada Hollis", "a", 90000, SONGS)),
     (_page("Ada Hollis", "a", 9000, SONGS), _page("Ada Hollis & The Current", "b", 700, SONGS)),
     (_page("Ada Hollis", songs=SONGS), _page("Ada Hollis Band", songs=SONGS)),
+    (_page("Lanterns & Ada Moss"), _page("Lanterns")),
+    (_page("Lanterns & Ada Moss"), _page("Lanterns & Ada Vale")),
+    (_page("Lanterns & Ada Moss"), _page("Lanterns Ada Moss")),
 ])
 def test_two_artists_stay_two(left, right):
     assert not one_artist(left, right) and not one_artist(right, left)
+
+
+def test_every_way_to_write_a_joint_credit_is_looked_for_from_another():
+    ways = [way for one, other in (("Lanterns", "Ada Moss"), ("Ada Moss", "Lanterns")) for way in (
+        f"{one} + {other}", f"{one}, {other}", f"{one} & {other}", f"{one} feat. {other}", f"{one} with {other}")]
+    # A page finds the others by their own keys, from one side at least.
+    assert [(left, right) for left in ways for right in ways if artist_key(right) not in name_keys(left)
+            and artist_key(left) not in name_keys(right)] == []
 
 
 def test_a_turned_name_is_looked_for_from_both_sides():
@@ -101,9 +116,9 @@ def test_an_album_is_one_wherever_its_letters_are_parted_and_whatever_its_disc(n
     assert keys[name] == keys["Tides"] == "tides"
 
 
-def test_a_bonus_disc_of_no_listed_album_and_an_album_called_so_keep_their_names():
+def test_a_bonus_disc_is_its_albums_and_an_album_called_bonus_keeps_its_name():
     assert album_keys("Band", {"Tides - Bonus Disc": 40, "Bonus Tracks": 90, "No Bonus": 5}) == {
-        "Tides - Bonus Disc": "tides bonus disc", "Bonus Tracks": "bonus tracks", "No Bonus": "no bonus"}
+        "Tides - Bonus Disc": "tides", "Bonus Tracks": "bonus tracks", "No Bonus": "no bonus"}
 
 
 def test_numbers_parted_otherwise_are_other_numbers():

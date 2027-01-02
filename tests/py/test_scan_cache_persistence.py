@@ -5581,7 +5581,7 @@ def test_postgres_scan_cache_snapshot_seeds_missing_ratings_on_every_publication
     ]
 
 
-def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch):
+def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch, caplog):
     from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -5650,13 +5650,19 @@ def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(
         ],
     )
 
-    adapter.save_snapshot(
-        {},
-        "root-identity",
-        5.0,
-        publication_commit_guard=guard,
-    )
+    with caplog.at_level("INFO", logger=scan_cache_persistence.__name__):
+        adapter.save_snapshot(
+            {},
+            "root-identity",
+            5.0,
+            publication_commit_guard=guard,
+        )
 
+    # One line of counts and times when it ends; this one publishes no relations.
+    line, = [record.getMessage() for record in caplog.records if "Library publication files=" in record.getMessage()]
+    assert re.fullmatch(
+        r"Library publication files=0 albums=1 lock_wait_ms=\d+ lock_held_ms=\d+ "
+        r"facts_ms=0 entries_ms=0 search_tables_ms=0 gallery_ms=0", line), line
     assert events == [
         "album_inventory",
         "scan_snapshot",
@@ -5925,3 +5931,31 @@ def test_cover_selection_drops_a_stale_track_cover_size_unless_it_writes_the_new
     # The cover planner trusts a stored size only beside the cover it measured.
     assert "'local_cover_width'" in removed and "'local_cover_height'" in removed
     assert ("%(local_cover_width)s::integer" in file_entry_update) is include_local_dimensions
+
+
+def test_a_full_scans_publication_does_not_step_aside_for_a_save_that_waits_for_its_lock(monkeypatch):
+    """Covers saved meanwhile make it build the albums again, under the lock: it paused there for the requests in
+    flight, and one of them can be the save that waits for this lock."""
+    from music_app.services import foreground_requests, scan_cache_persistence
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    waits, revisions = [], iter((1, 2))
+    monkeypatch.setattr(scan_cache_persistence, "Jsonb", None)
+    monkeypatch.setattr(scan_cache_persistence, "_load_cover_mutation_revision", lambda _connection: next(revisions, 2))
+    monkeypatch.setattr(scan_cache_persistence, "_with_newer_cover_selections", lambda entries, _newer: dict(entries))
+    monkeypatch.setattr(foreground_requests, "busy", lambda: True)
+    monkeypatch.setattr(foreground_requests, "wait_until_idle", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(foreground_requests, "monotonic", iter(range(10_000)).__next__)
+
+    def build_albums(_file_cache, _selected_artists):
+        waits.append(foreground_requests.step_aside())
+        return []
+
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: FakeConnection(), build_albums=build_albums,
+    )
+    adapter.save_snapshot({}, "root-identity", 5.0)
+
+    assert waits[0] > 0, "before the lock it steps aside"
+    assert len(waits) > 1 and set(waits[1:]) == {0.0}

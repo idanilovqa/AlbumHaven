@@ -209,7 +209,7 @@ test('Album Details stack reserves layout room and is static under reduced motio
     path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'track-modal-and-lightbox.css'),
     'utf8',
   );
-  assert.match(css, /\.track-modal-dialog:has\(\.album-details-cover-stack\)[^}]*width:\s*min\(892px/s);
+  assert.match(css, /\.track-modal-dialog:has\(\.album-details-cover-stack\)[^}]*width:\s*min\(1232px/s);
   assert.match(css, /\.track-modal-body:has\(\.album-details-cover-stack\)[^}]*grid-template-columns:\s*minmax\(260px, 320px\)/s);
   assert.match(css, /\.album-details-cover-stack\s*\{[^}]*padding-block:\s*12px/s);
   assert.match(css, /\.album-details-cover-stack__rear\.is-top[^}]*--album-cover-pointer-x/s);

@@ -200,13 +200,18 @@ function describeLastfmNumbers(item) {
     partialPlays: count('partial_plays'),
     listeningTime: Number.isFinite(seconds) && seconds >= 0
       ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable',
-    scrobbled: `Scrobbled: ${summary?.scrobbled ?? item.listen_history_count ?? 0}`,
+    scrobbled: `Scrobbled: ${Number(summary?.scrobbled ?? item.listen_history_count ?? 0).toLocaleString('en-US')}`,
     pending: `Pending: ${pending}`,
     submitDisabled: Boolean(scrobbleState.submitting) || Number(pending) <= 0 || summary?.can_submit !== true,
   };
 }
 
 // The import of Last.fm history and loved songs as its section shows it: one status line and one button.
+// The shared switch over a real checkbox (partials/switch.html), for a page drawn here.
+function buildCheckboxSwitchHtml({ label, attribute, checked = false, disabled = false }) {
+  return `<label class="gallery-switch"><span class="gallery-switch__label">${escapeHtml(label)}</span><span class="gallery-switch__control"><input class="gallery-switch__input" type="checkbox" aria-label="${escapeHtml(label)}" ${attribute}="1"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span></span></label>`;
+}
+
 function buildLastfmHistoryImportSection() {
   const owner = state.utility.lastfmHistory || {};
   const status = owner.status;
@@ -216,16 +221,56 @@ function buildLastfmHistoryImportSection() {
     not_started: 'Your Last.fm plays and loved songs have not been imported.',
     reading: `Reading your history: ${count(status.plays_stored)} of ${count(status.plays_expected)} plays.`,
     matching: `Matching ${count(status.plays_stored)} plays to your library.`,
-    ready: `${count(status.plays_stored)} plays imported. New plays are added about every 30 minutes.`,
+    // Until the loved songs were read once to the end, their number is not known and not named.
+    ready: `${count(status.plays_stored)} plays${Number.isInteger(status.loves_listed)
+      ? ` and ${count(status.loves_listed)} loved ${status.loves_listed === 1 ? 'song' : 'songs'}` : ''} imported. New plays and loved songs are checked every 5 minutes.`,
   })[status.phase] || '';
-  const label = status?.phase === 'ready' ? 'Match again' : running && !status.error ? 'Importing...' : 'Import from Last.fm';
+  const label = running && !status.error ? 'Importing...' : 'Import from Last.fm';
   return `<section class="library-settings-section" data-lastfm-history>${buildUtilitySectionHeading('Listening history and loved songs')}
-    <p data-lastfm-history-status>${escapeHtml(text)}</p>
-    <div class="settings-integration-actions">${window.ButtonComponent.renderButton({
+    <div class="lastfm-history-row"><p data-lastfm-history-status>${escapeHtml(text)}</p>${status?.phase === 'ready' && !status.error ? '' : window.ButtonComponent.renderButton({
       label,
       disabled: !status || Boolean(owner.starting) || (running && !status.error) || status.can_import !== true,
       attributes: { 'data-lastfm-history-import': '1' },
-    })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}</section>`;
+    })}</div></section>`;
+}
+
+// The Last.fm choices as saved: what this device shows, and the account's two love choices once it has imported.
+function savedLastfmChoices() {
+  const status = state.utility.lastfmHistory?.status;
+  const imported = status && status.phase !== 'not_started' && typeof status.unlove_sends === 'boolean';
+  return {
+    show_listens: showsTrackListens(),
+    show_popularity: wantsTrackPopularity(),
+    ...(imported ? { unlove_sends: status.unlove_sends, unlove_removed: Boolean(status.unlove_removed) } : {}),
+  };
+}
+
+// Switches wait for Apply: `lastfmChoices` holds the ones changed since the last save.
+function buildLastfmChoicesSection() {
+  const saved = savedLastfmChoices();
+  const chosen = { ...saved, ...(state.utility.lastfmChoices || {}) };
+  const changed = Object.keys(saved).some((name) => chosen[name] !== saved[name]);
+  const fixed = state.utility.lastfmHistory?.status?.can_import !== true;
+  const choice = (name, label, disabled = false) => buildCheckboxSwitchHtml({
+    label, attribute: `data-lastfm-choice="${name}" data-lastfm-choice-input`, checked: chosen[name], disabled,
+  });
+  return `<section class="library-settings-section lastfm-choices" data-lastfm-choices>${buildUtilitySectionHeading('Display')}
+    ${choice('show_listens', 'Show public Last.fm play counts on this device')}
+    ${choice('show_popularity', 'Show a Popularity column in track lists on this device', !chosen.show_listens)}
+    ${'unlove_sends' in saved ? `${buildUtilitySectionHeading('Loved songs')}
+    ${choice('unlove_sends', 'Removing Love here also removes it on Last.fm', fixed)}
+    ${choice('unlove_removed', 'Removing Love on Last.fm also removes it here', fixed)}` : ''}
+    <div class="lastfm-choices__apply">${window.ButtonComponent.renderButton({
+      label: 'Apply', variant: 'primary', disabled: !changed || Boolean(state.utility.lastfmChoicesSaving),
+      attributes: { 'data-lastfm-choices-apply': '1' },
+    })}</div></section>`;
+}
+
+function buildLastfmFeaturedArtistsSection(item) {
+  const option = (place, label) => `<label class="appearance-option ui-radio-option"><input type="radio" name="lastfm-featured-artists" value="${place}" data-lastfm-featured-artists="1"${item.featured_artists === place ? ' checked' : ''}><span>${label}</span></label>`;
+  return `<section class="library-settings-section">${buildUtilitySectionHeading('Featured artists')}
+    <p class="library-settings-section-description">Where Album Haven puts a featured artist when it scrobbles a song.</p>
+    <div class="library-settings-policy-grid" role="radiogroup" aria-label="Featured artists">${option('title', 'In the title: Song (feat. Guest)')}${option('artist', 'In the artist: Artist feat. Guest')}</div></section>`;
 }
 
 function buildUtilityIntegrationDetail(item) {
@@ -275,15 +320,35 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
+      ${item.connected ? buildLastfmFeaturedArtistsSection(item) : ''}
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div>${item.connected ? `<div class="settings-playback-statistics__lastfm"><dt>Last.fm scrobbles</dt><dd data-lastfm-statistics-total>${escapeHtml(lastfmTotal)}</dd></div><div><dt>Last.fm listening time</dt><dd data-lastfm-statistics-time${lastfmStatisticsNote('The lengths of your library\'s songs, added up for every Last.fm play that has a song here.')}>${escapeHtml(describeLastfmListening().time)}</dd></div><div><dt>All listening</dt><dd data-lastfm-statistics-all${lastfmStatisticsNote('Last.fm listening time, plus what you played in Album Haven that was too short to scrobble.')}>${escapeHtml(describeLastfmListening().all)}</dd></div>` : ''}</dl><p class="utility-rule-album-meta settings-playback-statistics__where">The first three count what you played in Album Haven.${item.connected ? ' Last.fm scrobbles count everything your account sent from any player.' : ''}</p></section>
       ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}
-      <label class="lastfm-history-choice"><input type="checkbox" data-lastfm-show-listens="1"${showsTrackListens() ? ' checked' : ''}> <span>Show everyone's Last.fm listens and popularity on this device</span></label></div>`;
+      ${buildLastfmChoicesSection()}</div>`;
 }
 
 // The last known Last.fm total stays on screen while a fresher one is fetched.
+// The Last.fm listening time and the total with what was only played here, as the statistics show them: known once
+// the import is done. An estimate (the songs' lengths, not what was heard), so it is rounded to hours and marked.
+function describeLastfmListening() {
+  const status = state.utility.lastfmHistory?.status;
+  const text = (seconds) => {
+    const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+    return hours ? `~${hours.toLocaleString('en-US')} ${hours === 1 ? 'hour' : 'hours'}` : `~${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  };
+  const listened = Number(status?.listened_seconds);
+  if (!status) return { time: 'Loading...', all: 'Loading...' };
+  if (status.phase !== 'ready' || status.listened_seconds == null || !Number.isFinite(listened)) {
+    return { time: 'After the import', all: 'After the import' };
+  }
+  return { time: text(listened), all: text(listened + (Number(status.unscrobbled_seconds) || 0)) };
+}
+
+// The note a statistic shows on hover (hover-label.js); a page drawn without that module shows the number alone.
+const lastfmStatisticsNote = (note) => (typeof hoverNoteAttributes === 'function' ? hoverNoteAttributes(note) : '');
+
 function formatLastfmTotal(scrobbleState) {
   const total = scrobbleState?.summary?.lastfm_total ?? scrobbleState?.rememberedTotal;
-  if (total != null) return String(total);
+  if (total != null) return Number(total).toLocaleString('en-US');
   return scrobbleState?.loading || scrobbleState?.refreshingTotal ? 'Loading...' : 'Unavailable';
 }
 
@@ -2394,9 +2459,13 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     const restoreOwnedScroll = () => {
       if (retainedContent && !retainedContent.isConnected && 'isConnected' in retainedContent) return;
       if (retainedContent) {
+        // The line under the last row while more pages load goes away again: its height holds no place.
+        const loadingLine = list.querySelector?.('[data-problematic-list-footer]');
+        const loadingLineHeight = loadingLine
+          ? Math.max(0, retainedContent.offsetTop - loadingLine.offsetTop) : 0;
         const naturalScrollHeight = Math.max(
           0,
-          Number(list.scrollHeight || 0) - retainedContentHeight,
+          Number(list.scrollHeight || 0) - retainedContentHeight - loadingLineHeight,
         );
         retainedContentHeight = Math.max(0, targetScrollHeight - naturalScrollHeight);
         retainedContent.style.flex = `0 0 ${retainedContentHeight}px`;

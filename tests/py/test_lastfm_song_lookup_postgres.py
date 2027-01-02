@@ -207,7 +207,8 @@ def test_an_artist_loses_the_plays_of_a_name_that_is_another_artist_after_all(so
     songs.pages.totals.update({name: ArtistTotals(name, "", 5000, 40), other: ArtistTotals(other, "", 300, 4)})
     _schedule(songs)
     with songs.owner_connect() as connection:
-        store.page_ids(connection, [other])
+        store.set_reason(connection, "library", list(store.page_ids(connection, [other]).values()), 25, refresh.DAY,
+                         replace=False)
         connection.commit()
     for spelling in (name, other):
         _read(songs, spelling)
@@ -218,18 +219,26 @@ def test_an_artist_loses_the_plays_of_a_name_that_is_another_artist_after_all(so
     assert _popularity(songs, "artist", [artist]) == {artist: (5000, False)}
 
 
-def test_a_song_whose_plays_all_belong_to_another_artists_album_is_not_looked_up(songs):
+def test_a_song_whose_plays_all_went_to_another_artists_album_shows_what_its_own_page_has(songs):
     singer, band = songs.named("Owen Example"), songs.named("Owen Example") + " & The Others"
     own = _add_album(songs, singer, "Alone", ["Harbour"])
-    _add_album(songs, band, "Night Ferry", ["Harbour", "Lanterns"])
+    songs.tracks += own
+    theirs = _add_album(songs, band, "Night Ferry", ["Harbour", "Lanterns"])
     songs.pages.totals.update({singer: ArtistTotals(singer, "", 9000, 90), band: ArtistTotals(band, "", 100, 9)})
     songs.pages.albums[singer] = [PageItem("Night Ferry", 4000)]
     songs.pages.tracks[singer] = [PageItem("Harbour", 800), PageItem("Lanterns", 1500)]
     _schedule(songs)
     for name in (singer, band):
         _read(songs, name)
-    assert _popularity(songs, "track", own) == {own[0]: (0, False)}
-    assert own[0] not in _due(songs)
+    assert _popularity(songs, "track", own) == {own[0]: (0, False)} and own[0] in _due(songs)
+    songs.held[singer, "Harbour"] = 810
+    _look_up(songs)
+    assert _popularity(songs, "track", own) == {own[0]: (810, True)}
+    # The page's next read keeps the number and the other artist's.
+    numbers = _popularity(songs, "track", theirs)
+    _read(songs, singer)
+    assert _popularity(songs, "track", own) == {own[0]: (810, True)}
+    assert _popularity(songs, "track", theirs) == numbers and numbers[theirs[0]] == (800, False)
 
 
 def test_a_song_on_two_moved_albums_counts_once(songs):
@@ -312,3 +321,151 @@ def test_an_artist_under_two_names_is_one_and_another_of_the_name_is_not(songs):
         assert connection.execute("select same_as_id from integration.lastfm_artist_pages where id = %s",
                                   (pages[f"The {first}"],)).fetchone()["same_as_id"] is None
         connection.rollback()
+
+
+def test_a_file_without_an_artist_is_not_asked_for_and_one_by_various_is_found_under_the_names_its_path_gives(songs):
+    unknown = "Unknown Artist"
+    nameless = _add_album(songs, unknown, "Loose", ["01 - Lantern", "Quiet Tide - Paper Moon"])
+    tracks = _add_album(songs, "Various", "Mixed", ["01 - Lantern", "02 - Paper Moon", "03 - Nobody Knows"])
+    with songs.owner_connect() as connection:
+        connection.execute("update library.local_artists set artist_key = 'unknown artist' where library_id = %s and name = %s",
+                           (songs.library_id, unknown))
+        for number, (track_id, folder) in enumerate(zip(tracks, (
+                f"{songs.band}/2001 - Loose", "Quiet Tide - Loose (2001)", "Rock")), 1):
+            connection.execute(
+                "insert into library.local_track_files (track_id, private_path) values (%s, %s)",
+                (track_id, f"/fixture-{songs.library_id}/{folder}/{number}.mp3"))
+        connection.commit()
+    songs.tracks += nameless + tracks
+    # "Rock" is only a folder here, whatever Last.fm has under it.
+    songs.held.update({(songs.band, "Lantern"): 11, ("Quiet Tide", "Paper Moon"): 7, ("Rock", "Nobody Knows"): 900})
+    _schedule(songs)
+    _read(songs, "Various")
+    assert not set(nameless) & set(_due(songs)) and set(tracks) <= set(_due(songs))
+    _look_up(songs)
+    assert _popularity(songs, "track", tracks) == {tracks[0]: (11, True), tracks[1]: (7, True), tracks[2]: (0, False)}
+    assert _popularity(songs, "track", nameless) == {}
+    assert not any(artist in ("Rock", unknown, "Various") for artist, _title in songs.asked)
+
+
+def test_a_song_credited_to_various_is_found_under_the_artist_its_title_or_its_album_names(songs, monkeypatch):
+    various, album = "Various", ["Evening Lanterns", "Paper Moonlight", "Harbour at Dawn"]
+    tracks = _add_album(songs, various, "Collected", ["Quiet Tide - Lantern"]) + _add_album(songs, various, "The Show", album)
+    songs.tracks += tracks
+    songs.held.update({("Quiet Tide", "Lantern"): 11, (various, album[0]): 5000,
+                       **{("Harbour Cast", title): 20 + number for number, title in enumerate(album)}})
+    searched = []
+
+    def search(_config, words, artist):
+        searched.append((words, artist))
+        return [RemoteSong(name, title, 0, 2) for name, title in songs.held if title == words]
+
+    monkeypatch.setattr(lookup.lastfm, "search_songs", search)
+    _schedule(songs)
+    _read(songs, various)
+    _look_up(songs)
+    assert _popularity(songs, "track", tracks) == {
+        track: (plays, True) for track, plays in zip(tracks, (11, 20, 21, 22))}
+    assert not any(artist == various for artist, _title in songs.asked)
+    # The songs of one album share their searches.
+    assert len(searched) == len(set(searched))
+
+
+def test_the_songs_without_a_public_count_are_listed_by_reason(songs, monkeypatch):
+    from music_app.services import lastfm_matches as matches
+
+    monkeypatch.setattr(matches, "PAGE_ROWS", 2)
+    unknown = _add_album(songs, "Unknown Artist", "Loose", ["Lantern"])
+    with songs.owner_connect() as connection:
+        connection.execute("update library.local_artists set artist_key = 'unknown artist' where library_id = %s and name = %s",
+                           (songs.library_id, "Unknown Artist"))
+        connection.commit()
+    various = _add_album(songs, "V.A.", "Mixed", ["Paper Moon"])
+    others = _add_album(songs, songs.named("Quiet Tide"), "Second", ["Track 04", "Heard By Some", "Nowhere", "Gone", "Lost", "Counted"])
+    songs.tracks += unknown + various + others
+    with songs.owner_connect() as connection:
+        for track_id, plays, listeners in ((various[0], 0, None), (others[0], 0, None), (others[1], 0, 40), (others[2], 0, None),
+                                           (others[3], 0, None), (others[4], 0, 0), (others[5], 7, 2)):
+            connection.execute(
+                """insert into integration.lastfm_popularity (kind, local_id, plays, listeners, score, score_version)
+                   values ('track', %s, %s, %s, 0, 1) on conflict (kind, local_id) do update
+                   set plays = excluded.plays, listeners = excluded.listeners""", (track_id, plays, listeners))
+        connection.commit()
+
+    def ids(section, **options):
+        return [row["id"] for row in matches.no_count_page(songs.config, songs.library_id, section, **options)["items"]]
+
+    assert matches.no_count_numbers(songs.config, songs.library_id) == {
+        "unknown": 1, "various": 1, "untitled": 1, "unheard": 1, "missing": 3}
+    assert (ids("unknown"), ids("various"), ids("untitled"), ids("unheard")) == (unknown, various, others[:1], others[1:2])
+    first = matches.no_count_page(songs.config, songs.library_id, "missing")
+    assert (first["total"], first["next"], len(first["items"])) == (3, "2", 2)
+    assert sorted([*(row["id"] for row in first["items"]), *ids("missing", after="2")]) == others[2:5]
+    assert ids("missing", q="TIDE gone") == [others[3]]
+    assert matches.no_count_numbers(songs.config, 0) == dict.fromkeys(matches.NO_COUNT_SECTIONS, 0)
+    with pytest.raises(ValueError):
+        matches.no_count_page(songs.config, songs.library_id, "need")
+
+
+def test_a_performers_piece_counts_the_composers_plays_too_and_says_how_many(songs, monkeypatch):
+    composer, player = songs.worded("Osric Vellmann"), songs.named("Harbour Quartet")
+    titles = ["String Quartet No. 3 in C Minor, Op. 12: I. Allegro", "Lantern Dance", "Unheard Piece"]
+    tracks = _add_album(songs, player, f"{composer}: Chamber Works", titles)
+    songs.tracks += tracks
+    songs.pages.totals[player] = ArtistTotals(player, "", 500, 50)
+    songs.pages.tracks[player] = [PageItem(titles[0], 40), PageItem(titles[2], 6)]
+    songs.held.update({(composer, titles[0]): 3000, (composer, titles[1]): 900})
+    tags = {composer: [("Classical", 100), ("composers", 18)]}
+    monkeypatch.setattr(lookup.lastfm, "get_artist_tags", lambda _config, name: tags.get(name, []))
+    with songs.owner_connect() as connection:
+        store.page_ids(connection, [composer])
+        connection.commit()
+    _schedule(songs)
+    _read(songs, player)
+    assert _popularity(songs, "track", tracks[:1]) == {tracks[0]: (40, False)}
+    for _ in range(2):
+        _look_up(songs)
+    assert _popularity(songs, "track", tracks) == {
+        tracks[0]: (3040, True), tracks[1]: (900, True), tracks[2]: (6, False)}
+    with songs.connect() as connection:
+        stored = {row["local_id"]: row["composer_plays"] for row in connection.execute(
+            "select local_id, composer_plays from integration.lastfm_popularity where kind = 'track' and local_id = any(%s)",
+            (tracks,)).fetchall()}
+    assert stored == {tracks[0]: 3000, tracks[1]: 900, tracks[2]: None}
+
+
+def test_a_songwriter_who_is_no_classical_composer_adds_nothing(songs, monkeypatch):
+    writer, player = songs.worded("Ada Songsmith"), songs.named("Cover Band")
+    tracks = _add_album(songs, player, f"{writer} - The Songs", ["Harbour Lights"])
+    songs.tracks += tracks
+    songs.pages.totals[player] = ArtistTotals(player, "", 500, 50)
+    songs.pages.tracks[player] = [PageItem("Harbour Lights", 40)]
+    songs.held[writer, "Harbour Lights"] = 9_000_000
+    monkeypatch.setattr(lookup.lastfm, "get_artist_tags", lambda _config, _name: [("rock", 100), ("composer", 20)])
+    with songs.owner_connect() as connection:
+        store.page_ids(connection, [writer])
+        connection.commit()
+    _schedule(songs)
+    _read(songs, player)
+    for _ in range(2):
+        _look_up(songs)
+    assert _popularity(songs, "track", tracks) == {tracks[0]: (40, False)}
+
+
+def test_an_edited_title_keeps_the_songs_public_count_and_the_next_schedule_counts_the_edit(songs):
+    harbour, tide, deep = songs.tracks
+    songs.held[songs.band, "Deep Cut"] = 7
+    _look_up(songs)
+    with songs.owner_connect() as connection:
+        connection.execute("update library.local_tracks set title = 'Haven at Dusk' where id = %s", (harbour,))
+        connection.execute("update library.local_tracks set title = 'Deepest' where id = %s", (deep,))
+        connection.commit()
+    del songs.asked[:]
+
+    # The edit itself asked for the count; the schedule does it from the stored lists.
+    _schedule(songs)
+
+    assert songs.asked == []
+    assert _popularity(songs, "track", songs.tracks) == {harbour: (600, False), tide: (300, False), deep: (7, False)}
+    with songs.connect() as connection:
+        assert store.take_recounts(connection, 10) == []

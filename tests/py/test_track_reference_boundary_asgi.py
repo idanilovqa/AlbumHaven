@@ -179,3 +179,28 @@ def test_a_small_body_is_still_scanned_inline(may_read_paths, monkeypatch):
 
     assert status == 200 and payload["tracks"][0]["path"] == store.reference(TRACK)
     assert threads[0] == threading.get_ident()
+
+
+@pytest.mark.parametrize(("actor", "limit_name"), [(None, "_MAX_ANONYMOUS_BODY_BYTES"), (ACTOR, "MAX_JSON_BODY_BYTES")])
+def test_a_json_body_over_its_limit_stops_being_read_and_reaches_no_route(monkeypatch, actor, limit_name):
+    monkeypatch.setattr(cover_reference_boundary, limit_name, 1000, raising=False)
+    reached, reads, sent = [], [], []
+
+    async def route(_scope, _receive, _send):
+        reached.append(True)
+
+    async def receive():
+        reads.append(True)
+        return {"type": "http.request", "body": b"x" * 400, "more_body": len(reads) < 10}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "method": "POST", "path": "/login", "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "app": SimpleNamespace(state=SimpleNamespace()), "state": {"current_actor": actor},
+    }
+    asyncio.run(cover_reference_boundary.CoverReferenceBoundary(route)(scope, receive, send))
+
+    assert (reached, len(reads), sent[0]["status"]) == ([], 3, 413)

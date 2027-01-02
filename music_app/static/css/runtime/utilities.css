@@ -496,7 +496,12 @@
   margin-top: 16px;
   max-width: 520px;
 }
-.lastfm-history-choice { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+/* What the import says, and its one action at the line's end. */
+.lastfm-history-row { display: flex; align-items: center; gap: 16px; }
+.lastfm-history-row > p { flex: 1 1 auto; min-width: 0; margin: 0; }
+.lastfm-history-row > .ui-button { flex: 0 0 auto; }
+.utility-rule-detail .gallery-switch { cursor: pointer; }
+.lastfm-choices__apply { display: flex; justify-content: flex-end; padding-top: 8px; }
 .lastfm-inline-field {
   display: grid;
   grid-template-columns: 88px minmax(0, 240px);
@@ -2049,11 +2054,16 @@
 .settings-connected-status { display: inline-flex; align-items: center; gap: 8px; font-size: .9rem; color: var(--success, var(--accent)); }
 .lastfm-scrobble-status { display: grid; gap: 6px; }
 .lastfm-scrobble-status p { margin: 0; }
-.settings-lastfm-submit-action { display: flex; justify-content: flex-end; margin-top: auto; padding-top: 12px; }
+/* Right under the numbers it sends, so the sections after it start in view. */
+.settings-lastfm-submit-action { display: flex; justify-content: flex-end; padding-top: 12px; }
 .settings-lastfm-submit-action .ui-button:disabled { opacity: .42; }
-.settings-playback-statistics dl { display: grid; gap: 12px; }
-.settings-playback-statistics dl > div { display: flex; gap: 24px; justify-content: space-between; }
-.settings-playback-statistics dd { margin: 0; }
+/* One row of numbers, each under its name: the section is two lines tall, and what follows it is in view. */
+.settings-playback-statistics dl { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 0; }
+.settings-playback-statistics dl > div { display: flex; flex-direction: column; gap: 2px; }
+.settings-playback-statistics dt { color: var(--muted); font-size: .72rem; }
+.settings-playback-statistics dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.settings-playback-statistics__lastfm { padding-left: 32px; border-left: 1px solid var(--border); }
+.settings-playback-statistics__where { margin: 8px 0 0; }
 .settings-foobar-format-menu { box-sizing: border-box; width: min(280px, calc(100vw - 16px)); display: flex; flex-direction: column; }
 /* The placed menu's max-height bounds the list; the list scrolls, not the anchored menu. */
 .settings-foobar-format-menu > .trigger-anchor-scroll { min-height: 0; max-height: none; }

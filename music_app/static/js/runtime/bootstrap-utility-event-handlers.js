@@ -434,15 +434,21 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
-  const showListens = event.target.closest('input[data-lastfm-show-listens="1"]');
-  if (showListens) {
-    setTrackListensShown(showListens.checked);
+  const lastfmChoice = event.target.closest('input[data-lastfm-choice]');
+  if (lastfmChoice) {
+    chooseLastfmSetting(lastfmChoice.dataset.lastfmChoice, lastfmChoice.checked);
     return;
   }
 
-  const unloveRemoved = event.target.closest('input[data-lastfm-unlove-removed="1"]');
-  if (unloveRemoved) {
-    await loadLastfmHistoryImport({ unloveRemoved: unloveRemoved.checked });
+  if (event.target.closest('[data-lastfm-choices-apply="1"]')) {
+    event.preventDefault();
+    await applyLastfmChoices();
+    return;
+  }
+
+  const featuredArtists = event.target.closest('input[data-lastfm-featured-artists="1"]');
+  if (featuredArtists) {
+    await saveLastfmFeaturedArtists(featuredArtists.value);
     return;
   }
 

@@ -833,6 +833,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search": [
       122.5
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again": [
+      102.0
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed\u2014choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser": [
       35.0
     ],
@@ -1165,6 +1168,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editTagsLayoutVisibility.spec.js|FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it": [
       4.8
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/galleryBehindOverlays.spec.js|FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed": [
+      78.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/galleryCoverStability.spec.js|FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions": [
       9.4
@@ -1739,7 +1745,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/playerArtworkSearchContext.spec.js|FTC-PLAYER-015 player artwork reopens the playing album after selecting an unrelated search result": [
       5.7
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/playerOverlaySpaceShortcut.spec.js|FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/playerOverlaySpaceShortcut.spec.js|FTC-PLAYER-014 Space controls background playback across Album Details, notifications, and Settings": [
       6.5
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/playerViewModes.spec.js|FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state": [
@@ -1783,6 +1789,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problemExclusionHeldPublication.spec.js|FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies": [
       10.0
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/quietLibraryPage.functional.spec.js|FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest": [
+      60.0
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/relatedArtistCopies.spec.js|FTC-DUPES-005 one release copied under a band and under a member's solo name, the two linked in Artist Family, shows the Duplicate files marker on both albums, lists Album artist does not match track artist only for the band album whose tracks name the member, and Delete this copy removes the band copy": [
       76.2

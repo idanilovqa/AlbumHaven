@@ -11,7 +11,7 @@
 .track-modal[hidden] { display: none; }
 .track-modal.is-above-settings { z-index: 113; }
 .track-modal-dialog {
-  width: min(860px, calc(100vw - 32px));
+  width: min(1200px, calc(100vw - 32px));
   max-height: min(88vh, 900px);
   overflow: auto;
   background: var(--panel);
@@ -152,7 +152,7 @@
 }
 @media (min-width: 721px) {
   .track-modal-dialog:has(.album-details-cover-stack) {
-    width: min(892px, calc(100vw - 32px));
+    width: min(1232px, calc(100vw - 32px));
   }
   .track-modal-body:has(.album-details-cover-stack) {
     grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);

@@ -93,6 +93,55 @@ function buildAlbumTrackCreditHtml(credit) {
   return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
 }
 
+// A header sorts its table by that column: first the way the column reads best, then the other way, then the
+// album's own order again. Only the rows on screen move; what plays next stays the album's order.
+const ALBUM_TRACK_SORT_FIRST = { number: 'ascending', title: 'ascending', duration: 'ascending' };
+const ALBUM_TRACK_LOVE_ORDER = { loved: 1, obsessed: 2 };
+
+function albumTrackSortValue(row, key) {
+  const cell = row.querySelector(`[data-cdt-column="${key}"]`);
+  if (key === 'title') return String(row.querySelector('.album-track-table__title')?.firstChild?.textContent || '').trim().toLocaleLowerCase();
+  if (key === 'rating') return Number(cell?.querySelector('[data-rating-value]')?.dataset.ratingValue) || 0;
+  if (key === 'listens') return Number(cell?.querySelector('[data-listens]')?.dataset.listens) || 0;
+  if (key === 'popularity') return Number(cell?.querySelector('[data-popularity]')?.dataset.popularity) || 0;
+  if (key === 'love') return ALBUM_TRACK_LOVE_ORDER[cell?.querySelector('[data-love-tier]')?.dataset.loveTier] || 0;
+  const text = String(cell?.textContent || '');
+  if (key === 'duration') return text.trim().split(':').reduce((seconds, part) => seconds * 60 + (Number(part) || 0), 0);
+  return Number(text.replace(/[^\d.]/g, '')) || 0;
+}
+
+function sortAlbumTrackTable(header) {
+  const table = header.closest('.compact-data-table');
+  const key = header.getAttribute('data-cdt-column');
+  const rows = Array.from(table.querySelectorAll('[data-track-row-path]'));
+  if (!key || rows.length < 2) return;
+  rows.forEach((row, index) => { row.dataset.trackOrder ??= String(index); });
+  table.querySelectorAll('.album-track-table__section-row').forEach((section) => {
+    section.dataset.sectionBefore ??= section.nextElementSibling?.dataset.trackOrder || '';
+  });
+  const first = ALBUM_TRACK_SORT_FIRST[key] || 'descending';
+  const now = header.getAttribute('aria-sort');
+  const next = !now ? first : now === first ? (first === 'ascending' ? 'descending' : 'ascending') : '';
+  table.querySelectorAll('[role="columnheader"][aria-sort]').forEach((other) => other.removeAttribute('aria-sort'));
+  const way = next === 'descending' ? -1 : 1;
+  const values = new Map(rows.map((row) => [row, next ? albumTrackSortValue(row, key) : 0]));
+  rows.sort((left, right) => {
+    const [one, two] = [values.get(left), values.get(right)];
+    const order = typeof one === 'string' ? one.localeCompare(two) : one - two;
+    return (next ? order * way : 0) || Number(left.dataset.trackOrder) - Number(right.dataset.trackOrder);
+  });
+  if (next) header.setAttribute('aria-sort', next);
+  table.toggleAttribute('data-track-sorted', Boolean(next));
+  // In the album's order a section heading goes back before its first song.
+  const sections = next ? [] : Array.from(table.querySelectorAll('.album-track-table__section-row'));
+  const parent = rows[0].parentElement;
+  rows.forEach((row) => parent.append(row));
+  sections.forEach((section) => {
+    const own = section.dataset.sectionBefore && parent.querySelector(`[data-track-order="${section.dataset.sectionBefore}"]`);
+    if (own) parent.insertBefore(section, own);
+  });
+}
+
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
 // credit shares its Play button's height; album-track-table.css).
@@ -119,7 +168,7 @@ function applyAlbumTrackRows(root, trackRows, albumPopularity = null) {
 }
 
 // A gallery copy has no plays or listens either: they are written into the cells the table already drew, and
-// the album's listens into its closing summary.
+// the album's listens into their place above the table.
 function applyAlbumTrackNumbers(root, trackRowsByPath, albumPopularity) {
   for (const row of root.querySelectorAll('[data-track-row-path]')) {
     const stats = trackRowsByPath.get(row.getAttribute('data-track-row-path'))?.track_stats;
@@ -128,26 +177,9 @@ function applyAlbumTrackNumbers(root, trackRowsByPath, albumPopularity) {
       const cell = row.querySelector(`[data-cdt-column="${column}"]`);
       if (cell && html) cell.innerHTML = html;
     }
-    const title = row.querySelector('.album-track-table__title');
-    const line = buildTrackListensHtml(stats, true);
-    if (!title || !line) continue;
-    title.querySelector('.album-track-table__listens-line')?.remove();
-    const after = title.querySelector('.album-track-table__mobile-meta');
-    if (after) after.insertAdjacentHTML('beforebegin', line);
-    else title.insertAdjacentHTML('beforeend', line);
   }
-  const listens = albumPopularity?.is_visible ? Number(albumPopularity.scrobble_count) || 0 : 0;
-  const summary = [...root.querySelectorAll('.album-track-table__total')].pop();
-  if (!listens || !summary) return;
-  summary.querySelector('.album-track-table__album-listens')?.remove();
-  summary.insertAdjacentHTML('beforeend', buildAlbumListensLineHtml(listens, Boolean(albumPopularity.estimated)));
-}
-
-// Everyone's plays of the album on Last.fm; shown with the songs' listens (data-track-listens).
-function buildAlbumListensLineHtml(listens, estimated) {
-  return listens
-    ? `<div class="album-track-table__album-listens">Listens on Last.fm: ${estimated ? '~' : ''}${listens.toLocaleString('en-US')}</div>`
-    : '';
+  const albumListens = root.querySelector('[data-album-listens]');
+  if (albumListens) albumListens.innerHTML = buildAlbumListensHtml(albumPopularity);
 }
 
 // Only a playing row carries the perimeter spectrum (album-track-table.css).
@@ -178,7 +210,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${config.preferences ? buildTrackListensHtml(track.trackStats, true) : ''}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -230,28 +262,41 @@ function buildTrackPlaysHtml(stats) {
   const plays = Number(stats?.scrobble_count) || 0;
   if (!plays) return '';
   const estimate = stats.estimated
-    ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
+    ? hoverNoteAttributes('Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with.')
     : '';
   return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
 }
 
 // Everyone's plays of a song on Last.fm. A title the artist recorded more than once has one number there, so
 // each recording's share is an estimate and says so.
-// `underTitle`: the same number as a line under the title, for tables too narrow for the column.
-function buildTrackListensHtml(stats, underTitle = false) {
+// Plays under a classical piece's composer are part of the number: a dot tells, and hovering says how many.
+// The column shows the number short; hovering gives it whole, and sorting reads it whole.
+function buildTrackListensHtml(stats) {
   const listens = Number(stats?.listens) || 0;
   if (!listens) return '';
-  const estimate = stats.listens_estimated
-    ? ' title="Estimated. Last.fm counts every song with this title as one, so its listens are divided between your recordings of it."'
-    : ' title="Plays by everyone on Last.fm"';
-  return `<span class="album-track-table__listens${underTitle ? '-line' : ''}"${estimate}>${stats.listens_estimated ? '~' : ''}${listens.toLocaleString('en-US')}${underTitle ? ' listens' : ''}</span>`;
+  const composerListens = Number(stats.listens_composer) || 0;
+  const note = composerListens
+    ? `Public play counts for classical pieces may come partially from the composer's name, not the specific recording.\nThis performer: ${Math.max(0, listens - composerListens).toLocaleString('en-US')}\nComposer's name: ${composerListens.toLocaleString('en-US')}`
+    : stats.listens_estimated
+      ? `Estimated at ${listens.toLocaleString('en-US')}. Last.fm counts every song with this title as one, so its listens are divided between your recordings of it.`
+      : `${listens.toLocaleString('en-US')} plays by everyone on Last.fm`;
+  return `<span class="album-track-table__listens" data-listens="${listens}"${hoverNoteAttributes(note)}>${stats.listens_estimated ? '~' : ''}${formatShortListens(listens)}${composerListens ? '<span class="album-track-table__composer-dot" aria-hidden="true"></span>' : ''}</span>`;
 }
 
-// The song's 0-100 score, worked out from everyone's listens.
+// Everyone's listens of the whole album on Last.fm, said above its table's right corner.
+function buildAlbumListensHtml(albumPopularity) {
+  const listens = albumPopularity?.is_visible ? Number(albumPopularity.scrobble_count) || 0 : 0;
+  if (!listens || !showsTrackListens()) return '';
+  const about = albumPopularity.estimated ? '~' : '';
+  const note = `Played ${about}${listens.toLocaleString('en-US')} times by everyone on Last.fm${albumPopularity.estimated ? ' (estimated: added up from its songs)' : ''}. Your own plays are in the My plays column.`;
+  return `<span class="album-track-table__album-listens"${hoverNoteAttributes(note)}>${LASTFM_MARK_HTML}<span>${about}${formatShortListens(listens)} listens</span></span>`;
+}
+
+// The song's 0-100 score, worked out from everyone's listens: a bar, with its number for a pointer and a screen reader.
 function buildTrackPopularityHtml(stats) {
   const score = Number(stats?.popularity) || 0;
   return score
-    ? `<span class="album-track-table__popularity" title="Popularity ${score} of 100, from everyone's listens on Last.fm">${score}</span>`
+    ? `<span class="album-track-table__popularity" role="img" data-popularity="${score}" style="--track-popularity:${score}%" aria-label="Popularity ${score} of 100"${hoverNoteAttributes(`Popularity ${score} of 100, from everyone's listens on Last.fm`)}></span>`
     : '';
 }
 
@@ -335,10 +380,10 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
     mobileColumns: config.mobileColumns,
     columnsConfig: [
       { key: 'number', label: '#' },
-      { key: 'title', label: 'Track' },
+      { key: 'title', label: config.preferences ? 'Title' : 'Track' },
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
-        { key: 'plays', label: 'Plays' },
+        { key: 'plays', label: 'My plays' },
         { key: 'listens', label: 'Listens' },
         { key: 'popularity', label: 'Popularity' },
         { key: 'love', label: 'Love' },
@@ -389,6 +434,15 @@ function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
   return buildCompactDataTableRowsHtml(albumTrackSectionTableConfig(config, groups, group, groupIndex));
 }
 
+// Above the table: a narrow table's field picker, and at the right corner the album's listens. An album names
+// `albumPopularity` even before it is known, so the number arrives into a place already kept for it.
+function buildTrackTableToolsHtml(config) {
+  const albumListens = 'albumPopularity' in config
+    ? `<div class="album-track-table__album-listens-place" data-album-listens${showsTrackListens() ? '' : ' hidden'}>${buildAlbumListensHtml(config.albumPopularity)}</div>`
+    : '';
+  return `<div class="album-track-table__tools">${buildTrackFieldButtonHtml()}${albumListens}</div>`;
+}
+
 function buildAlbumTrackTableHtml(config = {}) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   const forceGroupLabels = Boolean(config.forceGroupLabels);
@@ -426,15 +480,12 @@ function buildAlbumTrackTableHtml(config = {}) {
     const label = groupLabel(group) || `CD ${groupIndex + 1}`;
     return length ? summaryBox([summaryLine('album-track-table__disc-total', `${label} Length`, length)]) : '';
   };
-  const listensLine = buildAlbumListensLineHtml(Number(config.albumListens) || 0, Boolean(config.albumListensEstimated));
   const finalSummaryHtml = summaryBox(perDiscLengths ? [
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
-    listensLine,
   ] : [
     !splitTotals && mainLength ? summaryLine('album-track-table__main-total', 'Total Main Album Length', mainLength) : '',
     bonusLength ? summaryLine('album-track-table__bonus-total', `${bonusLabel} Length`, bonusLength) : '',
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
-    listensLine,
   ]);
   const tableSections = groups.map((group, groupIndex) => {
     const label = groupLabel(group);
@@ -467,7 +518,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}"${showsTrackListens() ? ' data-track-listens' : ''} data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}"${showsTrackListens() ? ' data-track-listens' : ''}${showsTrackPopularity() ? ' data-track-popularity' : ''} data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackTableToolsHtml(config) : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at

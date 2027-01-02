@@ -470,8 +470,13 @@ button.love-button::after { content: ""; position: absolute; inset: -6px -8px; }
 .love-difference__note:has(+ .love-difference__actions[hidden]) { margin-bottom: 0; }
 .love-difference__actions[hidden] { display: none; }
 @media (hover: hover) { button.love-button[data-love-tier="off"]:hover { color: #f15d75; } }
-.player-love { flex: 0 0 auto; color: var(--appearance-player-ink, var(--text)); }
-.player-love .love-icon { width: 21px; height: 21px; }
+/* The heart lies on the cover's corner: a press on it is never one on the cover, and one beside it never its own. */
+.player-cover-slot { position: relative; display: flex; flex: 0 0 auto; }
+.player-cover-slot:has(> .player-cover-button[hidden]) { display: none; }
+.player-love { position: absolute; right: 0; bottom: 0; z-index: 8; display: grid; place-items: center; width: 28px; height: 28px; color: #fff; }
+button.player-love::after { inset: 0; }
+/* A thin dark edge keeps it readable on a light cover. */
+.player-love .love-icon { width: 20px; height: 20px; filter: drop-shadow(0 0 1px rgb(0 0 0 / 85%)) drop-shadow(0 0 1px rgb(0 0 0 / 60%)); }
 .rating-text {
 grid-column: 2;
 grid-row: 1;
@@ -1145,7 +1150,6 @@ pointer-events: none;
 }
 .player-timeline {
   touch-action: none;
-  -webkit-tap-highlight-color: transparent;
 position: absolute;
 left: 0;
 right: 0;

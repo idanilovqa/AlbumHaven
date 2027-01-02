@@ -10,8 +10,9 @@ import re
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass
 
-from music_app.services.song_identity import recording_marks, song_name
-from music_app.services.song_names import OTHER_RECORDING, album_key, artist_key, title_key, within_typo_distance
+from music_app.services.song_identity import credited_artists, recording_marks, song_name
+from music_app.services.song_names import (
+    GUEST_WORDS, OTHER_RECORDING, album_key, artist_key, title_key, within_typo_distance)
 
 # Two pages with at least so many listeners, and this near to each other, are one page at two addresses.
 TWIN_LISTENERS = 1000
@@ -19,6 +20,8 @@ SAME_LISTENERS_LEAST = 0.98
 # Songs that prove a misspelled or turned name: at least so many, and this part of the shorter list.
 SHARED_SONGS = 3
 SHARED_PART = 0.5
+# What stands between the artists of a joint credit, as a key has it ("+" and "," leave nothing).
+_JOINT_WORDS = ("", *GUEST_WORDS, "and", "with", "vs", "i")
 _THE_LAST = re.compile(r",\s*the\s*$", re.I)
 _PARTS = re.compile(r"\s+[-–—|]+\s+|\s*[()\[\]]+\s*|:\s+|_+")
 _YEAR = r"(?:19|20)\d\d"
@@ -53,20 +56,31 @@ def name_keys(name: str) -> tuple[str, ...]:
     if comma and first and last and "," not in last and " " not in first:
         return tuple(dict.fromkeys((own, artist_key(f"{last} {first}"))))
     words = own.split()
-    return (own, " ".join((words[-1], *words[:-1]))) if len(words) > 1 and not comma else (own,)
+    turned = (" ".join((words[-1], *words[:-1])),) if len(words) > 1 and not comma else ()
+    # A joint credit is written in many ways: "One + Other", "Other & One", "One feat. Other".
+    parts = [artist_key(part) for part in credited_artists(name)]
+    joint = (f"{' '.join(order[:-1])} {word} {order[-1]}".replace("  ", " ")
+             for order in (parts, parts[::-1]) if len(parts) > 1 for word in _JOINT_WORDS)
+    return tuple(dict.fromkeys((own, *turned, *joint)))
+
+
+def _same_credit(left: str, right: str) -> bool:
+    """Whether two names credit the same artists together, however that is written."""
+    credits = [{artist_key(part) for part in credited_artists(name)} for name in (left, right)]
+    return len(credits[0]) > 1 and credits[0] == credits[1]
 
 
 def one_artist(left: Page, right: Page) -> bool:
     """Whether two pages are one artist's. A name alone is no proof, for artists share names: MusicBrainz's id decides
     where both have one, unless Last.fm counts nearly the same listeners for both, as it does for one artist's page
-    under two addresses. Pages written the same but for case, accents, punctuation or "The" need no id. A name in the
-    other order or misspelled needs songs that both list."""
+    under two addresses. Pages written the same but for case, accents, punctuation or "The" need no id, nor do two ways
+    to credit the same artists together. A name in the other order or misspelled needs songs that both list."""
     twins = min(left.listeners, right.listeners) >= SAME_LISTENERS_LEAST * max(left.listeners, right.listeners) > 0 \
         and max(left.listeners, right.listeners) >= TWIN_LISTENERS
     alike = _written(left.name) == _written(right.name)
     if left.mbid and right.mbid and left.mbid != right.mbid:
         return alike and twins
-    if left.mbid and left.mbid == right.mbid or alike:
+    if left.mbid and left.mbid == right.mbid or alike or _same_credit(left.name, right.name):
         return True
     turned = ("," in left.name) != ("," in right.name) and bool({*name_keys(left.name)} & {*name_keys(right.name)})
     if not turned and not within_typo_distance(artist_key(left.name), artist_key(right.name)):

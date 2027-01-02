@@ -109,6 +109,12 @@
   overflow: visible;
 }
 
+/* Over the row below, which would otherwise paint across the panel's bottom line. */
+.compact-data-table-row:has([data-cdt-row-panel]) {
+  position: relative;
+  z-index: 1;
+}
+
 .compact-data-table [data-cdt-action] {
   width: var(--cdt-action-track, auto);
   justify-self: end;

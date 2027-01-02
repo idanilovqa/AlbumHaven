@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.12.240 - 2026-12-30
+
+- Player: the Space key now always pauses and resumes the song, also after a button was clicked. In a text field it still types a space. The album art no longer stays highlighted after a click.
+- If the app stops during a tag save and the songs are moved before the next start, the save is now settled on the moved songs. A save that is finished late never replaces tags changed since; only when another program wrote exactly the value the save asked for can the app not tell the two apart.
+- Edit Queue: a failed save that the app finishes later leaves the queue by itself. When another program changed the song in between, the entry stays until it is discarded.
+- Saving a cover while the same album's tags are being saved no longer fails because the two saves block each other.
+
+## 0.12.239 - 2026-12-30
+
+- Gallery: it no longer scrolls behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation, and it is at its place when the window closes.
+- Phone: after a confirmation such as "Keep editing" is closed, the app no longer takes a window for open.
+- A song or an album keeps its ratings, loves, plays and chosen cover when its files or folder are moved or renamed outside the app. A changed title or artist in the tags is not covered yet. A cover follows only when the picture in the new folder is the same one.
+- Edit Tags: when a save fails partway, each song that was already changed gets back the tags it had.
+- After a start or a reconnected drive, the app reads only the albums that changed, and a save waits only for the album it touches.
+- The first cover from the web after a start no longer waits for the security certificates to load.
+
+## 0.12.238 - 2026-12-29
+
+- Phone: after a return to the app on a slow phone, the player shows the time the song is at now, not the time it was at a second or two before. This needs the new version of the Android app.
+- Phone and tablet: a tap no longer flashes the browser's own highlight colour on any control, on the sign-in and password pages too.
+- Album details: the buttons at the top stay in place while the window refreshes after a save, so a click on Close no longer misses.
+- Edit Tags: an Album Rating can now be saved on an album that is one file with a CUE sheet.
+- Gallery: albums found by a quick scan no longer stay missing when something is saved at the same moment.
+
+## 0.12.237 - 2026-12-29
+
+- Tests only, no change to the app: a local test run on Windows no longer shows an empty white panel over the screen. Chrome's hidden test windows open off the screen; CI, headed and debug runs are unchanged. The check that cover lookup diagnostics run side by side no longer depends on how fast the machine is.
+
+## 0.12.236 - 2026-12-29
+
+- Edit Tags: when files were renamed or replaced after the editor was opened, a save no longer writes into another song. The app says that nothing was saved and reads the files again.
+- A tag saved while the app reads through the library is no longer shown with its old value afterwards.
+- Edit Tags opens a folder also when a file disappears from it while it is being read.
+- A tag save that was interrupted, and whose files were all deleted afterwards, no longer stops the app's recovery at every start.
+- Repair Album: a title or an album artist whose letters were read wrongly is now corrected in the files too, not only on the screen.
+- Repair Album: a title you have corrected with another program in the meantime stays as you wrote it, and the app reads the file again.
+- An album that was stored under a wrongly read name takes the right one the next time its files are read or saved. Its cover, rating and versions stay with it, and no second album appears.
+- Gallery: a change made by a scan or on another device shows right away while covers are being searched, not only when the search has ended.
+
+## 0.12.235 - 2026-12-28
+
+- Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.
+
+## 0.12.234 - 2026-12-28
+
+- Covers: when automatic covers have been found, an open artist page or search reads only the changed albums' covers instead of loading the whole page again.
+- Covers: a cover the app found by itself while it looks through a music folder is no longer replaced by the older one, as long as the album's files have not changed.
+- While the app looks through a whole music folder for changes, saving no longer waits for minutes. A tag save in that folder can still wait for some seconds.
+- Looking through a whole music folder for changes takes less than half the time when little has changed.
+- Problematic Files: the list keeps its place after a repair.
+- Phone: the menu icon and the back arrow stand level with the title.
+- Settings: while the list of problematic files loads, album preloads that have not been sent yet wait for it. A click on an album never waits.
+
+## 0.12.233 - 2026-12-27
+
+- Android: when you come back to the app after music played in the background, the player shows the current song and time at once. Before, it ran through every song and position played in the meantime. If the album has ended, its last song stands there as finished.
+- If the app could not reach its database right after a start, it stopped looking for changes in your music folders until the next restart. It now goes on.
+- Android: coming back after a long time away no longer freezes the page or loads it again because of those old positions.
+
+## 0.12.232 - 2026-12-27
+
+- Server: FastAPI 0.168.5 and Starlette 1.11.2, the current versions of the web framework.
+- Server: a request whose Host header is not one plain name or address is refused, and access is always decided from the page that answers.
+- Server: very long lists of byte ranges are ignored, and the size of a JSON request is limited: 64 KB before sign-in, 48 MB after.
+- Covers: images from the web are fetched from public addresses only and shown only when they are real pictures (JPEG, PNG, GIF, WebP, AVIF and similar). SVG files are no longer accepted.
+- Covers: a proxy set only in the Windows settings is no longer used for these images; one set in the environment still is. A proxy or image server on your own network must be named in `ALBUM_HAVEN_OUTBOUND_PRIVATE_HOSTS` (see `.env.example`).
+- Server: every page tells the browser that no other site may show it in a frame. `ALBUM_HAVEN_HSTS_SECONDS` can also tell browsers to use only HTTPS; it is off by default.
+- Last.fm: with `ALBUM_HAVEN_SECRETS_KEY` set, connections are saved encrypted, and those saved earlier are encrypted at the next start. Keep the key: without it, accounts must connect Last.fm again.
+- Settings: where the server names the folders open to the library (`ALBUM_HAVEN_LIBRARY_BROWSE_BASES`), a new library folder must be inside one of them. Folders saved earlier stay.
+- Sign-in: wrong passwords from one IPv6 connection are counted together.
+- Server: `MUSIC_APP_HOST` sets the address it listens on, and the sign-in secret can be replaced without breaking open pages (`ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET`).
+- Server: the old address `/refresh`, which started a scan when opened, is gone. The app's own scan buttons are unchanged.
+- Android: the page inside the Sandbox app can no longer be inspected over USB. Debug builds still allow it.
+- Server: the Python packages are pinned to the versions the tests run on.
+- Start of the app: a memory clean-up a few seconds after a start no longer holds up a page opened at that moment.
+
+## 0.12.231 - 2026-12-27
+
+- Galleries: when nothing in the library has changed for a day, an open page no longer loads its whole view again on opening and every 25 seconds after that.
+- Start of the app: the browser loads about 160 KB less, because the script it gets no longer carries comments.
+- Cover previews: moving them to another folder can no longer delete them when the old and new folder are really the same place, or when one lies inside the other.
+- Android: music goes on when the network changes just as the app sends a request, and a seek or the next song pressed at that moment is no longer lost.
+
 ## 0.12.230 - 2026-12-27
 
 - Full rescan: at its end only the albums that changed are written into the gallery. Before, one change wrote every album again, so the app answers sooner while a rescan finishes.

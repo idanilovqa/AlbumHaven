@@ -221,6 +221,7 @@ def test_multiple_reversible_plausible_candidates_are_not_resolved_by_enumeratio
     original = 'Ã©'
     candidates = ['é', original.encode('latin-1').decode('cp1251')]
     assert len(set(candidates)) == 2
+    monkeypatch.setattr(suggestions, 'misread_text_reading', lambda text: None)
     monkeypatch.setattr(suggestions, '_repair_text_candidates', lambda text: candidates)
     monkeypatch.setattr(suggestions, 'looks_like_mojibake', lambda text, **_options: text == original)
     monkeypatch.setattr(suggestions, '_text_readability_score', lambda text: 0 if text == original else 20)
@@ -295,8 +296,11 @@ def test_proposal_outcomes_report_only_authoritatively_committed_batch(payload, 
 
 
 @pytest.mark.parametrize('reverse_result', [(False, []), (True, []), (True, ['artist'])])
-def test_incomplete_reverse_write_requires_recovery_instead_of_claiming_rollback(reverse_result):
+def test_incomplete_reverse_write_requires_recovery_instead_of_claiming_rollback(monkeypatch, reverse_result):
     from types import SimpleNamespace
+    from tests.py.made_up_song_files import use_made_up_song_files
+
+    use_made_up_song_files(monkeypatch)
     from music_app.services.edit_workflows import _run_edit_jobs
 
     writes = []

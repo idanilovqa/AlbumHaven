@@ -18,7 +18,7 @@ function createServer({ need = 120, canChoose = true } = {}) {
   };
   const server = { requests: [], hold: null, fail: null, choices: new Map() };
   const all = () => Object.values(lists).flat().map((row) => ({ ...row, choice: server.choices.get(row.id) || null }));
-  const summary = () => ({ available: true, plays: 5000, placed: 4000 + server.choices.size, missing_albums: 2,
+  const summary = () => ({ available: true, plays: 5000, placed: 4000 + server.choices.size, missing_albums: 2, no_count: { unknown: 60, various: 1, untitled: 0, unheard: 0, missing: 1 },
     sections: { need: lists.need.filter((row) => !server.choices.has(row.id)).length, version: 1, split: 0, none: 0, yours: server.choices.size } });
   const page = (rows, query, words) => {
     const found = rows.filter((row) => words(row).toLowerCase().includes((query.get('q') || '').toLowerCase()));
@@ -37,6 +37,12 @@ function createServer({ need = 120, canChoose = true } = {}) {
     if (path.endsWith('/missing-albums')) {
       return page([{ id: 1, album: 'First Tide', artist: 'The Lanterns', songs: 9, plays: 120, counted: 14 }, { id: 2, album: 'Low Water', artist: 'Lantern Trio', songs: 1, plays: 1, counted: 0 }],
         query, (row) => `${row.album} ${row.artist}`);
+    }
+    if (path.endsWith('/no-count')) {
+      const song = (index, section) => ({ id: index, title: `${section} song ${index}`, artist: section === 'unknown' ? 'Unknown Artist' : 'Various',
+        album: index % 2 ? 'Quay Sessions' : '', folder: index % 2 ? '' : 'Demos', disc: null, year: index % 2 ? 1999 : null, length: 200 + index });
+      const section = query.get('section');
+      return page(Array.from({ length: { unknown: 60, various: 1, missing: 1 }[section] || 0 }, (_, index) => song(index + 1, section)), query, (row) => row.title);
     }
     const [, id, action] = path.match(/matches\/(\d+)\/(songs|choice)$/) || [];
     if (action === 'songs') {
@@ -82,13 +88,14 @@ async function openMatches(page, server, { phone = false, entry = 'lastfm:matche
 
 const row = (page, key) => page.locator(`[data-lastfm-row="${key}"]`);
 const songs = (page) => page.locator('[data-lastfm-song]');
+const undo = (page) => page.locator('[data-lastfm-undo]:visible');
 
 test.describe('PC', () => {
   test('two entries open the lists; a section reads its first page once it is open and only rows near the screen are mounted', async ({ page }) => {
     const server = createServer();
     const errors = await openMatches(page, server);
     const entry = page.locator('[data-problematic-album-key="lastfm:matches"]');
-    await expect(entry).toContainText('120 songs to match');
+    await expect(entry).toContainText('121 songs not matched');
     await expect(entry).toHaveClass(/is-selected/);
     await expect(entry.locator('.lastfm-mark svg')).toBeVisible();
     await expect(page.locator('.utility-rule-description')).toHaveText('4,000 of your 5,000 plays have a song in your library. Match the others here.');
@@ -102,7 +109,8 @@ test.describe('PC', () => {
     await expect(row(page, 'need:1')).toBeHidden();
     await page.locator('[data-utility-section-toggle="lastfm:version"]').click();
     await settle(page);
-    await expect(row(page, 'version:901').locator('[data-cdt-column="why"]')).toContainText('Different length · Another artist · Lantern Trio · Folder “Demos” · Disc 2 · 3:10');
+    await expect(row(page, 'version:901').locator('[data-cdt-column="why"]')).toContainText('Lantern Trio · Folder “Demos” · Disc 2 · 3:10');
+    await expect(row(page, 'version:901').locator('[data-cdt-column="why"] .utility-track-problem-chip')).toHaveText(['Different length', 'Another artist']);
     expect(errors).toEqual([]);
   });
 
@@ -178,7 +186,7 @@ test.describe('PC', () => {
     await songs(page).first().click();
     await expect(why).toContainText('Harbour Lights (live)');
     await expect(songs(page).first()).toHaveClass(/is-selected/);
-    await expect(page.locator('[data-problematic-album-key="lastfm:matches"]')).toContainText('119 songs to match');
+    await expect(page.locator('[data-problematic-album-key="lastfm:matches"]')).toContainText('120 songs not matched');
     await expect(page.locator('[data-utility-section-toggle="lastfm:yours"]')).toContainText('Chosen by you (1)');
     await page.locator('[data-lastfm-none]').click();
     await expect(why).toContainText('Not in my library');
@@ -195,6 +203,36 @@ test.describe('PC', () => {
     expect(errors).toEqual([]);
   });
 
+  test('Undo stands beside the choice alone and gives the name back to the matching', async ({ page }) => {
+    const server = createServer();
+    const errors = await openMatches(page, server);
+    await row(page, 'need:1').locator('[data-lastfm-find]').click();
+    await settle(page);
+    const why = row(page, 'need:1').locator('[data-cdt-column="why"]');
+    await expect(undo(page)).toHaveCount(0);
+    await songs(page).nth(1).click();
+    await expect(undo(page)).toHaveText('Undo');
+    await expect(undo(page)).toBeEnabled();
+    const [song, button, box] = await Promise.all([songs(page).nth(1), undo(page), page.locator('.floating-window')].map((part) => part.boundingBox()));
+    expect(button.x).toBeGreaterThanOrEqual(song.x + song.width);
+    expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(Math.abs((button.y + button.height / 2) - (song.y + song.height / 2))).toBeLessThanOrEqual(1);
+    await undo(page).click();
+    await expect(why).toContainText('Similar title');
+    await expect(undo(page)).toHaveCount(0);
+    await expect(songs(page).nth(1)).not.toHaveClass(/is-selected/);
+    await expect(songs(page).nth(1)).toBeFocused();
+    await expect(page.locator('[data-utility-section-toggle="lastfm:yours"]')).toContainText('Chosen by you (0)');
+    await page.locator('[data-lastfm-none]').click();
+    await expect(undo(page)).toHaveAttribute('data-lastfm-undo', 'none');
+    await expect(undo(page)).toBeEnabled();
+    await undo(page).click();
+    await expect(why).toContainText('Similar title');
+    await expect(page.locator('[data-lastfm-none]')).toHaveAttribute('aria-pressed', 'false');
+    expect(server.requests.filter((request) => request.includes('/choice')).map((request) => request.split(' ')[0])).toEqual(['PUT', 'DELETE', 'PUT', 'DELETE']);
+    expect(errors).toEqual([]);
+  });
+
   test('a refused choice is undone on screen and says why', async ({ page }) => {
     const server = createServer();
     await openMatches(page, server);
@@ -204,6 +242,7 @@ test.describe('PC', () => {
     await songs(page).first().click();
     await expect(page.locator('#toast-layer')).toContainText('This is not the song you played.');
     await expect(songs(page).first()).not.toHaveClass(/is-selected/);
+    await expect(undo(page)).toHaveCount(0);
     await expect(row(page, 'need:1').locator('[data-cdt-column="why"]')).toContainText('Similar title');
   });
 
@@ -273,6 +312,37 @@ test.describe('PC', () => {
     await expect(page.locator('[data-lastfm-view]')).toHaveCount(0);
     expect(errors).toEqual([]);
   });
+
+  test('the songs without a public count stand in their own entry, by reason, and can be filtered', async ({ page }) => {
+    const server = createServer();
+    const errors = await openMatches(page, server, { entry: 'lastfm:no-count' });
+    await expect(page.locator('[data-problematic-album-key="lastfm:no-count"]')).toContainText('62 songs');
+    await expect(page.locator('.lastfm-matches .utility-detail-title')).toHaveText('No public count');
+    await expect(page.locator('.lastfm-matches .utility-detail-section-title')).toHaveText([
+      'Unknown artist (60)', 'Credited to Various (1)', 'No real title (0)', 'On Last.fm with 0 plays (0)', 'Not found on Last.fm (1)']);
+    const first = page.locator('[data-cdt-row-key="unknown:1"]');
+    await expect(first).toContainText('Unknown Artist');
+    await expect(first.locator('[data-cdt-column="album"]')).toContainText('Quay Sessions');
+    await expect(first.locator('[data-cdt-column="length"]')).toHaveText('3:21');
+    await expect(page.locator('[data-cdt-row-key="unknown:2"] [data-cdt-column="album"]')).toContainText('Folder “Demos”');
+    await expect(page.locator('.lastfm-matches [data-lastfm-find]')).toHaveCount(0);
+    await page.locator('[data-utility-section-toggle="lastfm:various"]').click();
+    await settle(page);
+    await expect(page.locator('[data-cdt-row-key="various:1"]')).toContainText('various song 1');
+    await page.locator('#lastfm-filter').fill('song 59');
+    await settle(page);
+    await expect(page.locator('[data-lastfm-list="unknown"] [data-cdt-row-key]')).toHaveCount(1);
+    await expect(page.locator('[data-cdt-row-key="unknown:59"]')).toBeVisible();
+    await expect(page.locator('[data-lastfm-list="various"]')).toContainText('No songs match your filter.');
+    expect(errors).toEqual([]);
+  });
+});
+
+test('phone: a song without a public count says its artist, place and length in one line under its title', async ({ page }) => {
+  const errors = await openMatches(page, createServer(), { phone: true, entry: 'lastfm:no-count' });
+  await expect(page.locator('[data-cdt-row-key="unknown:1"]')).toContainText('Unknown Artist · Quay Sessions · 3:21');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(errors).toEqual([]);
 });
 
 test('phone: the songs open in the row, the choice stays readable and undoing it in the choices closes them', async ({ page }) => {
@@ -299,7 +369,7 @@ test('phone: the songs open in the row, the choice stays readable and undoing it
   await settle(page);
   await row(page, 'yours:1').locator('[data-lastfm-find]').click();
   await settle(page);
-  await page.locator('[data-lastfm-none]').click();
+  await undo(page).click();
   await expect(page.locator('[data-lastfm-list="yours"]')).toContainText('Nothing chosen yet.');
   await expect(finder).toHaveCount(0);
   expect(errors).toEqual([]);

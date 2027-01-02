@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
+from fastapi.routing import iter_route_contexts
 from starlette.requests import Request
 
 from music_app.services.auth_session_csrf import issue_session_csrf
@@ -565,7 +566,7 @@ def test_production_app_registers_each_appearance_method_once():
     app = create_asgi_app()
     registrations = [
         (method, route.path)
-        for route in app.routes
+        for route in iter_route_contexts(app.routes)
         if getattr(route, "path", None) == "/account/appearance"
         for method in getattr(route, "methods", set())
     ]

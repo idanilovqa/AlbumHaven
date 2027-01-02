@@ -3,6 +3,7 @@ from __future__ import annotations
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import parse_qs
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -69,6 +70,26 @@ def _config(api_root: str) -> dict[str, object]:
 
 def _payload() -> dict[str, object]:
     return {"artist": "Artist", "track": "Song", "timestamp": 12345}
+
+
+@pytest.mark.parametrize("place, names", [("title", ("Band", "Song (feat. Ada)")), ("artist", ("Band feat. Ada", "Song"))])
+def test_now_playing_a_scrobble_and_a_batch_name_the_guest_in_the_chosen_place(monkeypatch, place, names):
+    sent = []
+
+    def post(_config, method, params):
+        sent.append((method, params))
+        return ET.fromstring("<lfm><scrobbles accepted='1'><scrobble/></scrobbles></lfm>")
+
+    monkeypatch.setattr(lastfm, "_post_lastfm", post)
+    session = LastfmSession("listener", "fake-session", "now", place)
+    payload = {"artist": "Band feat. Ada", "track": "Song", "album_artist": "Band", "timestamp": 12345}
+    lastfm.update_now_playing({}, payload, session=session)
+    lastfm.scrobble_track({}, payload, session=session)
+    lastfm.scrobble_tracks({}, [payload], session=session)
+
+    assert [(params.get("artist", params.get("artist[0]")), params.get("track", params.get("track[0]")))
+            for _method, params in sent] == [names] * 3
+    assert sent[1][1]["albumArtist"] == "Band"
 
 
 @pytest.mark.lastfm_loopback_transport(provider_fixture="fixture_owned_lastfm_provider")
@@ -155,11 +176,11 @@ def test_malformed_xml_is_wrapped_as_retryable_provider_error(
 
 
 @pytest.mark.lastfm_loopback_transport(provider_fixture="fixture_owned_lastfm_provider")
-def test_a_control_character_in_a_name_does_not_lose_the_answer(
+def test_a_character_no_xml_may_hold_does_not_lose_the_answer(
     fixture_owned_lastfm_provider, allow_lastfm_loopback_transport
 ):
     fixture_owned_lastfm_provider["responses"].append(
-        (200, b'<lfm status="ok"><track><name>Evening\x02 Lan\tterns</name></track></lfm>'))
+        (200, b'<lfm status="ok"><track><name>Evening\x02 Lan\tterns\xef\xbf\xbe</name></track></lfm>'))
     answer = lastfm._post_lastfm(_config(allow_lastfm_loopback_transport), "track.getInfo", {"track": "Evening"})
     assert answer.findtext("track/name") == "Evening Lan\tterns"
 

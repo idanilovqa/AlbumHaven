@@ -4105,6 +4105,44 @@ test('visible-card prefetch loads only the first two settled visible cards, low 
   assert.equal(context.fetchCalls.length, 3, 'a visible album never prefetched is asked for when opened');
 });
 
+test('while the Problematic Files list loads, a clicked album is asked for at once and preloads wait', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 6 });
+  const { context, containerEl, scrollEl } = fixture;
+  let settleList;
+  context.state.utility = { loading: true, loadPromise: new Promise((resolve) => { settleList = resolve; }) };
+
+  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+  assert.deepEqual(fixture.fetchedKeys(), [], 'visible cards wait');
+  context.openTrackModal(context.getIndexedAlbum('album-1'));
+  assert.deepEqual(fixture.fetchedKeys(), ['album-1'], 'the click does not');
+
+  context.state.utility.loading = false;
+  settleList();
+  await flushMicrotasks();
+  assert.deepEqual(fixture.fetchedKeys(), ['album-1', 'album-0'], 'the opened album is not asked for twice');
+});
+
+test('a held preload is dropped by a scroll, and stays held when the list is read again', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 6 });
+  const { context, containerEl, scrollEl } = fixture;
+  const settle = [];
+  const listLoad = () => ({ loading: true, loadPromise: new Promise((resolve) => { settle.push(resolve); }) });
+  context.state.utility = listLoad();
+  context.queueTrackModalAlbumDetailsPrewarm('album-5');
+  context.clearQueuedTrackModalAlbumDetailsPrewarms();
+  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+
+  context.state.utility = listLoad();
+  settle[0]();
+  await flushMicrotasks();
+  assert.deepEqual(fixture.fetchedKeys(), [], 'the newer list read holds them on');
+
+  context.state.utility.loading = false;
+  settle[1]();
+  await flushMicrotasks();
+  assert.deepEqual(fixture.fetchedKeys(), ['album-0', 'album-1']);
+});
+
 test('hovered cards queue behind the two speculative requests and drain in latest-first order', async () => {
   const fixture = visiblePrewarmFixture({ visibleCount: 6 });
   const { context } = fixture;

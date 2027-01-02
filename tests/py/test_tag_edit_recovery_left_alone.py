@@ -27,12 +27,16 @@ class _Library:
         for path in self.paths:
             path.write_bytes(b"old bytes")
             self.tags[path.name] = "Old"
+        from music_app.services.edited_songs import file_number
+        from music_app.services.storage_devices import file_identity
         from music_app.services.tag_edit_left_alone import file_stamp
 
         self.record = {"id": "intent-1", "status": status, "changes": [
             {"path": str(path), "old_values": {field: "Old"}, "requested_values": {field: "New"},
-             "file_before": file_stamp(str(path))} for path in self.paths
+             "file_before": file_stamp(str(path)), "file_number": file_number(file_identity(path, path.stat()))}
+            for path in self.paths
         ]}
+        self.saved_since = {}
         library = self
 
         class Repository:
@@ -45,11 +49,18 @@ class _Library:
             def claim_unfinished_intent(self, _intent_id, **_kwargs):
                 return nullcontext(library.record)
 
+            def files_saved_since(self, _intent_id):
+                return {str(library.root / name): whole for name, whole in library.saved_since.items()}
+
+            def files_known_at(self, _numbers, *, also_missed):
+                assert not also_missed, "at a start"
+                return set()  # the library has missed the files too
+
             def complete_in_transaction(self, _connection, _intent_id, **kwargs):
                 library.calls.append((kwargs["status"], kwargs.get("unsaved_paths")))
 
             def mark_terminal(self, _intent_id, **kwargs):
-                library.calls.append((kwargs["status"], kwargs["unsaved_paths"]))
+                library.calls.append((kwargs["status"], kwargs.get("unsaved_paths")))
 
             def mark_recovery_failed(self, _intent_id, error, **_kwargs):
                 library.calls.append(("recovery_failed", type(error).__name__))
@@ -235,6 +246,29 @@ def test_a_left_alone_file_that_was_removed_leaves_the_record(monkeypatch, tmp_p
     library.paths[0].unlink()
 
     assert library.recover()["rolled_back"] == 1
+
+
+def test_a_file_saved_again_since_does_not_get_its_old_tags_back_beside_one_left_alone(monkeypatch, tmp_path):
+    library = _Library(monkeypatch, tmp_path, ["01.mp3", "02.mp3", "03.mp3"])
+    library.stopped_while_writing("01.mp3", "New")
+    library.stopped_while_writing("02.mp3", "New")
+    library.stopped_while_writing("03.mp3", "Ol")
+    library.saved_since = {"01.mp3": False}
+
+    assert library.recover()["left_alone"] == 1
+    assert [name for name, _values in library.written] == ["02.mp3"]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_later_save_that_wrote_the_file_whole_ends_the_question_of_a_broken_write(monkeypatch, tmp_path, whole):
+    library = _Library(monkeypatch, tmp_path, ["01.mp3"])
+    library.stopped_while_writing("01.mp3", "Newer")
+    library.saved_since = {"01.mp3": whole}
+
+    summary = library.recover()
+
+    assert library.written == []
+    assert (summary["reconciled_external"], summary.get("left_alone", 0)) == ((1, 0) if whole else (0, 1))
 
 
 def test_the_catch_up_after_a_failed_save_does_not_try_again_and_again(monkeypatch):

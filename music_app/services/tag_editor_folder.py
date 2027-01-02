@@ -9,8 +9,10 @@ from music_app.services.cover_workflow import (
     _is_explicit_release_part_layout,
     resolve_album_root_from_track_paths,
 )
+from music_app.services.edited_songs import file_number, shown_file_mark
 from music_app.services.library_roots import configured_library_root_paths_snapshot
 from music_app.services.metadata import read_editable_tag_values
+from music_app.services.storage_devices import file_identity
 
 
 _EDITABLE_PHYSICAL_FIELDS = {
@@ -135,9 +137,11 @@ def load_tag_editor_folder_files(
     tracks: list[dict[str, object]] = []
     for candidate in candidates:
         try:
+            # The number before the tags: a file swapped in between then refuses the save, never takes it.
+            number = file_number(file_identity(candidate, candidate.stat()))
             values = read_editable_tag_values(candidate, set(_EDITABLE_PHYSICAL_FIELDS))
         except (OSError, RuntimeError, ValueError):
             continue
-        tracks.append({"path": str(candidate), **values})
+        tracks.append({"path": str(candidate), **shown_file_mark({"file_number": number}, candidate), **values})
 
     return {"folder_path": str(folder), "tracks": tracks}

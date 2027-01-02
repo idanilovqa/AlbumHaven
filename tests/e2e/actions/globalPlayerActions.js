@@ -78,6 +78,16 @@ export class GlobalPlayerActions {
     });
   }
 
+  // One click on the docked player's heart: the save the app sends is accepted and the heart keeps its new tier.
+  async clickCompactLove(expectedTier) {
+    const { page, compactPlayer } = this.globalPlayer;
+    const saved = page.waitForResponse((response) => new URL(response.url()).pathname === '/track-preferences'
+      && response.request().method() === 'POST');
+    await compactPlayer.loveButton.click();
+    expect((await saved).ok()).toBe(true);
+    await expect(compactPlayer.loveButton).toHaveAttribute('data-love-tier', expectedTier);
+  }
+
   async collapsePlayer(expectedStyle, options = {}) {
     await expect(this.globalPlayer.collapse.root).toBeVisible({ timeout: options.timeout || 60000 });
     await this.globalPlayer.collapse.root.click();

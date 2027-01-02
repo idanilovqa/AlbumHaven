@@ -37,7 +37,7 @@ test('the entries follow the import, the search and the problem filters', async 
   await Promise.all([context.loadLastfmMatchesSummary(), context.loadLastfmMatchesSummary()]);
   assert.equal(requests.length, 1);
   assert.deepEqual(keys(context.getLastfmMatchEntries()), ['lastfm:matches', 'lastfm:missing-albums']);
-  assert.equal(run('getLastfmEntryNavigationOptions(LASTFM_MATCHES_ENTRY, false).subtitle'), '1 song to match');
+  assert.equal(run('getLastfmEntryNavigationOptions(LASTFM_MATCHES_ENTRY, false).subtitle'), '1 song not matched');
   assert.equal(run('getLastfmEntryNavigationOptions(LASTFM_ALBUMS_ENTRY, false).subtitle'), '1 album');
   context.state.utility.searchQuery = 'NOT IN YOUR';
   assert.deepEqual(keys(context.getLastfmMatchEntries()), ['lastfm:missing-albums']);
@@ -51,6 +51,17 @@ test('the entries follow the import, the search and the problem filters', async 
   context.resetLastfmMatches();
   await context.loadLastfmMatchesSummary();
   assert.deepEqual(keys(context.getLastfmMatchEntries()), []);
+
+  // The library's songs without a public count have an entry whether or not the account imported its plays.
+  reply = { available: false, no_count: { unknown: 3, various: 0, untitled: 1, unheard: 0, missing: 1000 } };
+  context.resetLastfmMatches();
+  await context.loadLastfmMatchesSummary();
+  assert.deepEqual(keys(context.getLastfmMatchEntries()), ['lastfm:no-count']);
+  assert.equal(run('getLastfmEntryNavigationOptions(LASTFM_NO_COUNT_ENTRY, false).subtitle'), '1,004 songs');
+  reply = { ...summary, no_count: { unknown: 1 } };
+  context.resetLastfmMatches();
+  await context.loadLastfmMatchesSummary();
+  assert.deepEqual(keys(context.getLastfmMatchEntries()), ['lastfm:matches', 'lastfm:missing-albums', 'lastfm:no-count']);
 });
 
 test('a failed read of the numbers leaves the other problems alone', async () => {
@@ -77,7 +88,8 @@ test('a row says why it has no song, which version its plays count on, or what w
   assert.match(context.lastfmWhyHtml(base), /By a related artist/);
   const counted = context.lastfmWhyHtml({ ...base, counted: song });
   assert.match(counted, /Low &lt;Tide&gt;/);
-  assert.match(counted, /Not live · Different length · Someone · Folder “Demos” · Disc 2 · 2001 · 1:05/);
+  assert.match(counted, /Low &lt;Tide&gt;<span class="[^"]*chip[^"]*">Not live<\/span><span class="[^"]*chip[^"]*">Different length<\/span>/);
+  assert.match(counted, />Someone · Folder “Demos” · Disc 2 · 2001 · 1:05</);
   const chosen = context.lastfmWhyHtml({ ...base, counted: song, choice: { song: { ...song, title: 'Chosen', album: 'Quay' } } });
   assert.match(chosen, /Chosen/);
   assert.match(chosen, />Someone · Quay · Disc 2/);

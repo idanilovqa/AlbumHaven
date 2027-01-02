@@ -150,7 +150,7 @@ class NetworkChangePlaybackTest {
         assertEquals("the song had all arrived at the cut", if (wholeSongArrived) 1 else 0, origin.streamsSentWhole)
         assertTrue("the cut came $cut frames in, too late to hear what follows it", cut < 10L * RATE)
         origin.cutPcmSocket()
-        waitUntil("fifteen seconds heard") { sink.heardFrames() >= 15L * RATE }
+        waitUntil({ "fifteen seconds heard; ${playerNow(sink)}" }) { sink.heardFrames() >= 15L * RATE }
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             main.removeCallbacks(sampling)
         }
@@ -174,16 +174,27 @@ class NetworkChangePlaybackTest {
         return cut
     }
 
+    /** For a wait that ran out: whether the player gave up, and why, or still waits for the server. */
+    private fun playerNow(sink: ClockedSink): String {
+        val now = controller.snapshot
+        val lastError = synchronized(events) { events.filterIsInstance<NativePlaybackEvent.Error>().lastOrNull() }
+        return "heard ${sink.heardFrames()} frames, player ${now.state} at ${now.positionMs} ms, last error $lastError, " +
+            "${origin.pcmConnections} sockets so far"
+    }
+
     private fun output(): ClockedSink? = sinks.lastOrNull()?.takeIf { it.sampleRate == RATE }
 }
 
-fun waitUntil(what: String, timeoutMs: Long = 60_000, condition: () -> Boolean) {
+fun waitUntil(what: String, timeoutMs: Long = 60_000, condition: () -> Boolean) = waitUntil({ what }, timeoutMs, condition)
+
+/** [what] is read when the wait ran out, so it can say how things stood then. */
+fun waitUntil(what: () -> String, timeoutMs: Long = 60_000, condition: () -> Boolean) {
     val deadline = SystemClock.elapsedRealtime() + timeoutMs
     while (SystemClock.elapsedRealtime() < deadline) {
         if (condition()) return
         Thread.sleep(50)
     }
-    throw AssertionError("Timed out waiting for $what")
+    throw AssertionError("Timed out waiting for ${what()}")
 }
 
 /**

@@ -6,6 +6,7 @@ export class CompactPlayer {
     this.playerRoot = playerRoot;
     this.root = playerRoot.locator('.compact-player-shell');
     this.coverButton = this.root.locator('[data-compact-player-cover]');
+    this.loveButton = this.root.locator('[data-compact-player-love]');
     this.controls = new PlaybackControlCluster(
       this.root.locator('[data-playback-control-variant="compact-player"]'),
     );

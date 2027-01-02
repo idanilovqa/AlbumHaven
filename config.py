@@ -211,6 +211,20 @@ def data_directory(kind: DataDirectory, *, data_dir: object) -> Path:
         raise TypeError(f"data directory kind must be a DataDirectory, not {kind!r}")
     return Path(str(data_dir)) / kind.value
 
+def _hsts_seconds() -> int:
+    value = os.environ.get("ALBUM_HAVEN_HSTS_SECONDS", "").strip() or "0"
+    if not value.isascii() or not value.isdigit():
+        raise ValueError("ALBUM_HAVEN_HSTS_SECONDS must be a whole number of seconds.")
+    return int(value)
+
+
+def _secrets_key() -> str:
+    value = os.environ.get("ALBUM_HAVEN_SECRETS_KEY", "").strip()
+    if value and len(value.encode("utf-8")) < 32:
+        raise ValueError("ALBUM_HAVEN_SECRETS_KEY must contain at least 32 UTF-8 bytes.")
+    return value
+
+
 def _library_browse_bases():
     try:
         value = json.loads(os.environ.get("ALBUM_HAVEN_LIBRARY_BROWSE_BASES", "[]"))
@@ -227,6 +241,8 @@ def _library_browse_bases():
 class Config:
     ALBUM_HAVEN_DEPLOYMENT_MODE = os.environ.get("ALBUM_HAVEN_DEPLOYMENT_MODE", "self_hosted")
     ALBUM_HAVEN_LIBRARY_BROWSE_BASES = _library_browse_bases()
+    ALBUM_HAVEN_HSTS_SECONDS = _hsts_seconds()
+    ALBUM_HAVEN_SECRETS_KEY = _secrets_key()
     _configured_music_dir = str(os.environ.get("MUSIC_DIR") or "").strip()
     MUSIC_DIR = _resolved_path(Path(_configured_music_dir)) if _configured_music_dir else None
     DATA_DIR = _resolve_data_dir(Path(os.environ.get("MUSIC_APP_DATA_DIR", str(get_default_data_dir()))))

@@ -1,17 +1,22 @@
-"""The Last.fm matches screens: names the matcher has no sure song for, the songs each may be, the owner's choices, and
-played albums the library lacks. The matching run stores the lists (store_unmatched); the screens read them by page."""
+"""The Last.fm matches screens: names the matcher has no sure song for, the songs each may be, the listener's choices, and
+played albums the library lacks. The matching run stores the lists (store_unmatched); the screens read them by page.
+The library's songs without a public count, whoever looks, are read from the stored counts."""
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from music_app.services.lastfm_catalogue_store import NO_ARTIST
+from music_app.services.lastfm_song_search import NO_TITLE
 from music_app.services.lastfm_unmatched import MissingAlbum, Unmatched, can_be
-from music_app.services.song_identity import LITTLE_WORDS, recording_marks, same_artist
+from music_app.services.song_identity import LITTLE_WORDS, NO_ONE, recording_marks, same_artist
 
 MATCH_JOB_KIND = "lastfm.match"
 PAGE_ROWS = 50
 SECTIONS = ("need", "version", "split", "none")
+# Why a song has no public count, the first that holds.
+NO_COUNT_SECTIONS = ("unknown", "various", "untitled", "unheard", "missing")
 FOUND_SHOWN = 8
 # A search that finds no song to choose counts no more others than so many.
 OTHERS_READ = 100
@@ -143,11 +148,20 @@ def forget_answer(connection: Any, name_id: int) -> None:
 def names_without_length(connection: Any, account_id: int, limit: int) -> list[dict[str, Any]]:
     """The names to ask Last.fm's length of: only those a length helps to decide, the most played first."""
     return connection.execute(
-        """select unmatched.name_id, names.artist, names.title from integration.lastfm_unmatched_names unmatched
+        """select unmatched.name_id, unmatched.section, names.artist, names.title
+           from integration.lastfm_unmatched_names unmatched
            join integration.lastfm_play_names names on names.id = unmatched.name_id
            where unmatched.account_id = %s and unmatched.section in ('need', 'version', 'split')
              and unmatched.length_seconds is null
            order by unmatched.plays desc, unmatched.name_id limit %s""", (account_id, limit)).fetchall()
+
+
+def read_lengths(connection: Any, account_id: int, artist_keys: Sequence[str] | None) -> dict[int, int]:
+    """What Last.fm says the songs of these artists' listed names last (None: of every artist), by name."""
+    return {row["name_id"]: row["length_seconds"] for row in connection.execute(
+        """select name_id, length_seconds from integration.lastfm_unmatched_names
+           where account_id = %s and (%s::text[] is null or artist_key = any(%s)) and length_seconds > 0""",
+        (account_id, artist_keys and list(artist_keys), artist_keys and list(artist_keys))).fetchall()}
 
 
 def save_length(connection: Any, name_id: int, seconds: int) -> None:
@@ -181,7 +195,7 @@ def _summary(connection: Any, account_id: int) -> dict[str, Any]:
                     count(*) filter (where section = 'split' and choices.name_id is null) as split,
                     count(*) filter (where section = 'none' and choices.name_id is null) as none,
                     coalesce(sum(plays) filter (where choices.track_id is null
-                      and (section <> 'version' or choices.name_id is not null)), 0)::int as unplaced
+                      and (section not in ('version', 'length') or choices.name_id is not null)), 0)::int as unplaced
              from integration.lastfm_unmatched_names unmatched
              left join integration.lastfm_match_choices choices using (name_id)
              where unmatched.account_id = %(account)s) lists
@@ -331,7 +345,9 @@ def songs_for(config: Any, account_id: int, library_id: int, name_id: int, q: st
                 name["chosen_track_id"], name["track_id"], *(name["candidates"] or ())) if song_id))
         songs = _songs(connection, library_id, ids[:FOUND_SHOWN])
     return {"length": name["length_seconds"], "others": others, "more": max(0, len(ids) - FOUND_SHOWN),
-            "songs": [_shown(name, songs[song_id]) for song_id in ids[:FOUND_SHOWN] if song_id in songs]}
+            # Stable: of the songs in their order, those as long as Last.fm says come first.
+            "songs": sorted((_shown(name, songs[song_id]) for song_id in ids[:FOUND_SHOWN] if song_id in songs),
+                            key=lambda song: "different_length" in song["labels"])}
 
 
 def _holds_any(words: Sequence[str], name: str) -> str:
@@ -431,9 +447,74 @@ def missing_albums_page(config: Any, account_id: int, *, q: str = "", after: str
             "next": f"{shown[-1]['plays']}-{shown[-1]['id']}" if len(rows) > PAGE_ROWS else None}
 
 
+# A song counted with no plays has its own index; one of an unknown artist is never looked up and has no count at all.
+_NO_COUNT_SQL = """
+    with uncounted as (
+      select counts.local_id as id, counts.listeners from integration.lastfm_popularity counts
+      where counts.kind = 'track' and counts.plays = 0
+      union all
+      select tracks.id, null from library.local_artists artists
+      join library.local_tracks tracks on tracks.artist_id = artists.id
+      where artists.library_id = %(library)s and artists.artist_key = any(%(no_artist)s)
+        and exists (select 1 from integration.lastfm_popularity)
+        and not exists (select 1 from integration.lastfm_popularity counts
+                        where counts.kind = 'track' and counts.local_id = tracks.id)),
+    named as (
+      select tracks.id, uncounted.listeners, coalesce(tracks.title, '') as title, coalesce(albums.title, '') as album,
+             coalesce(own.name, album_artists.name, '') as artist
+      from uncounted join library.local_tracks tracks on tracks.id = uncounted.id
+      left join library.local_albums albums on albums.id = tracks.album_id
+      left join library.local_artists own on own.id = tracks.artist_id
+      left join library.local_artists album_artists on album_artists.id = albums.artist_id
+      where tracks.library_id = %(library)s),
+    rows as (
+      select named.*, case
+        when lower(btrim(artist)) = any(%(no_artist)s) or btrim(artist) = '' then 'unknown'
+        when btrim(regexp_replace(lower(artist), '[^[:alnum:]]+', ' ', 'g')) = any(%(no_one)s) then 'various'
+        when btrim(title) ~* %(no_title)s then 'untitled'
+        when listeners > 0 then 'unheard'
+        else 'missing' end as section
+      from named)"""
+
+
+def no_count_numbers(config: Any, library_id: int) -> dict[str, int]:
+    """How many songs of the library have no public count, by section."""
+    with _connection(config) as connection:
+        found = {row["section"]: row["songs"] for row in connection.execute(
+            _NO_COUNT_SQL + " select section, count(*) as songs from rows group by section",
+            _no_count_values(library_id)).fetchall()}
+    return {section: found.get(section, 0) for section in NO_COUNT_SECTIONS}
+
+
+def _no_count_values(library_id: int) -> dict[str, Any]:
+    return {"library": library_id, "no_artist": list(NO_ARTIST), "no_one": sorted(NO_ONE), "no_title": f"^(?:{NO_TITLE})$"}
+
+
+def no_count_page(config: Any, library_id: int, section: str, *, q: str = "", after: str = "") -> dict[str, Any]:
+    """One page of a section's songs, by artist and album. `after`: how many rows were read before."""
+    if section not in NO_COUNT_SECTIONS:
+        raise ValueError("Unknown section.")
+    start = int(after) if re.fullmatch(r"\d{1,9}", after) else 0
+    values = {**_no_count_values(library_id), "section": section, "words": _words(q), "limit": PAGE_ROWS + 1, "start": start}
+    named = "and library.title_fold(artist || ' ' || title || ' ' || album) like all(%(words)s::text[])" if values["words"] else ""
+    with _connection(config) as connection:
+        rows = connection.execute(
+            f"""{_NO_COUNT_SQL}, listed as (select id, artist, album from rows where section = %(section)s {named})
+                select listed.id, (select count(*) from listed) as total from listed
+                join library.local_tracks tracks on tracks.id = listed.id
+                order by lower(listed.artist), lower(listed.album), tracks.disc_number nulls first,
+                         tracks.track_number nulls first, listed.id
+                limit %(limit)s offset %(start)s""", values).fetchall()
+        songs = _songs(connection, library_id, [row["id"] for row in rows[:PAGE_ROWS]])
+    return {"items": [{key: songs[row["id"]][key] for key in ("id", "title", "artist", "album", "folder", "disc", "year")}
+                      | {"length": round(songs[row["id"]]["length"] or 0)} for row in rows[:PAGE_ROWS] if row["id"] in songs],
+            "total": rows[0]["total"] if rows else 0,
+            "next": str(start + PAGE_ROWS) if len(rows) > PAGE_ROWS else None}
+
+
 def choose(config: Any, account_id: int, library_id: int, name_id: int, song_id: int | None, *,
            undo: bool = False) -> dict[str, Any] | None:
-    """Saves the owner's choice for a name (a song, or None: not in the library), or takes it back, and has its plays
+    """Saves the listener's choice for a name (a song, or None: not in the library), or takes it back, and has its plays
     matched again in the background. None: the account has no such name."""
     from psycopg.errors import LockNotAvailable
 

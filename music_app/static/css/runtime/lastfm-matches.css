@@ -21,9 +21,13 @@
 .floating-window .lastfm-offers { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .lastfm-offers h4 { margin: 4px 0 6px; }
 .lastfm-results { display: flex; flex-direction: column; gap: 2px; }
+.lastfm-result { display: flex; align-items: center; gap: 8px; }
+.lastfm-result > .navigation-tree-item { flex: 1; min-width: 0; }
+/* What differs about a song ("Different length") is a label beside its name, not one more name in its line. */
+:is(.lastfm-results .utility-list-item-title, .lastfm-labelled) .utility-track-problem-chip { margin-left: 8px; vertical-align: middle; }
 .lastfm-results .navigation-tree-count { display: inline; margin-left: auto; color: var(--text); }
 .lastfm-results .utility-list-item-year::before { content: "\2022"; margin: 0 5px; font-weight: 900; }
-.lastfm-finder-actions { display: flex; justify-content: flex-end; }
+.lastfm-finder-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .lastfm-finder { display: flex; flex-direction: column; gap: 12px; cursor: default; }
 
 @media (max-width: 720px) {

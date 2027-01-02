@@ -9,6 +9,7 @@ from typing import Any
 
 from music_app.services.lastfm import LastfmError, load_saved_lastfm_sessions, set_lastfm_love
 from music_app.services.lastfm_history_store import sent_artist_key
+from music_app.services.song_names import with_guest_in
 
 LOVE_SEND_JOB_KIND = "lastfm.love_send"
 RETRY_SECONDS = 600
@@ -51,11 +52,9 @@ def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved:
            left join library.local_artists artists on artists.id = tracks.artist_id
            left join library.local_albums albums on albums.id = tracks.album_id
            left join library.local_artists album_artists on album_artists.id = albums.artist_id
-           where files.private_path = %s
-             and exists (select 1 from integration.lastfm_sessions sessions
-                         where sessions.account_id = %s and sessions.is_active)""",
-        (track_ref, account_id)).fetchone()
-    if song is None:
+           where files.private_path = %s""", (track_ref,)).fetchone()
+    session = song and load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
+    if not session:
         return False
     ties = connection.execute(
         """update integration.lastfm_love_tracks ties
@@ -68,12 +67,14 @@ def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved:
     if loved and not ties:
         if not song["artist"]:
             return False
+        # The names a scrobble of the song has too.
+        artist, title = with_guest_in(session.featured_artists, song["artist"], song["title"])
         love = connection.execute(
             f"""insert into integration.lastfm_loves (account_id, artist, title, artist_key, loved_here)
                 values (%s, %s, %s, %s, true)
                 on conflict (account_id, {_LOVE_IDENTITY.format('')}) do update set seen_at = now()
                 returning id, artist, title""",
-            (account_id, song["artist"], song["title"], sent_artist_key(song["artist"]))).fetchone()
+            (account_id, artist, title, sent_artist_key(artist))).fetchone()
         connection.execute(
             """insert into integration.lastfm_love_tracks (love_id, track_id, applied_at) values (%s, %s, now())
                on conflict (love_id, track_id) do update set removed_here_at = null""", (love["id"], song["id"]))
@@ -93,6 +94,14 @@ def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved:
                 "select 1 from integration.lastfm_love_tracks where love_id = %s and removed_here_at is null limit 1",
                 (love["id"],)).fetchone() is None:
             to_send.append(love)
+    if not loved and to_send and not _unlove_sends(connection, account_id):
+        # The love stays on Last.fm. One set here that still waits to be sent is not sent any more.
+        for love in to_send:
+            connection.execute(
+                f"""delete from integration.lastfm_love_changes
+                    where account_id = %s and loved and {_LOVE_IDENTITY.format('')} = md5(%s || chr(31) || %s)""",
+                (account_id, love["artist"], love["title"]))
+        return False
     for love in to_send:
         if loved:
             # Loved again from here: no longer a love that differs from Last.fm.
@@ -104,6 +113,13 @@ def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved:
                 do update set loved = excluded.loved, requested_at = now(), last_error = null""",
             (account_id, love["artist"], love["title"], loved))
     return bool(to_send)
+
+
+def _unlove_sends(connection: Any, account_id: int) -> bool:
+    """Whether turning Love off here also removes it on Last.fm: the account's choice, on until it says otherwise."""
+    state = connection.execute(
+        "select unlove_sends from integration.lastfm_import_state where account_id = %s", (account_id,)).fetchone()
+    return state is None or state["unlove_sends"]
 
 
 def request_love_send(config: Any, account_id: int, *, delay_seconds: float = 0.0) -> None:

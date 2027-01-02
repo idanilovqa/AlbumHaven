@@ -6,7 +6,8 @@ from music_app.services.log_history import HistoryScope, history_scope_for_reque
 import asyncio
 import base64
 import binascii
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
@@ -41,6 +42,7 @@ from music_app.services.cache import (
     run_cover_mutation_for_config, persist_ordered_cover_selection_for_config,
     load_cover_selections_for_config,
 )
+from music_app.services.edit_tag_timings import collect_persistence_stages, persistence_lap
 from music_app.services.cover_mutation import CoverMutationFinalizationError, CoverMutationCommitUncertainError
 from music_app.services import artbox_same_picture
 from music_app.services import user_cover_choice
@@ -2937,8 +2939,24 @@ def _accept_cover_save(config: Mapping[str, object]) -> int:
     """A user's cover save is accepted when its request arrives, before any download or lock (0322)."""
     from music_app.services.postgres_connections import leased_connection
 
+    lap = persistence_lap()
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
-        return user_cover_choice.accept_cover_save(connection)
+        lap("connection_wait")
+        accepted_order = user_cover_choice.accept_cover_save(connection)
+        lap("statements")
+    lap("commit")
+    return accepted_order
+
+
+@contextmanager
+def _cover_save_step(phase_ms: dict[str, float], name: str) -> Iterator[None]:
+    """One write of an accepted cover save: its database steps, and the rest (a worker thread's wait, Python)."""
+    started_at = perf_counter()
+    with collect_persistence_stages() as stages:
+        yield
+    elapsed_ms = (perf_counter() - started_at) * 1000
+    phase_ms.update({f"{name}.{stage}": round(stage_ms, 2) for stage, stage_ms in stages.items()})
+    phase_ms[f"{name}.rest"] = round(elapsed_ms - sum(stages.values()), 2)
 
 
 def _invalidate_local_cover_inventory(config: dict[str, object], track_paths) -> None:
@@ -3462,6 +3480,8 @@ def _save_pasted_cover(
 
 @router.post("/utilities/cover-lookup/save-remote")
 async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
+    started_at = perf_counter()
+    phase_ms: dict[str, float] = {}
     # Owner 2026-11-17: covers are never edited on TV, provider covers included.
     if client_surface_from_request(request) == "tv":
         return _json_response(({"ok": False, "error": "Cover changes are unavailable on TV."}, 403))
@@ -3664,31 +3684,34 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             in DISPLAY_ONLY_REMOTE_SOURCES,
         }
     save_generation = uuid4().hex
-    accepted_order = await run_in_threadpool(_accept_cover_save, config)  # before the download makes it wait
-    await run_in_threadpool(
-        update_cover_lookup_task,
-        task_id,
-        config=config,
-        **{
-            **dict(task_payload),
-            "status": "running",
-            "progress": 92,
-            "progress_label": "Saving selected cover art...",
-            "selected_candidate_id": candidate_id,
-            "save_generation": save_generation,
-            "result_kind": "",
-            "finished_at": None,
-            "updated_albums": [],
-            "updated_problematic_album": None,
-            "notification_completed_at": str(
-                task_payload.get("notification_completed_at")
-                or task_payload.get("finished_at")
-                or ""
-            ).strip(),
-            "message": "Saving selected cover art...",
-            "job_contract": build_cover_lookup_job_contract("save_remote_selection"),
-        },
-    )
+    phase_ms["read"] = round((perf_counter() - started_at) * 1000, 2)
+    with _cover_save_step(phase_ms, "order"):
+        accepted_order = await run_in_threadpool(_accept_cover_save, config)  # before the download makes it wait
+    with _cover_save_step(phase_ms, "task"):
+        await run_in_threadpool(
+            update_cover_lookup_task,
+            task_id,
+            config=config,
+            **{
+                **dict(task_payload),
+                "status": "running",
+                "progress": 92,
+                "progress_label": "Saving selected cover art...",
+                "selected_candidate_id": candidate_id,
+                "save_generation": save_generation,
+                "result_kind": "",
+                "finished_at": None,
+                "updated_albums": [],
+                "updated_problematic_album": None,
+                "notification_completed_at": str(
+                    task_payload.get("notification_completed_at")
+                    or task_payload.get("finished_at")
+                    or ""
+                ).strip(),
+                "message": "Saving selected cover art...",
+                "job_contract": build_cover_lookup_job_contract("save_remote_selection"),
+            },
+        )
     response_task_payload = serialize_cover_lookup_task_payload(
         cover_lookup_result(task_id)
     )
@@ -3706,24 +3729,28 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             accepted_order=accepted_order,
         )
 
-    await run_in_threadpool(
-        queue_cover_lookup_save_remote_task,
-        task_id,
-        album_context.album_root,
-        album_context.track_paths,
-        candidate_id,
-        selected_match,
-        config=config,
-        logger=logger,
-        library_state=library_state,
-        user_agent=str(config["MUSICBRAINZ_USER_AGENT"]),
-        save_generation=save_generation,
-        cover_selection_origin="user",
-        notification_action_taken=notification_action_taken,
-        apply_cover_selection_for_tracks=apply_cover_path_for_tracks,
-        persist_cover_selection_for_tracks=persist_authoritative_cover_selection,
-        accepted_order=accepted_order,
-    )
+    with _cover_save_step(phase_ms, "queue"):
+        await run_in_threadpool(
+            queue_cover_lookup_save_remote_task,
+            task_id,
+            album_context.album_root,
+            album_context.track_paths,
+            candidate_id,
+            selected_match,
+            config=config,
+            logger=logger,
+            library_state=library_state,
+            user_agent=str(config["MUSICBRAINZ_USER_AGENT"]),
+            save_generation=save_generation,
+            cover_selection_origin="user",
+            notification_action_taken=notification_action_taken,
+            apply_cover_selection_for_tracks=apply_cover_path_for_tracks,
+            persist_cover_selection_for_tracks=persist_authoritative_cover_selection,
+            accepted_order=accepted_order,
+        )
+    LOGGER.info("Cover save accepted %s", json.dumps({
+        "elapsed_ms": round((perf_counter() - started_at) * 1000, 2), "phase_ms": phase_ms,
+    }))
     return JSONResponse(
         {
             "ok": True,
@@ -3872,7 +3899,11 @@ async def utilities_cover_lookup_remote_image(request: Request) -> Response:
                 remember_remote_cover_image(image_url, payload, mime_type)
     if payload is None:
         return _json_response(({"ok": False, "error": "Failed to load remote image"}, 502))
-    return Response(payload, media_type=mime_type, headers={"Cache-Control": "private, max-age=3600"})
+    return Response(payload, media_type=mime_type, headers={
+        "Cache-Control": "private, max-age=3600",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/utilities/fetch-cover")

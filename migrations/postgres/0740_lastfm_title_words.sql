@@ -7,7 +7,7 @@
 --   and create the index of 0737 again.
 --
 -- The two indexes on library.local_tracks hold up its writers while they are built. A large library creates the two
--- functions first and then those indexes with CREATE INDEX CONCURRENTLY, in autocommit, before it applies this.
+-- functions first and then those indexes concurrently, in autocommit, before it applies this.
 
 create or replace function library.title_fold(value text) returns text
 language sql immutable parallel safe set search_path to 'pg_catalog'

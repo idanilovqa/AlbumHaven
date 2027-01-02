@@ -23,13 +23,14 @@ try:  # Keep schema-independent tooling importable.
     from psycopg import Connection, Cursor, Error, OperationalError, ServerCursor
     from psycopg.conninfo import conninfo_to_dict
     from psycopg.rows import dict_row
-    from psycopg_pool import ConnectionPool, PoolTimeout
+    from psycopg_pool import ConnectionPool, PoolClosed, PoolTimeout
 except ImportError:  # pragma: no cover
     Connection = None
     ConnectionPool = None
     Cursor = ServerCursor = None
     Error = OperationalError = RuntimeError
     PoolTimeout = TimeoutError
+    PoolClosed = RuntimeError
     conninfo_to_dict = None
     dict_row = None
 
@@ -56,6 +57,7 @@ class _ConnectState:
         self._connections = WeakSet()
         self._error = None
         self._error_seen_at = 0.0
+        self._pool_closed = False
 
     def _has_live_connection(self) -> bool:
         return any(not connection.closed for connection in self._connections)
@@ -74,10 +76,22 @@ class _ConnectState:
                 self._error = error
                 self._changed.notify_all()
 
+    def closed(self) -> None:
+        """The pool closes: whoever waits for its connection stops waiting."""
+        with self._changed:
+            self._pool_closed = True
+            self._changed.notify_all()
+
+    def _raise_if_closed(self) -> None:
+        # A closed pool still counts the connection it is asked for, but nothing is left to open it.
+        if self._pool_closed:
+            raise PoolClosed("the pool is closed")
+
     def require_connection(self, pool, timeout_seconds: float) -> bool:
         """Return once the pool has a live connection, and whether that meant waiting; raise if it
         cannot open one."""
         with self._changed:
+            self._raise_if_closed()
             if self._has_live_connection():
                 return False
             now = perf_counter()
@@ -89,8 +103,11 @@ class _ConnectState:
         _start_connection_attempt(pool)
         with self._changed:
             if error is None:
-                if not self._changed.wait_for(lambda: self._error or self._has_live_connection(), timeout_seconds):
+                if not self._changed.wait_for(
+                    lambda: self._pool_closed or self._error or self._has_live_connection(), timeout_seconds,
+                ):
                     raise PoolTimeout(f"couldn't get a connection after {timeout_seconds:.2f} sec")
+                self._raise_if_closed()
                 error = self._error
         if error is not None:
             raise OperationalError(f"Postgres is unreachable: {error}") from error
@@ -105,13 +122,16 @@ def _start_connection_attempt(pool) -> None:
     """Have the pool open one connection now, or keep the attempt it already has under way."""
     # The check replaces idle connections the server dropped and tops a warm pool up to its minimum.
     pool.check()
-    # A pool opens connections only to reach its minimum (psycopg-pool 3.3.4), so a cold pool's is raised to
-    # one for this call; resizing starts what it lacks. Restored at once, a failed attempt leaves no reconnect
-    # loop behind, and a connection that succeeds idles out.
+    # A pool opens connections only to reach its minimum (psycopg-pool 3.3.4), so the minimum is raised for this
+    # call to one more than are lent: the pool has no live connection, so those are dead, yet it counts them until
+    # their holders return them. Resizing starts what it lacks. Restored at once, a failed attempt leaves no
+    # reconnect loop behind, and a connection that succeeds idles out.
     with _resize_lock:
-        if pool.min_size == 0:
-            pool.resize(1, pool.max_size)
-            pool.resize(0, pool.max_size)
+        minimum = pool.min_size
+        needed = min(len(_holders_of(pool)) + 1, pool.max_size)
+        if minimum < needed:
+            pool.resize(needed, pool.max_size)
+            pool.resize(minimum, pool.max_size)
 
 
 # Leases each thread holds right now, by thread id. A lease taken while the thread already holds one
@@ -317,6 +337,7 @@ def pooled_connection(
                 open=True,
             )
             _pools[pool_key] = pool
+        connect_state = _connect_states.get(pool_key)
     checkout_started = perf_counter()
     timeout_seconds = max(0.001, float(checkout_timeout_seconds)) if checkout_timeout_seconds is not None else None
     try:
@@ -334,7 +355,7 @@ def pooled_connection(
         checkout,
         pool=pool,
         # Only a pool that connects through the recording class can report its connections.
-        connect_state=_connect_states.get(pool_key) if hasattr(pool, "connection_class") else None,
+        connect_state=connect_state if hasattr(pool, "connection_class") else None,
         timeout_seconds=timeout_seconds,
         workload=normalized_workload,
         lease_observer=lease_observer,
@@ -502,12 +523,14 @@ def _lease_connection(
 
             def replace(ended):
                 settings = {name: getattr(ended, name) for name in _SESSION_SETTINGS}
+                holding = _lease_holders.pop(lease_id)
                 checkouts.close()  # the pool discards the ended connection and opens another
                 token = _replacing.set(True)
                 try:
                     fresh = checkouts.enter_context(connected(_pool_checkout(pool, timeout_seconds), perf_counter()))
                 finally:
                     _replacing.reset(token)
+                _lease_holders[lease_id] = holding
                 for name, value in settings.items():
                     if getattr(fresh, name) != value:
                         setattr(fresh, name, value)
@@ -860,8 +883,12 @@ def _warm_idle_connections(pool, warm) -> bool:
 def close_pools() -> None:
     with _lock:
         pools = list(_pools.values())
+        connect_states = list(_connect_states.values())
         _pools.clear()
+        _connect_states.clear()
         _connection_warmers.clear()
+    for connect_state in connect_states:
+        connect_state.closed()
     for pool in pools:
         pool.close()
 

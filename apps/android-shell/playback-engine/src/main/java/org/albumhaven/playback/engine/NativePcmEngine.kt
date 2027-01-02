@@ -989,8 +989,16 @@ class NativePcmEngine(
     }
 
     fun onTransportClosed(code: Int) {
-        if (!failed && current != null) fail("socket-closed", "Playback socket closed ($code)")
+        if (failed || current == null) return
+        val sought = soughtFrame
+        fail("socket-closed", "Playback socket closed ($code)")
+        // The caller restarts at the place the listener asked for, not the one still playing.
+        if (sought != null) timelineFrame = sought
     }
+
+    /** Where a seek that has not cut over yet is going. */
+    private val soughtFrame: Long?
+        get() = pendingSeek?.startFrame ?: pendingPromotion?.requestedSeekFrame ?: current?.encoded?.localSeek?.targetFrame
 
     /**
      * The socket is gone, as when the phone moves from Wi-Fi to mobile data; the stream may be
@@ -1000,10 +1008,17 @@ class NativePcmEngine(
      * received, cut at a frame they decode whole, instead of stopping; [resume] opens the rest from
      * that frame and it takes over there with no gap, as a queued successor does. Returns the frame
      * the stream plays on to, or null when nothing can play on, in which case the caller stops as
-     * [onTransportClosed] does.
+     * [onTransportClosed] does. A seek that had not cut over is sought again as one made offline.
      */
     fun detach(): Long? {
-        if (failed || pendingSeek != null || resumeFrame != null || playingOffline) return null
+        val sought = soughtFrame
+        val end = playOnDetached() ?: return null
+        sought?.let(::seek)
+        return end
+    }
+
+    private fun playOnDetached(): Long? {
+        if (failed || resumeFrame != null || playingOffline) return null
         val stream = current ?: return null
         receivedEnd(stream)?.let { end ->
             playOffline(stream)
@@ -1011,12 +1026,14 @@ class NativePcmEngine(
         }
         if (loop != null) return null
         val encoded = stream.encoded ?: return null
-        if (stream.local || stream.eosReceived || encoded.closed || encoded.serverEos != null || encoded.localSeek != null) return null
+        if (stream.local || stream.eosReceived || encoded.closed || encoded.serverEos != null) return null
         val table = encoded.table ?: return null
         val end = stream.startFrame + encoded.initialTotalFrames
         val produced = end - encoded.remainingFrames
         val splice = table.wholeThrough(encoded.initialSkipFrames, encoded.initialTotalFrames, stream.startFrame, encoded.receivedBytes)
             ?.takeIf { it > produced } ?: return null
+        encoded.localSeek?.decoding?.close()
+        encoded.localSeek = null
         // Nothing reaches the old socket's streams any more, and no control may name them on the next.
         continuity?.local = true
         closeContinuity("socket-lost")

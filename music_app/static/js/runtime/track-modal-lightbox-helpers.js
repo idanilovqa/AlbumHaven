@@ -43,7 +43,7 @@ function renderTrackModalLoadingState(album) {
   if (!els.overlay || !album) return;
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
-    els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album));
     els = getTrackModalElements();
   } else {
     els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
@@ -811,6 +811,25 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   return true;
 }
 
+let trackModalPrewarmsHeldBy = null;
+
+// While the Problematic Files list is read, no new prefetch leaves: the list's slowest first answers were the ones with
+// two prefetches sent beside the request. They wait in the queue, which a scroll or a navigation still clears, and
+// leave once the list has answered or failed. Requests already sent finish, and opening an album never waits here.
+function trackModalPrewarmsAreHeld() {
+  const listLoad = state?.utility?.loading ? state.utility.loadPromise : null;
+  if (!listLoad) return false;
+  if (trackModalPrewarmsHeldBy !== listLoad) {
+    trackModalPrewarmsHeldBy = listLoad;
+    const release = () => {
+      if (trackModalPrewarmsHeldBy === listLoad) trackModalPrewarmsHeldBy = null;
+      drainQueuedTrackModalAlbumDetailsPrewarms();
+    };
+    listLoad.then(release, release);
+  }
+  return true;
+}
+
 function queueTrackModalAlbumDetailsPrewarm(albumKey) {
   const normalizedAlbumKey = String(albumKey || '').trim();
   if (!normalizedAlbumKey) return;
@@ -834,7 +853,7 @@ function queueTrackModalAlbumDetailsPrewarm(albumKey) {
     existingLoad.catch(() => {});
     return;
   }
-  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT) {
+  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT || trackModalPrewarmsAreHeld()) {
     // The latest intent (a hover, then the visible cards in screen order) goes first once a slot frees.
     trackModalQueuedPrewarmKeys = [normalizedAlbumKey, ...trackModalQueuedPrewarmKeys.filter(
       (key) => key !== normalizedAlbumKey,
@@ -862,6 +881,7 @@ function drainQueuedTrackModalAlbumDetailsPrewarms() {
   while (
     trackModalQueuedPrewarmKeys.length
     && trackModalActiveSpeculativePrewarms < TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT
+    && !trackModalPrewarmsAreHeld()
   ) {
     queueTrackModalAlbumDetailsPrewarm(trackModalQueuedPrewarmKeys.shift());
   }

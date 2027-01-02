@@ -1870,26 +1870,28 @@ function savedAlbumCoverFields(savedAlbum) {
     || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
 }
 
-// The album's cover as the server has it now, on every copy of it the page holds, mounted or not; what already shows
-// it is not drawn again.
-function showSavedAlbumCover(albumKey, savedAlbum) {
-  const savedFields = savedAlbumCoverFields(savedAlbum);
+// The albums' covers as the server has them now, by album key, on every copy the page holds, mounted or not; what
+// already shows its cover is not drawn again.
+function showSavedAlbumCovers(savedAlbums) {
+  const savedFieldsByKey = new Map([...savedAlbums].map(([key, album]) => [key, savedAlbumCoverFields(album)]));
   const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
-  let changedAlbum = null;
+  const changedAlbums = new Map();
   listHeldAlbums().forEach((album) => {
-    if (getAlbumRequestKey(album) !== albumKey) return;
+    const albumKey = getAlbumRequestKey(album);
+    const savedFields = savedFieldsByKey.get(albumKey);
+    if (!savedFields) return;
     // A field the server no longer sends belongs to the replaced cover.
     const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
     if (Object.keys(fields).every((field) => (
       JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
     ))) return;
     Object.assign(album, fields);
-    changedAlbum = album;
+    changedAlbums.set(albumKey, album);
   });
-  if (!changedAlbum) return;
+  if (!changedAlbums.size) return;
   preserveDocumentScrollPosition(() => {
-    refreshRenderedAlbumCoverOnly(changedAlbum);
-    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+    changedAlbums.forEach((album) => refreshRenderedAlbumCoverOnly(album));
+    if (openAlbum && changedAlbums.has(getAlbumRequestKey(openAlbum)) && getTrackModalElements().overlay?.hidden === false
       && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
       renderTrackModalRelease(openAlbum);
     }

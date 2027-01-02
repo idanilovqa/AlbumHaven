@@ -3,6 +3,7 @@
 Every function runs on the caller's connection and leaves the commit to it."""
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from typing import Any
@@ -39,10 +40,15 @@ def load_state(connection: Any, account_id: int) -> dict[str, Any] | None:
         "select * from integration.lastfm_import_state where account_id = %s", (account_id,)).fetchone()
 
 
+# Raise it when the matching rules change: every account's plays are then matched again once, by the app itself.
+MATCHING_RULES = 1
+
+
 def accounts_to_match(connection: Any) -> list[int]:
-    """Accounts whose complete history waits for a full match (one row an account)."""
+    """Accounts whose complete history waits for a full match, or was matched by older rules (one row an account)."""
     return [row["account_id"] for row in connection.execute(
-        "select account_id from integration.lastfm_import_state where history_complete and matched_at is null").fetchall()]
+        "select account_id from integration.lastfm_import_state where history_complete "
+        "and (matched_at is null or matched_rules < %s)", (MATCHING_RULES,)).fetchall()]
 
 
 def start_import(connection: Any, account_id: int, library_id: int, username: str) -> None:
@@ -115,10 +121,13 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     digests = _read_digests(connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     folders = _read_folders(connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
+    earlier = _read_earlier_names(connection, None if artist_ids is None else [row["id"] for row in rows])
     songs = [LocalSong(
         id=row["id"], album_id=row["album_id"],
-        artists=tuple(dict.fromkeys(name for name in (row["artist"], row["album_artist"]) if name)),
-        title=row["title"], album=row["album"], disc=row["disc_number"], number=row["track_number"],
+        artists=tuple(dict.fromkeys(name for name in (
+            row["artist"], row["album_artist"], *(artist for _title, artist in earlier.get(row["id"], ()))) if name)),
+        title=row["title"], album=row["album"],
+        tag_title=next((title for title, _artist in earlier.get(row["id"], ()) if title != row["title"]), ""), disc=row["disc_number"], number=row["track_number"],
         duration=row["duration"], mbid=row["mbid"], year=row["release_year"],
         tag_album=row["tag_album"] or "",
         collection=row["album_id"] in collections, folder=folders.get(row["id"], ""),
@@ -127,6 +136,19 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
     # compilation never ties its artists to each other.
     artists = {row["id"]: row["artist_id"] or row["album_artist_id"] for row in rows}
     return songs, artists
+
+
+def _read_earlier_names(connection: Any, track_ids: Sequence[int] | None) -> dict[int, list[tuple[str, str]]]:
+    """The titles and artists these songs, or all songs, had before an edit while they had plays or a public count
+    (written by the edit itself), oldest first: the names their numbers were found under."""
+    rows = connection.execute(
+        "select track_id, title, artist from integration.lastfm_earlier_song_names "
+        + ("" if track_ids is None else "where track_id = any(%s) ") + "order by track_id, noted_at",
+        () if track_ids is None else (list(track_ids),)).fetchall()
+    names: dict[int, list[tuple[str, str]]] = defaultdict(list)
+    for row in rows:
+        names[row["track_id"]].append((row["title"], row["artist"]))
+    return names
 
 
 def _read_folders(connection: Any, library_id: int, track_ids: Sequence[int] | None) -> dict[int, str]:
@@ -300,16 +322,52 @@ def lock_matching(connection: Any, account_id: int) -> None:
 
 def write_matches(connection: Any, account_id: int,
                   matches: Iterable[tuple[int, int, int | None, str]]) -> None:
-    """Sets each play's song and evidence. A match is (played_at, name_id, track_id, evidence)."""
+    """Sets each play's song and evidence, and adds to the account's listening time what the changed plays' songs
+    last now, less what they lasted before. A match is (played_at, name_id, track_id, evidence)."""
     columns = list(zip(*matches)) or [[], [], [], []]
     connection.execute(
-        """update integration.lastfm_plays plays
-           set track_id = sent.track_id, evidence = sent.evidence
-           from unnest(%s::bigint[], %s::bigint[], %s::bigint[], %s::text[])
-             as sent(played_at, name_id, track_id, evidence)
-           where plays.account_id = %s and plays.played_at = sent.played_at and plays.name_id = sent.name_id
-             and (plays.track_id, plays.evidence) is distinct from (sent.track_id, sent.evidence)""",
-        (*(list(column) for column in columns), account_id))
+        """with changed as materialized (
+             select plays.played_at, plays.name_id, plays.track_id as earlier_track_id, sent.track_id, sent.evidence
+             from unnest(%s::bigint[], %s::bigint[], %s::bigint[], %s::text[])
+               as sent(played_at, name_id, track_id, evidence)
+             join integration.lastfm_plays plays
+               on plays.account_id = %s and plays.played_at = sent.played_at and plays.name_id = sent.name_id
+             where (plays.track_id, plays.evidence) is distinct from (sent.track_id, sent.evidence)),
+           written as (
+             update integration.lastfm_plays plays set track_id = changed.track_id, evidence = changed.evidence
+             from changed
+             where plays.account_id = %s and plays.played_at = changed.played_at and plays.name_id = changed.name_id)
+           update integration.lastfm_import_state state
+           set listened_seconds = state.listened_seconds + moved.seconds
+           from (select coalesce(sum(coalesce(now_on.duration_seconds, 0) - coalesce(earlier.duration_seconds, 0)), 0)
+                          as seconds
+                 from changed
+                 left join library.local_tracks earlier on earlier.id = changed.earlier_track_id
+                 left join library.local_tracks now_on on now_on.id = changed.track_id
+                 where changed.track_id is distinct from changed.earlier_track_id) moved
+           where state.account_id = %s and state.listened_seconds is not null""",
+        (*(list(column) for column in columns), account_id, account_id, account_id))
+
+
+def unscrobbled_seconds(connection: Any, account_id: int, library_id: int) -> float:
+    """How long the account listened here to plays too short to scrobble: Last.fm never heard of them. Read by the
+    account's rows of the listening history, as the playback statistics beside it are."""
+    return float(connection.execute(
+        """select coalesce(sum(measured_listened_seconds), 0) as seconds from integration.listen_history
+           where account_id = %s and library_id = %s and measurement_version = 'rendered-pcm-v1' and finalized
+             and metadata->'source_payload'->>'scrobble_eligible' is distinct from 'true'""",
+        (account_id, library_id)).fetchone()["seconds"])
+
+
+def count_listened(connection: Any, account_id: int) -> None:
+    """Adds up what the account's placed plays lasted. Once per account and at a run that matches every play;
+    between those, write_matches keeps the sum."""
+    connection.execute(
+        """update integration.lastfm_import_state state set listened_seconds = (
+             select coalesce(sum(tracks.duration_seconds), 0) from integration.lastfm_plays plays
+             join library.local_tracks tracks on tracks.id = plays.track_id
+             where plays.account_id = state.account_id)
+           where state.account_id = %s""", (account_id,))
 
 
 def replace_track_plays(connection: Any, account_id: int, counts: Mapping[int, SongPlays],
@@ -393,8 +451,14 @@ def artists_added_since(connection: Any, library_id: int, since: object) -> list
     return [(row["id"], row["name"]) for row in rows]
 
 
-def add_loves(connection: Any, account_id: int, loves: Sequence[LastfmScrobble]) -> None:
-    """Stores loves Last.fm lists; one listed again is no longer removed."""
+def add_loves(connection: Any, account_id: int, loves: Sequence[LastfmScrobble]) -> list[int]:
+    """Stores loves Last.fm lists; one listed again is no longer removed. Says which came back so."""
+    returned = [row["id"] for row in connection.execute(
+        """select loves.id from unnest(%s::text[], %s::text[]) as sent(artist, title)
+           join integration.lastfm_loves loves
+             on md5(loves.artist || chr(31) || loves.title) = md5(sent.artist || chr(31) || sent.title)
+           where loves.account_id = %s and loves.removed_at is not null""",
+        ([love.artist for love in loves], [love.track for love in loves], account_id))]
     connection.execute(
         """insert into integration.lastfm_loves (account_id, artist, title, artist_key, loved_at, listed_at)
            select distinct on (artist, title) %s, artist, title, artist_key, loved_at, now()
@@ -403,6 +467,7 @@ def add_loves(connection: Any, account_id: int, loves: Sequence[LastfmScrobble])
            do update set seen_at = now(), removed_at = null, listed_at = now()""",
         (account_id, [love.artist for love in loves], [love.track for love in loves],
          [sent_artist_key(love.artist) for love in loves], [love.timestamp for love in loves]))
+    return returned
 
 
 def mark_loves_removed(connection: Any, account_id: int, read_started: object) -> list[int]:
@@ -416,6 +481,16 @@ def mark_loves_removed(connection: Any, account_id: int, read_started: object) -
                                 and md5(changes.artist || chr(31) || changes.title)
                                   = md5(loves.artist || chr(31) || loves.title))
             returning id, listed_at""", (account_id, read_started)) if row["listed_at"] is not None]
+
+
+def announce_loves(connection: Any, account_id: int, love_ids: Sequence[int]) -> None:
+    """Tells the account's open pages, once this transaction commits, that the hearts of these loves' songs changed."""
+    if love_ids:
+        connection.execute(
+            """select library.note_change(null, %s, 'track_preferences', 'track_refs', array_agg(distinct files.private_path))
+               from integration.lastfm_love_tracks ties
+               join library.local_track_files files on files.track_id = ties.track_id
+               where ties.love_id = any(%s) having count(*) > 0""", (account_id, list(love_ids)))
 
 
 def unlove_removed(connection: Any, account_id: int, love_ids: Sequence[int]) -> None:

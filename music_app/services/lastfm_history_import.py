@@ -28,12 +28,16 @@ LENGTHS_JOB_KIND = "lastfm.song_lengths"
 RETRY_SECONDS = 300
 # A first import gives the lane back after this many pages, so scrobbles and love changes are not kept waiting.
 PAGES_PER_RUN = 20
-REFRESH_SECONDS = 30 * 60
+REFRESH_SECONDS = 5 * 60
+# Opening an album reads them sooner, but at most this often.
+VISIT_REFRESH_SECONDS = 30
 OVERLAP_SECONDS = 10 * 60
 # Last.fm accepts a play up to two weeks after it happened.
 LATE_PLAY_SECONDS = 15 * 24 * 60 * 60
-# Only a complete read of the loved list shows a love was removed; in between, the newest page shows new ones.
+# Only a complete read of the loved list shows a love was removed. A list of a few pages is read whole every
+# time, so a removal shows at the next refresh; a longer one once a day, its newest page in between.
 COMPLETE_LOVES_EVERY = timedelta(days=1)
+SHORT_LOVED_LIST_PAGES = 10
 # Between pages, so a long first read stays far below Last.fm's rate limit.
 PAGE_PAUSE_SECONDS = 0.25
 # Each run asks Last.fm for the length of this many names that wait for a match.
@@ -70,6 +74,22 @@ def resume_after_connecting(config: Any, account_id: int) -> None:
     request_love_send(config, account_id)
 
 
+def refresh_for_visit(config: Any, account_id: int) -> None:
+    """An album was opened: the account's new plays and its loves are read now, or half a minute after the last read
+    (one read by key, one keyed upsert). Nothing for an account that has not imported."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import database_url, enqueue
+
+    with leased_connection(database_url(config)) as connection:
+        state = store.load_state(connection, account_id)
+    if state is None or not state["history_complete"]:
+        return
+    read_at = state["plays_counted_at"]
+    age = (datetime.now(timezone.utc) - read_at).total_seconds() if read_at else VISIT_REFRESH_SECONDS
+    enqueue(config, IMPORT_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id},
+            delay_seconds=max(0.0, VISIT_REFRESH_SECONDS - age))
+
+
 def history_import_status(config: Any, account_id: int) -> dict[str, object]:
     """Where the account's import stands, from its state row (one read by key)."""
     from music_app.services.postgres_connections import leased_connection
@@ -77,21 +97,29 @@ def history_import_status(config: Any, account_id: int) -> dict[str, object]:
 
     with leased_connection(database_url(config)) as connection:
         state = store.load_state(connection, account_id)
+        # Asked for while a finished import is shown, not at every step of a running one.
+        unscrobbled = store.unscrobbled_seconds(connection, account_id, state["library_id"]) \
+            if state and state["history_complete"] and state["matched_at"] else None
     if state is None:
-        return {"phase": "not_started", "plays_stored": 0, "plays_expected": 0, "error": "", "unlove_removed": False}
+        return {"phase": "not_started", "plays_stored": 0, "plays_expected": 0, "loves_listed": None, "error": "",
+                "listened_seconds": None, "unscrobbled_seconds": None, "unlove_removed": False, "unlove_sends": True}
     phase = "reading" if not state["history_complete"] else "matching" if state["matched_at"] is None else "ready"
     return {"phase": phase, "plays_stored": state["plays_stored"],
             "plays_expected": max(state["plays_expected"], state["plays_stored"]),
-            "error": IMPORT_FAILED if state["last_error"] else "", "unlove_removed": state["unlove_removed"]}
+            "loves_listed": state["loves_listed"], "listened_seconds": state["listened_seconds"],
+            "unscrobbled_seconds": unscrobbled,
+            "error": IMPORT_FAILED if state["last_error"] else "", "unlove_removed": state["unlove_removed"],
+            "unlove_sends": state["unlove_sends"]}
 
 
-def set_unlove_removed(config: Any, account_id: int, chosen: bool) -> None:
-    """Saves whether a love removed on Last.fm is removed here too, for an account that has imported."""
+def save_love_choices(config: Any, account_id: int, choices: dict[str, bool]) -> None:
+    """Saves whether a love removed on Last.fm is removed here too (`unlove_removed`) and one removed here is
+    removed there too (`unlove_sends`), for an account that has imported."""
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import database_url
 
     with leased_connection(database_url(config)) as connection:
-        store.save_state(connection, account_id, unlove_removed=chosen)
+        store.save_state(connection, account_id, **choices)
         connection.commit()
 
 
@@ -202,6 +230,9 @@ def _read_lengths(context, connection: Any, account_id: int) -> None:
             # An answer about this name only: it has none.
             seconds = 0
         lastfm_matches.save_length(connection, row["name_id"], seconds)
+        if seconds and row["section"] == "need":
+            # The next run matches the name again: a similar song as long as this is the played one.
+            lastfm_matches.forget_answer(connection, row["name_id"])
         connection.commit()
 
 
@@ -261,12 +292,14 @@ def _read_span(context, connection: Any, account_id: int, session: LastfmSession
 def _read_loves(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> None:
     account_id = state["account_id"]
     started = datetime.now(timezone.utc)
-    complete = state["loves_read_at"] is None or started - state["loves_read_at"] >= COMPLETE_LOVES_EVERY
-    page_number, pages = 1, 1
+    due = state["loves_read_at"] is None or started - state["loves_read_at"] >= COMPLETE_LOVES_EVERY
+    page_number, pages, complete, listed = 1, 1, due, 0
     while page_number <= (pages if complete else 1):
         context.checkpoint()
         page, pages = get_lastfm_loved_tracks(context.config, username=session.username, page=page_number)
-        store.add_loves(connection, account_id, page)
+        store.announce_loves(connection, account_id, store.add_loves(connection, account_id, page))
+        listed += len(page)
+        complete = due or pages <= SHORT_LOVED_LIST_PAGES
         page_number += 1
         context.progress(phase="loves", pages_done=page_number - 1, pages_total=pages)
     if complete:
@@ -274,7 +307,9 @@ def _read_loves(context, connection: Any, state: dict[str, Any], session: Lastfm
         removed = store.mark_loves_removed(connection, account_id, started)
         if removed and state["unlove_removed"]:
             store.unlove_removed(connection, account_id, removed)
-        store.save_state(connection, account_id, loves_read_at=started)
+        # Love turned on or off announces itself; a heart that only differs from Last.fm now does not.
+        store.announce_loves(connection, account_id, removed)
+        store.save_state(connection, account_id, loves_read_at=started, loves_listed=listed)
     connection.commit()
 
 
@@ -282,7 +317,7 @@ def _match(context, connection: Any, account_id: int) -> None:
     store.lock_matching(connection, account_id)
     state = store.load_state(connection, account_id)
     library_id, started = state["library_id"], datetime.now(timezone.utc)
-    if state["matched_at"] is None:
+    if state["matched_at"] is None or state["matched_rules"] < store.MATCHING_RULES:
         context.progress(phase="matching")
         songs, song_artists = store.read_songs(connection, library_id)
         plays = store.read_plays(connection, account_id)
@@ -291,7 +326,9 @@ def _match(context, connection: Any, account_id: int) -> None:
                      for song in songs if song.artists and song_artists[song.id]]
         _match_and_store(connection, account_id, songs, song_artists, plays,
                          store.read_loves(connection, account_id), own_names, library_id=library_id, every_song=True)
-        store.save_state(connection, account_id, matched_at=started, library_seen_at=started)
+        store.save_state(connection, account_id, matched_at=started, library_seen_at=started,
+                         matched_rules=store.MATCHING_RULES)
+        store.count_listened(connection, account_id)
     else:
         added = store.artists_added_since(connection, library_id, state["library_seen_at"])
         store.add_artist_links(connection, account_id, [(store.sent_artist_key(name), artist_id)
@@ -301,6 +338,8 @@ def _match(context, connection: Any, account_id: int) -> None:
         rematch_artists(connection, account_id, library_id,
                         [*store.unmatched_artist_keys(connection, account_id), *names], [*added_ids, *artist_ids])
         store.save_state(connection, account_id, library_seen_at=started)
+        if state["listened_seconds"] is None:
+            store.count_listened(connection, account_id)
     apply_new_loves(connection, account_id, library_id)
     connection.commit()
 
@@ -320,19 +359,22 @@ def rematch_artists(connection: Any, account_id: int, library_id: int, artist_ke
 
 def _store_unmatched(connection: Any, account_id: int, library_id: int, songs: dict[int, LocalSong],
                      song_artists: dict[int, int | None], matched: Sequence[tuple[int, Play, Match]],
-                     every_artist: bool) -> None:
+                     every_artist: bool) -> dict[tuple[str, str, str], int]:
     """Keeps the lists of the matches screens for these plays' artists, from the matcher's own answers: a name
-    that has a choice stays listed, so taking the choice back finds it."""
+    that has a choice stays listed, so taking the choice back finds it. Returns the names (artist, title, album)
+    placed on the one similar song that is as long as Last.fm says, with that song."""
     key_of = {artist: store.sent_artist_key(artist) for artist in {play.artist for _name_id, play, _match in matched}}
     keys = {name_id: key_of[play.artist] for name_id, play, _match in matched}
     linked = lastfm_matches.linked_library_artists(connection, account_id, keys.values())
     family = lastfm_matches.family_songs(connection, library_id, (
         (keys[name_id], play.title, artist_id) for name_id, play, match in matched
         if match.evidence in ("not_in_library", "other_album") for artist_id in linked.get(keys[name_id], ())))
-    lastfm_matches.store_unmatched(
-        connection, account_id, None if every_artist else sorted(set(keys.values())),
-        unmatched_names(matched, songs, keys, linked, song_artists, family),
-        missing_albums(matched, songs, keys))
+    artist_keys = None if every_artist else sorted(set(keys.values()))
+    names = unmatched_names(matched, songs, keys, linked, song_artists, family,
+                            lastfm_matches.read_lengths(connection, account_id, artist_keys))
+    lastfm_matches.store_unmatched(connection, account_id, artist_keys, names, missing_albums(matched, songs, keys))
+    return {(row.artist, row.title, row.album): row.track_id for row in names
+            if row.section == "length" and row.track_id in songs}
 
 
 def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong],
@@ -349,10 +391,13 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
     matched = [(name_id, play, match) for (name_id, play), match in zip(plays, matcher.match_plays(heard))
                if name_id is not None]
     settled, by_id = store.plays_settled_by_foobar(connection, account_id), {song.id: song for song in songs}
+    as_long = _store_unmatched(connection, account_id, library_id, by_id, song_artists, matched, every_song)
     matches = [Match("foobar", song.id, song.album_id, match.candidates)
-               if (song := by_id.get(settled.get((play.timestamp, name_id)))) else match
+               if (song := by_id.get(settled.get((play.timestamp, name_id)))) else
+               Match("title_length", song_id, by_id[song_id].album_id)
+               if match.song_id is None and (song_id := as_long.get((play.artist, play.title, play.album))) else match
                for name_id, play, match in matched]
-    # The owner's own choice precedes every rule and every other source.
+    # The listener's own choice precedes every rule and every other source.
     choices = lastfm_matches.read_choices(connection, account_id)
     chosen = [choices.get((play.artist, play.title, play.album), 0) for _name_id, play, _match in matched]
     matches = [match if song_id == 0 or song_id is not None and song_id not in by_id else
@@ -367,7 +412,6 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
                      for (_name_id, play, _match), match in zip(matched, matches)
                      if match.song_id is not None and song_artists[match.song_id]]
     store.add_artist_links(connection, account_id, sorted(set(links)))
-    _store_unmatched(connection, account_id, library_id, by_id, song_artists, matched, every_song)
     # A love marks the songs its title was matched to by hand, before those of the same title.
     chosen_songs: dict[tuple[str, str], list[int]] = {}
     for (artist, title, _album), song_id in choices.items():

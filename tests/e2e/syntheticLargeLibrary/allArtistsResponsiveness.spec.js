@@ -199,18 +199,20 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         selectedArtistName,
         async () => {
         const selectedArtistStartedAt = startClock();
-        await selectSidebarArtistAtAndVerify(
-          navigationPanelActions,
-          selectedArtistIndex,
-          selectedArtistName,
-          );
-        await navigationPanelActions.waitForSidebarSelection(selectedArtistName, { timeout: 60000 });
-        selectedArtistSelectionMs = performance.now() - selectedArtistStartedAt;
-        // This check reads what the page holds, and All Artists already holds this artist's heading and cards:
+        const endOf = async (wait) => {
+          await wait;
+          return performance.now() - selectedArtistStartedAt;
+        };
+        // Both waits are in the page before the click. Asked for after it, they are answered only once a page that
+        // already draws a quick answer's gallery is done with that, later than it showed the selection.
+        // The second check reads what the page holds, and All Artists already holds this artist's heading and cards:
         // it passes as soon as the selection is shown in the tree. selectedArtistGalleryMs therefore ends on the
         // selection being shown, and its budget was set for that. The artist's shown gallery is the next measure.
-        await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { timeout: 60000 });
-        selectedArtistGalleryMs = performance.now() - selectedArtistStartedAt;
+        [selectedArtistSelectionMs, selectedArtistGalleryMs] = await Promise.all([
+          endOf(navigationPanelActions.waitForSidebarSelection(selectedArtistName, { timeout: 60000 })),
+          endOf(galleryActions.waitForSelectedArtistGallery(selectedArtistName, { timeout: 60000 })),
+          selectSidebarArtistAtAndVerify(navigationPanelActions, selectedArtistIndex, selectedArtistName),
+        ]);
         await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { requireShownGallery: true, timeout: 60000 });
         selectedArtistShownGalleryMs = performance.now() - selectedArtistStartedAt;
         await galleryActions.waitForVisibleGalleryCoversLoaded({
@@ -554,6 +556,8 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
       await navigationPanelActions.waitForSidebarSelection(SEARCH_EXPECTED.primary, { timeout: 60000 });
       await artistFamilyActions.waitForViewReady(SEARCH_EXPECTED.primary, { timeout: 60000 });
       await artistFamilyActions.expand();
+      // The document brings the view's data with it; its labels are drawn while the start screen still shows.
+      await artistFamilyActions.waitForVisible({ timeout: 60000 });
     });
 
     await stepLogger.step('Keep every Ария family label while applying only the requested family filter', async () => {

@@ -992,11 +992,13 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
             self.after_commit = kwargs["after_commit"]
 
         def reconcile(
-            self, request, *, root_healthy, publication_guard=None, reuse_unchanged_entries=False, interrupted=None,
+            self, request, *, root_healthy, publication_guard=None, reuse_unchanged_entries=False,
+            publish_only_changes=False, interrupted=None,
         ):
             if publication_guard is not None:
                 assert root_healthy
                 assert reuse_unchanged_entries, "catch-ups skip unchanged files like a full scan"
+                assert publish_only_changes, "catch-ups publish only the albums that changed"
                 assert interrupted() is False, "catch-ups yield to a running full scan (fe89d9a7f)"
                 assert request.paths == request.deleted_subtrees == frozenset({tmp_path})
                 recovery_calls.append(("recover", request.root_id))

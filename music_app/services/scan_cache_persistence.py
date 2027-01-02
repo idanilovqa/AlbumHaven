@@ -76,7 +76,8 @@ from music_app.services.album_separation_postgres import (
     edit_tags_move_keeps_nothing,
     record_edit_tags_keep_together,
 )
-from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
+from music_app.services.empty_local_album_retirement import (
+    HOLDS_ALBUM_IDENTITY_SQL, remember_song_origins, retire_vacated_local_albums)
 from music_app.services.emptied_album_choices import follow_renamed_album
 from music_app.services.library import (
     _is_various_artist,
@@ -3118,6 +3119,15 @@ class PostgresScanCacheAdapter:
                     path for paths, result in zip(groups, results) for path in paths
                     if result.get("source_album_id") != result.get("destination_album_id")
                     and int(result["destination_album_id"]) not in named_anew])
+            # Songs that left an album which keeps songs, for a name no album had: where they came from is kept.
+            emptied_keys = {key for result in results for key in result.get("retired_album_keys") or ()}
+            remember_song_origins(connection, [
+                (path, int(result["source_album_id"]), int(result["destination_album_id"]))
+                for paths, result in zip(groups, results) for path in paths
+                if result.get("source_album_id") and result.get("destination_album_id")
+                and result["source_album_id"] != result["destination_album_id"]
+                and int(result["destination_album_id"]) in named_anew
+                and result.get("source_album_key") not in emptied_keys])
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -3658,6 +3668,10 @@ class PostgresScanCacheAdapter:
                     retire_vacated_local_albums(
                         connection, [(source_album_id, destination_album_id)],
                         moved_paths=() if result.get("inserted_destination_album") else normalized_paths)
+                elif result.get("inserted_destination_album"):
+                    # The album keeps songs and these left it for a name no album had: where they came from is kept.
+                    remember_song_origins(connection, [
+                        (path, source_album_id, destination_album_id) for path in normalized_paths])
             elif source_album_id and source_album_key != destination_album_key:
                 with persistence_stage("renamed_album_choices"):
                     follow_renamed_album(connection, source_album_id, source_album_key)

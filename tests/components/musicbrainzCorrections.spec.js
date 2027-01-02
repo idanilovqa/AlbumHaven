@@ -2478,6 +2478,33 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
+test('EQ-OFFLINE: where the queue leaves no free spot on desktop, a failed press still shows its message at once, in the top right corner', async ({ page }) => {
+  await mount(page);
+  await showQueue(page);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<div class="toast-layer" id="toast-layer"></div>');
+    // Every spot of the dialog holds something to press, as in a queue that fills the window.
+    document.querySelector('.utility-modal-dialog').insertAdjacentHTML('beforeend',
+      '<span tabindex="0" aria-label="Rows" style="position:fixed;inset:0;pointer-events:none"></span>');
+    window.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  });
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/notification-ui-helpers.js') });
+  // A lesser message finds no spot: it waits unseen, and holds nothing back.
+  await page.evaluate(() => showToast('Cover lookup slow', 'warning', 3200));
+  const waiting = page.locator('.toast').filter({ hasText: 'Cover lookup slow' });
+  await expect(waiting).toBeHidden();
+
+  await kindGroup(page, 'track_title').locator('[data-edits-queue-row]').first().getByRole('button', { name: 'Undo', exact: true }).click();
+  const said = page.locator('.toast').filter({ hasText: 'The change could not be saved.' });
+  await expect(said).toBeVisible();
+  await expect(said).toHaveCSS('opacity', '1');
+  const box = await said.boundingBox();
+  expect(box.y).toBeLessThanOrEqual(15);
+  expect(box.x + box.width).toBeGreaterThanOrEqual(1440 - 17);
+  expect(box.x + box.width).toBeLessThanOrEqual(1440);
+  await expect(waiting).toBeHidden();
+});
+
 async function mountFlatQueue(page, { ready = true, albums = 150 } = {}) {
   await page.evaluate(async ([isReady, total]) => {
     document.querySelector('.utility-modal-dialog').style.height = '800px';

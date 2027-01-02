@@ -1617,7 +1617,7 @@ def _attention_columns_sql(visible: str) -> str:
           case when {visible} then attention.problem_occurrence_id end as problem_occurrence_id,
           case when {visible} then attention.problem_reason_code end as problem_reason_code,
           case when {visible} then {_problem_label_sql("attention.problem_reason_code")} end as unresolved_reason,
-          attention.album_count as local_album_count"""
+          attention.present_album_count as local_album_count"""
 
 
 _ATTENTION_VISIBLE_SQL = (
@@ -1697,7 +1697,8 @@ def _artist_review_sql(*, single_artist: bool) -> str:
           {_problem_label_sql()} as unresolved_reason,
           problem.id as problem_occurrence_id,
           problem.reason_code as problem_reason_code,
-          attention.album_count as local_album_count,
+          -- The albums that hold a song: a row kept, empty, for songs renamed onto another album is none.
+          attention.present_album_count as local_album_count,
           matches.last_observed_at as last_checked_at,
           job.provider_observed_at as last_attempt_at,
           case when job.state in ('queued', 'retry_wait') then job.next_attempt_at end

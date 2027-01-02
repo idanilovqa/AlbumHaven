@@ -37,7 +37,8 @@ MBID = "00000000-0000-4000-8000-000000000369"
 _WHOLE_ATTENTION_SQL = """
     with present as (
       select artists.id, artists.name,
-        (select count(*) from library.local_albums albums where albums.artist_id = artists.id)::integer
+        (select count(*) from library.local_albums albums where albums.artist_id = artists.id
+           and exists (select 1 from library.local_tracks tracks where tracks.album_id = albums.id))::integer
           as local_album_count,
         (select problems.id from library.metadata_enrichment_problems problems
          where problems.local_artist_id = artists.id and problems.lifecycle_state = 'active'
@@ -130,6 +131,14 @@ def library(monkeypatch):
                    from library.local_albums albums
                    where albums.library_id = %(library)s and albums.album_key <> 'album-artist-' || (%(size)s + 1)""",
                 {"library": library_id, "size": size},
+            )
+            # Three present artists also have an album that holds no song (kept for songs that joined another
+            # album): it is in no album count.
+            connection.execute(
+                """insert into library.local_albums (library_id, artist_id, album_key, title)
+                   select library_id, id, 'empty-' || artist_key, 'Empty ' || artist_key
+                   from library.local_artists where library_id = %(library)s order by id limit 3""",
+                {"library": library_id},
             )
             connection.execute(
                 """insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, job_kind, reason, state)

@@ -20,7 +20,7 @@ import posixpath
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
-from time import sleep
+from time import monotonic, sleep
 from typing import Any
 
 from music_app.services import (
@@ -3913,11 +3913,16 @@ _REFRESH_EXECUTOR = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="
 # A refresh a save asks for waits this long first: started at once, it competes for the interpreter and the
 # database with the save's last steps. The requests made meanwhile share its run.
 AFTER_SAVE_SECONDS = 1.0
+# A save publishes its folders one after another and each asks again: the wait starts over from the last request,
+# so the run never starts beside a later folder's publication. Never longer than this past the first wait.
+LONGEST_EXTRA_WAIT_SECONDS = 10.0
 # What a background worker's process sends web once it has marked albums.
 COMPARE_ANNOUNCEMENT = "musicbrainz_corrections_due"
 # Databases whose corrections refresh in the background, and whether a refresh is due again.
 _REFRESH_ENABLED: set[str] = set()
 _REFRESH_RUNNING: dict[str, bool] = {}
+# When each database's refresh was last asked for (monotonic seconds).
+_REFRESH_ASKED: dict[str, float] = {}
 # What invalidates search, gallery and Problematic Files caches when corrected values change.
 _ON_CHANGE: dict[str, Callable[[tuple[str, ...]], None]] = {}
 
@@ -3973,6 +3978,7 @@ def schedule_correction_refresh(database_url: object, *, after_seconds: float = 
     with _REFRESH_LOCK:
         if url not in _REFRESH_ENABLED:
             return
+        _REFRESH_ASKED[url] = monotonic()
         if url in _REFRESH_RUNNING:
             _REFRESH_RUNNING[url] = True
             return
@@ -4002,10 +4008,24 @@ def web_announcements(config: Mapping[str, object]) -> dict[str, Callable[[Mappi
     return {COMPARE_ANNOUNCEMENT: lambda _payload: schedule_correction_refresh(url, after_seconds=AFTER_SAVE_SECONDS)}
 
 
+def _wait_for_the_last_request(url: str, after_seconds: float) -> None:
+    """Wait ``after_seconds``, then, while a request came during the wait, until AFTER_SAVE_SECONDS after the last
+    one; at most LONGEST_EXTRA_WAIT_SECONDS more in all, so saves that never stop cannot hold the refresh back."""
+    wait, heard = after_seconds, monotonic()
+    latest = heard + after_seconds + LONGEST_EXTRA_WAIT_SECONDS
+    while wait > 0:
+        sleep(wait)
+        with _REFRESH_LOCK:
+            asked = _REFRESH_ASKED.get(url, 0.0)
+        if asked <= heard:
+            return
+        heard, wait = asked, min(asked + AFTER_SAVE_SECONDS, latest) - monotonic()
+
+
 def _refresh_until_settled(url: str, after_seconds: float = 0, between_requests: bool = False) -> None:
     while True:
         if after_seconds:
-            sleep(after_seconds)
+            _wait_for_the_last_request(url, after_seconds)
         if between_requests:
             foreground_requests.wait_between_requests()
         if after_seconds or between_requests:

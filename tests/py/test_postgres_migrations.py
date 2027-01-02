@@ -879,6 +879,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0996_store_why_a_covered_work_has_no_original_band.sql",
         "0997_ask_again_albums_held_for_discs_of_one_release.sql",
         "0998_read_a_covered_work_with_many_recordings_further.sql",
+        "0999_key_the_artist_attention_refresh.sql",
     ]
 
 

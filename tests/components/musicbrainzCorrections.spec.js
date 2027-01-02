@@ -3548,14 +3548,21 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       const { detail } = getUtilityModalElements();
       const rowsNow = () => [...detail.querySelectorAll('[data-edits-queue-row]')];
       const before = rowsNow();
+      // Scrolled down in the page's own scroller, which another tab's shorter page moves back to its top.
+      const scroller = detail.parentElement;
+      Object.assign(scroller.style, { display: 'block', flex: 'none', height: '60px', minHeight: '0', overflow: 'auto' });
+      Object.assign(detail.style, { height: 'auto', maxHeight: 'none', overflow: 'visible' });
+      scroller.scrollTop = 40;
       const texts = [];
       const write = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
       // Another tab takes the page and gives it back, as the tab bar does.
       leaveEditsQueueTab();
       detail.innerHTML = '<p>Another tab</p>';
+      scroller.scrollTop = 0;
       Object.defineProperty(detail, 'innerHTML', { configurable: true, get: write.get, set(html) { texts.push(String(html)); write.set.call(this, html); } });
       renderUtilityEditsQueue();
       const back = rowsNow();
+      const place = scroller.scrollTop;
       // What a read brought meanwhile: the second row was undone.
       const page = editsQueue.pages['applied:case'];
       page.rows = page.rows.map((row, index) => (index ? { ...row, state: 'undone' } : row));
@@ -3564,9 +3571,10 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       const after = rowsNow();
       delete detail.innerHTML;
       return { kept: back.length === before.length && back.every((row, index) => row === before[index]),
-        first: after[0] === before[0], written: texts.length, shown: document.body.contains(before[0]) };
+        place, first: after[0] === before[0], written: texts.length, shown: document.body.contains(before[0]) };
     });
     expect(seen.kept, 'the rows on the page are the rows drawn before: none was built again').toBe(true);
+    expect(seen.place, 'the queue stands where it was read').toBe(40);
     expect(seen.written, 'the page was not written anew, so no loading text showed').toBe(0);
     expect(seen.first && seen.shown, 'the unchanged row kept its node through the change of the other').toBe(true);
     await expect(page.locator('[data-edits-queue-row]').nth(1).getByRole('button'), 'the changed row shows its new button').toHaveText(['Redo']);

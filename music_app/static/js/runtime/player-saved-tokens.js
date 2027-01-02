@@ -45,7 +45,7 @@ function requestPlaybackResumeTokens(paths) {
       for (const issued of Array.isArray(answer?.tracks) ? answer.tracks : []) {
         rememberPlaybackResumeToken(missing[Number(issued?.clientKey)], issued?.resumeToken);
       }
-      // A batch the server refused (a song no longer in the library) is not asked for again.
+      // A song without a token (no longer in the library) is not asked for again.
       for (const path of missing) if (!playbackResumeTokens.has(path)) playbackResumeTokenFailures.add(path);
     })
     .finally(() => {

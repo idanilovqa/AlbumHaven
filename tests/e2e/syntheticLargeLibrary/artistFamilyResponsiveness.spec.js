@@ -15,6 +15,7 @@ import {
   requirePostgresRuntimeEnv,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
+import { startSearchShownGalleryClock } from './searchShownGalleryClock.js';
 
 const CASE_ID = 'FTC-SEARCH-NAV-005A';
 
@@ -328,6 +329,12 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       expect(powellSummary.albumCount).toBeGreaterThan(0);
     });
 
+    const searchShownClock = await startSearchShownGalleryClock(page, {
+      artist: EXPECTED_FAMILY.primary,
+      query: SEARCH_QUERY,
+      galleryPage: galleryActions.galleryPage,
+      searchToolbar: searchToolbarActions.searchToolbar,
+    });
     let searchSubmittedAt = 0;
     const searchAutoSelectionMs = await stepLogger.step('Search for Neal Morse and wait for auto-selection in the filtered tree', async () => {
       await searchToolbarActions.search(SEARCH_QUERY, {
@@ -382,6 +389,17 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       key: 'search-gallery-ready',
       label: 'Search-loaded Neal Morse family gallery ready',
       timingMs: searchGalleryReadyMs,
+    });
+    // searchGalleryReadyMs above also holds the test's memory sample and its scrolling to the Resonance album. This
+    // one is the same search on the page's clock, to the gallery being on screen. Recorded in every run and judged
+    // by no budget yet: its ceiling comes from its own recorded runs.
+    const { shownMs: searchGalleryShownMs, ...clockReads } = await searchShownClock.finish();
+    stepLogger.note(`[search-shown-clock] ${JSON.stringify({ searchGalleryReadyMs, searchGalleryShownMs, ...clockReads })}`, 2);
+    await artistFamilyLocalReport.recordTimingCheckpoint({
+      key: 'recorded-measure',
+      label: 'Search-loaded Neal Morse gallery shown, from Enter',
+      timingMs: searchGalleryShownMs,
+      details: { metricId: 'artist-family-local-managed-chrome.searchGalleryShownMs', ...clockReads },
     });
 
     await stepLogger.step('Assert the live Neal Morse family payload came from Postgres and exposed non-empty family context', async () => {
@@ -880,6 +898,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     const rawMetrics = {
       searchAutoSelectionMs,
       searchGalleryReadyMs,
+      searchGalleryShownMs,
       searchIdleMemory,
       resonanceChipReadyMs,
       cosmicChipAddReadyMs,

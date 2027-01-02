@@ -1060,7 +1060,8 @@ def drain_journaled_relations(config, *, connect=None, progress=None, replay_con
         # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
         result = ensure_pending_relation_projection_ready(
             config, connect=replay_connect or connect, keyed_only=True, progress=progress)
-    except RelationReconciliationRequired as refusal:
+    except (RelationReconciliationRequired, GalleryPublicationConflict) as refusal:
+        # A conflict: another writer changed the library during a batch. Nothing else would replay the rest.
         _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
         request_relation_reconciliation(config)
         return {"initialized": True, "updated": False, "reconciliation_requested": True}

@@ -28,7 +28,7 @@ class ProgressiveScanPublisher:
         self,
         publish_batch: PublishBatch,
         *,
-        max_albums: int = 200,
+        max_albums: int = 50,  # a tag save waits for the whole batch
         max_seconds: float = 3.0,
         clock: Callable[[], float] = time.monotonic,
         logger: logging.Logger | None = None,

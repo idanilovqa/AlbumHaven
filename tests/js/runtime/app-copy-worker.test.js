@@ -824,10 +824,78 @@ test('at most four pages are kept, Home among them', async () => {
   assert.deepEqual(pages.sort(), [`${ORIGIN}/`, `${ORIGIN}/?artist=B`, `${ORIGIN}/?artist=C`, `${ORIGIN}/?artist=D`].sort());
 });
 
-test('an unreachable server with no copy fails the navigation as today', async () => {
-  const { handle } = setup({ respond: () => new TypeError('Failed to fetch') });
+const TUNNEL_WITHOUT_SERVER = () => new Response('<html>error 1033</html>', { status: 530, headers: { 'Content-Type': 'text/html' } });
+const assertSentPast = (response, address) => {
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('Location'), `${ORIGIN}${address}`, 'the address asked for, unchanged');
+};
 
-  await assert.rejects(handle(navigation('/')), TypeError);
+for (const [how, respond] of [['no connection', () => new TypeError('Failed to fetch')], ['the tunnel\'s own 530', TUNNEL_WITHOUT_SERVER]]) {
+  test(`the Android app with nothing kept and no server (${how}) loads the page past the worker, once for each opening`, async () => {
+    const { calls, handle } = setup({ respond });
+
+    // Each Retry is one opening: asked, sent past the worker, left to the network.
+    for (let opening = 1; opening <= 3; opening += 1) {
+      assertSentPast(await handle(navigation('/?artist=Mono&genre=Rock')), '/?artist=Mono&genre=Rock');
+      assert.equal(await handle(navigation('/?artist=Mono&genre=Rock')), null, 'the worker leaves the repeated load alone');
+      assert.equal(calls.length, opening, 'the repeated load is not fetched by the worker');
+    }
+  });
+
+  test(`a browser with nothing kept and no server (${how}) is answered as before, never sent past the worker`, async () => {
+    const { handle, worker } = setup({ mode: 'web', respond });
+
+    if (how === 'no connection') await assert.rejects(handle(navigation('/')), TypeError);
+    else assert.equal((await handle(navigation('/'))).status, 530);
+    assert.equal(worker.route(navigation('/')), 'page');
+  });
+}
+
+test('only the page sent past the worker passes it, and only at once', async () => {
+  const { handle, worker, advance } = setup({ respond: () => new TypeError('Failed to fetch') });
+
+  await handle(navigation('/?artist=Mono'));
+  assert.equal(worker.route(navigation('/')), 'page', 'another address');
+  advance(60_000);
+  assert.equal(worker.route(navigation('/?artist=Mono')), 'page', 'a load that never came sends no later opening past the worker');
+  assert.equal(worker.route(navigation('/?artist=Mono')), 'page');
+});
+
+test('the Android app waits for a slow server, and passes on its own errors, without leaving the worker', async () => {
+  let answer;
+  const { handle, worker } = setup({ respond: () => new Promise((resolve) => { answer = resolve; }) });
+  const opening = handle(navigation('/'));
+  let settled = false;
+  void opening.then(() => { settled = true; });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(settled, false, 'still waiting');
+  answer(new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } }));
+
+  assert.equal((await opening).status, 500);
+  assert.equal(worker.route(navigation('/')), 'page');
+});
+
+test('after signing out without a server the Android app opens nothing kept, and the sign-in page once it is back', async () => {
+  let online = true;
+  let signedIn = true;
+  const { caches, handle } = setup({
+    respond: () => {
+      if (!online) return new TypeError('Failed to fetch');
+      return signedIn ? page('acct-a') : new Response(null, { status: 303, headers: { Location: '/login' } });
+    },
+  });
+  await handle(navigation('/'));
+  signedIn = false;
+  await handle(resource('/logout', 'POST'));
+  assert.deepEqual(accountCaches(caches), []);
+
+  online = false;
+  assertSentPast(await handle(navigation('/')), '/');
+  assert.equal(await handle(navigation('/')), null);
+  online = true;
+  const back = await handle(navigation('/'));
+  assert.equal(back.status, 303);
+  assert.equal(back.headers.get('Location'), '/login');
 });
 
 test('copies of a day ago show; the age check uses the time the copy was kept', async () => {
@@ -1210,7 +1278,8 @@ test('the Android app still opens only the copy of the page asked for', async ()
   await worker.message({ type: 'save', url: `${ORIGIN}/?artist=Broadcast` });
   online = false;
 
-  await assert.rejects(handle(navigation('/?artist=Mono')), TypeError);
+  assertSentPast(await handle(navigation('/?artist=Mono')), '/?artist=Mono');
+  assert.match(await (await handle(navigation('/?artist=Broadcast'))).text(), /content="cache"/);
 });
 
 test('IAR-W10: with no kept page left in storage, nothing stands in and the navigation fails as today', async () => {

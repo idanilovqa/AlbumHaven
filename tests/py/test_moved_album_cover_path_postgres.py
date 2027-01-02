@@ -86,13 +86,13 @@ def _assert_listed_as_missing_cover_art(fixture, title):
     assert reasons and "Missing cover art" in reasons[0], f"{title} is not listed as Missing cover art: {reasons}"
 
 
-def _reconcile(fixture, request, read):
+def _reconcile(fixture, request, read, **options):
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
     TargetedLibraryReconciler(
         fixture.config, repository=fixture.adapter, root_definitions=fixture.roots,
         metadata_reader=read, wait=lambda _seconds: None,
-    ).reconcile(request)
+    ).reconcile(request, **options)
 
 
 def _catch_up(fixture):

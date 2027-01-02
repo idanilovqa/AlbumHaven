@@ -30,6 +30,7 @@ import {
   waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { expectComparableTimings } from '../helpers/timingComparability.js';
+import { noteSample } from '../helpers/interactionDisturbance.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-TAGS-032P';
@@ -65,6 +66,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
     const responses = [];
     const samples = Object.fromEntries(BUDGET_KEYS.map((key) => [key, []]));
     const record = (key, timingMs) => {
+      noteSample(key, timingMs);
       samples[key].push(timingMs);
       expectTimingBudget(expect.soft, timingMs, BUDGETS[key], `${key} sample ${samples[key].length}`);
       return timingMs;

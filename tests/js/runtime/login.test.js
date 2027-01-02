@@ -301,11 +301,15 @@ function loadStartupProgress() {
   const meter = element();
   const error = element({ hidden: true });
   const retry = element();
+  const heading = element();
+  const words = element();
   const content = { inert: false };
   const root = element({ hidden: true, dataset: { startupProgress: '50' },
     querySelector(selector) { return ({ '.progress-fill': fill, '[role="progressbar"]': bar,
       '[data-startup-meter]': meter, '[data-startup-percent]': percentLabel,
-      '[data-startup-error]': error, '[data-startup-retry]': retry })[selector]; },
+      '[data-startup-error]': error, '[data-startup-retry]': retry, '[data-startup-heading]': heading,
+      '[data-startup-error-title]': words, '[data-startup-error-message]': words,
+      '[data-startup-retry-label]': words })[selector]; },
   });
   const events = new Map();
   const window = { addEventListener: (name, fn) => events.set(name, fn), location: { reload() {} },

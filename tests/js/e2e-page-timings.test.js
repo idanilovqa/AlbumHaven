@@ -64,6 +64,59 @@ test('a page that cannot be read says why and never hides the failure being repo
   assert.deepEqual([...attached], [['admin-open-page-timings-error.txt', { body: 'Failed to read page timings: page crashed', contentType: 'text/plain' }]]);
 });
 
+// Run 53194559757: one task of 1,502 ms held the page, and nothing kept said what it did.
+test('page timings name the app\'s own script and the drawing inside a long frame, and no address', async () => {
+  const { attachPageTimings } = await helper();
+  const slow = slowOpen();
+  slow.origin = ORIGIN;
+  const script = {
+    startTime: 3710, duration: 900, invokerType: 'resolve-promise', sourceURL: `${ORIGIN}/static/js/settings-navigation.js?v=s3cret-value`,
+    sourceFunctionName: 'navigate', sourceCharPosition: 4210, forcedStyleAndLayoutDuration: 300,
+  };
+  slow.longFrames = [
+    {
+      startTime: 3700, duration: 1900, renderStart: 4700, styleAndLayoutStart: 4750,
+      scripts: [
+        script,
+        { ...script, sourceFunctionName: '', sourceCharPosition: -1 },
+        { ...script, sourceFunctionName: '"Private" https://x.test/?q=1' },
+        { ...script, sourceURL: `${ORIGIN}/?q=Private` },
+        { ...script, sourceURL: 'https://provider.example/widget.js?key=s3cret-value' },
+        { ...script, sourceURL: '' },
+      ],
+    },
+    { startTime: 5600, duration: 60, renderStart: 0, styleAndLayoutStart: 0, scripts: [] },
+  ];
+  const { page, testInfo, attached } = standIn(slow);
+  const asked = [];
+  const { evaluate } = page;
+  page.evaluate = (read, argument) => { asked.push(argument); return evaluate(); };
+  await attachPageTimings(testInfo, page, 'admin-open');
+  assert.deepEqual(asked, [{ longFrames: true }]);
+  const lines = attached.get('admin-open-page-timings.txt').body.split('\n');
+  const at = '  2026-12-24T21:00:23.710Z 900 ms resolve-promise:';
+  const forced = 'forced style and layout 300 ms';
+  assert.deepEqual(lines.slice(lines.indexOf('Long frames: 2')), [
+    'Long frames: 2',
+    '2026-12-24T21:00:23.700Z 1900 ms long frame (drawing began after 1000 ms, its style and layout after 1050 ms)',
+    `${at} navigate in settings-navigation.js at character 4210, ${forced}`,
+    `${at} unnamed function in settings-navigation.js, ${forced}`,
+    `${at} unnamed function in settings-navigation.js at character 4210, ${forced}`,
+    `${at} a script outside the app's files, ${forced}`,
+    `${at} a script outside the app's files, ${forced}`,
+    `${at} a script without a file, ${forced}`,
+    '2026-12-24T21:00:25.600Z 60 ms long frame (nothing drawn)',
+  ]);
+  assert.doesNotMatch(lines.join('\n'), /s3cret|Private/u);
+});
+
+test('page timings say when the browser reports no long frames', async () => {
+  const { attachPageTimings } = await helper();
+  const { page, testInfo, attached } = standIn({ ...slowOpen(), longFrames: null });
+  await attachPageTimings(testInfo, page, 'admin-open');
+  assert.match(attached.get('admin-open-page-timings.txt').body, /^Long frames: not reported by this browser$/m);
+});
+
 // The measuring points stay where they were: the page is read only after the budget or the title already failed.
 test('FTC-SETTINGS-NAV-002 reads page timings only when its Admin open fails, after the measured interval', () => {
   const fs = require('node:fs');

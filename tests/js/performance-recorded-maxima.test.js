@@ -775,6 +775,39 @@ test('a measure whose clock could end late counts only the runs that hold the cl
   assert.deepEqual(recorded.recordedRunErrors(stale, rules), [`a.waitMs: the recorded file does not separate the runs before ${commit}: record the runs again`]);
 });
 
+test('from one commit on every time measure counts only the runs that contain it; byte measures count as before', () => {
+  const [own, every] = ['b'.repeat(40), 'e'.repeat(40)];
+  const rules = {
+    ...RULES, byteReports: { report: 'a' }, speedUps: { 'a.openMs': { commit: own, reason: 'faster' } },
+    timeValuesFrom: { commit: every, reason: 'another drive' },
+  };
+  // Run 1 holds neither commit, 2 only its own, 3 only the common one, 4 and 5 both.
+  const holds = { 1: [], 2: [own], 3: [every], 4: [own, every], 5: [own, every] };
+  const contains = (run, commit) => holds[run].includes(commit);
+  const results = (value) => [{ metricId: 'a.openMs', actual: value }, { metricId: 'a.closeMs', actual: value }];
+  const upTo = (last) => recorded.maximaFromRuns(
+    Object.fromEntries(Object.keys(holds).slice(0, last).map((run) => [run, results(1000 - 100 * Number(run))])), rules, contains);
+  assert.deepEqual(upTo(5), {
+    'a.closeMs': { values: { 3: 700, 4: 600, 5: 500 }, maximumMs: 700, valuesBefore: { 1: 900, 2: 800 } },
+    'a.openMs': { values: { 4: 600, 5: 500 }, maximumMs: 600, countedFrom: own, valuesBefore: { 1: 900, 2: 800, 3: 700 } },
+  });
+  const contract = { 'a.openMs': budget(2000), 'a.closeMs': budget(2000) };
+  assert.deepEqual(recorded.ceilingErrors(contract, { measures: upTo(2) }, rules), [], 'no limit is judged by the older values');
+  assert.equal(recorded.unjudged('a.closeMs', upTo(3)['a.closeMs'], rules), `waiting for 1 more run that contains ${every.slice(0, 12)}: another drive`);
+  assert.equal(recorded.ceilingErrors(contract, { measures: upTo(5) }, rules).length, 2, 'enough runs judge the limits again');
+
+  const bytes = recorded.byteMaximaFromRuns({ 1: [{ report: 'report', key: 'bytes', actual: 10 }] }, rules, contains);
+  assert.deepEqual(bytes['a.bytes'], { values: { 1: 10 }, maximumBytes: 10 });
+
+  const file = { runs: [], measures: {}, byteMeasures: {} };
+  assert.deepEqual(recorded.recordedRunErrors(file, rules), [], 'a file from before the rule');
+  assert.deepEqual(recorded.recordedRunErrors({ ...file, timeValuesFrom: every }, rules), []);
+  assert.match(recorded.recordedRunErrors({ ...file, timeValuesFrom: own }, rules)[0], /record the runs again/);
+  const real = readJson(recorded.RULES_PATH).timeValuesFrom;
+  assert.match(real.commit, /^[0-9a-f]{40}$/u);
+  assert.ok(real.reason);
+});
+
 test('every measure whose clock could end late is named, and its limit waits for runs with the new clock', () => {
   const rules = readJson(recorded.RULES_PATH);
   const maxima = readJson(recorded.MAXIMA_PATH);
@@ -906,6 +939,7 @@ test('timings noted before a failure reach the report apart from a completed cas
   const run = async (body) => {
     const published = [];
     const fixture = vm.runInNewContext(`(${source})`, {
+      noteTimingCheckpoint: () => {}, writeCaseLoad: async () => {}, writeSlowMeasures: async () => [],
       evaluateTimingBudget,
       sampleMemoryPoint: async () => ({}),
       createPerformanceCheckpointRecorder: () => ({ checkpoints: [], recordTimingCheckpoint: () => {}, recordTextCheckpoint: () => {} }),
@@ -960,6 +994,7 @@ test('a reported time becomes a judged row of its report as the case completes',
     const published = [];
     const checkpoints = [];
     const fixture = vm.runInNewContext(`(${source})`, {
+      writeCaseLoad: async () => {}, writeSlowMeasures: async () => [],
       evaluateTimingBudget, expectTimingBudget, expect: { soft: judge }, noteTimingCheckpoint: () => {}, sampleMemoryPoint: async () => ({}),
       performanceTimingBudget: (metricId) => ({ metricId, contractName: 'ci', targetMaximum: 100, graceMs: 50, hardCeiling: 150 }),
       createPerformanceCheckpointRecorder: () => ({ checkpoints, recordTimingCheckpoint: (entry) => checkpoints.push(entry) }),

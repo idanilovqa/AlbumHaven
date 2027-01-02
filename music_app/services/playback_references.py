@@ -106,7 +106,7 @@ class PlaybackReferenceService:
         return data
 
     @staticmethod
-    def _file_row(connection, library_id, *, path=None, file_id=None):
+    def _file_row(connection, library_id, *, file_id):
         """The current inventory row of one track file, without touching the file."""
         row = connection.execute(
             """select f.id, f.private_path, r.root_path,
@@ -115,28 +115,56 @@ class PlaybackReferenceService:
                join library.local_tracks t on t.id = f.track_id
                join library.library_roots r on r.id = f.library_root_id
                where t.library_id = %s and r.library_id = t.library_id
-                 and r.is_active is true and f.scan_cache_stale is false
-                 and """ + ("f.private_path = %s" if path is not None else "f.id = %s"),
-            (library_id, path if path is not None else file_id),
+                 and r.is_active is true and f.scan_cache_stale is false and f.id = %s""",
+            (library_id, file_id),
         ).fetchone()
         if row is None:
             raise PlaybackContractError(404)
         return row
 
+    @staticmethod
+    def _reachable_file(row):
+        """The row's file, or None while it is not there: moved away, or on a drive that is off."""
+        return resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
+
     @classmethod
-    def _file(cls, connection, library_id, *, path=None, file_id=None):
-        row = cls._file_row(connection, library_id, path=path, file_id=file_id)
-        resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
-        if resolved is None:
+    def _file(cls, connection, library_id, *, file_id):
+        row = cls._file_row(connection, library_id, file_id=file_id)
+        row["media_path"] = cls._reachable_file(row)
+        if row["media_path"] is None:
             raise PlaybackContractError(404)
-        row["media_path"] = Path(resolved)
         return row
 
     @staticmethod
-    def _segment(connection, library_id, *, track_key):
-        row = connection.execute(
+    def _file_rows(connection, library_id, paths):
+        """The current inventory rows of track files by path, in one keyed read, without touching a file."""
+        rows = connection.execute(
+            """select distinct on (f.private_path) f.id, f.private_path, r.root_path,
+                      f.metadata #>> '{scan_cache,file_entry,sample_rate}' as sample_rate
+               from library.local_track_files f
+               join library.local_tracks t on t.id = f.track_id
+               join library.library_roots r on r.id = f.library_root_id
+               where t.library_id = %s and r.library_id = t.library_id
+                 and r.is_active is true and f.scan_cache_stale is false
+                 and f.private_path = any(%s::text[])
+               order by f.private_path, f.id""",
+            (library_id, paths),
+        ).fetchall()
+        return {row["private_path"]: row for row in rows}
+
+    @classmethod
+    def _segment(cls, connection, library_id, *, track_key):
+        row = cls._segments(connection, library_id, [track_key]).get(track_key)
+        if row is None:
+            raise PlaybackContractError(404)
+        return row
+
+    @classmethod
+    def _segments(cls, connection, library_id, track_keys):
+        """The playable segments of CUE tracks by track key, in one keyed read."""
+        rows = connection.execute(
             """/* cue_issue_segment */
-            select s.track_id, s.program_id, s.media_source_id,
+            select t.track_key, s.track_id, s.program_id, s.media_source_id,
                    coalesce((boundary.payload->>'start_frame')::bigint, s.start_frame) as start_frame,
                    coalesce((next_boundary.payload->>'start_frame')::bigint, s.end_frame) as end_frame,
                    m.private_path, m.sample_rate, p.revision_sha256, r.root_path
@@ -163,16 +191,19 @@ class PlaybackReferenceService:
                   and c.correction_kind = 'boundary' and c.status = 'active'
                 order by c.updated_at desc, c.id desc limit 1
             ) next_boundary on true
-            where t.library_id = %s and t.track_key = %s
+            where t.library_id = %s and t.track_key = any(%s::text[])
               and p.library_id = t.library_id and p.is_active is true and p.is_valid is true
               and m.library_id = t.library_id and r.library_id = t.library_id and r.is_active is true""",
-            (library_id, track_key),
-        ).fetchone()
-        if row is None:
-            raise PlaybackContractError(404)
-        resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
-        if resolved is None:
-            raise PlaybackContractError(404)
+            (library_id, track_keys),
+        ).fetchall()
+        return {row["track_key"]: row for row in rows if cls._playable_segment(row)}
+
+    @classmethod
+    def _playable_segment(cls, row):
+        """Whether the row's segment can play; its frames then count the media's own samples."""
+        row["media_path"] = cls._reachable_file(row)
+        if row["media_path"] is None:
+            return False
         sample_rate = row["sample_rate"]
         start_frame = row["start_frame"]
         end_frame = row["end_frame"]
@@ -184,16 +215,18 @@ class PlaybackReferenceService:
             or start_frame < 0
             or end_frame <= start_frame
         ):
-            raise PlaybackContractError(404)
+            return False
         row["start_frame"] = round(start_frame * sample_rate / 75)
         row["end_frame"] = round(end_frame * sample_rate / 75)
-        if row["end_frame"] <= row["start_frame"]:
-            raise PlaybackContractError(404)
-        row["media_path"] = Path(resolved)
-        return row
+        return row["end_frame"] > row["start_frame"]
 
-    def issue_batch(self, actor, tracks, *, on_media=None):
-        """References for [tracks]; [on_media] hears each track's media path, to prepare its stream."""
+    def issue_batch(self, actor, tracks, *, on_media=None, tokens_only=False):
+        """References for [tracks]; [on_media] hears each track's media path, to prepare its stream.
+
+        A track that is gone answers a null reference, so the others can play; none playable refuses the
+        batch (404). One whose file is only out of reach (a drive that is off) keeps its resume token.
+        One keyed read for all files and one for all CUE tracks, whatever the batch holds.
+        [tokens_only]: the player asks for tokens to keep, so nothing has to be playable."""
         if not isinstance(tracks, list) or not 1 <= len(tracks) <= 100:
             raise PlaybackContractError()
         for track in tracks:
@@ -211,62 +244,54 @@ class PlaybackReferenceService:
         results = []
         with self._connect(self._database_url) as connection:
             account_id, library_id = require_playback_membership(connection, actor)
-            for track in tracks:
-                is_segment = "cueSegmentRef" in track
-                row = (
-                    self._segment(connection, library_id, track_key=track["cueSegmentRef"])
-                    if is_segment
-                    else self._file(connection, library_id, path=track["path"])
+            paths = [track["path"] for track in tracks if "path" in track]
+            track_keys = [track["cueSegmentRef"] for track in tracks if "cueSegmentRef" in track]
+            files = self._file_rows(connection, library_id, paths) if paths else {}
+            segments = self._segments(connection, library_id, track_keys) if track_keys else {}
+        for track in tracks:
+            is_segment = "cueSegmentRef" in track
+            row = segments.get(track["cueSegmentRef"]) if is_segment else files.get(track["path"])
+            result = {"clientKey": track["clientKey"], "playbackRef": None}
+            results.append(result)
+            if row is None:
+                continue
+            if not is_segment:
+                result["resumeToken"] = self._sign(
+                    _RESUME_DOMAIN, [1, self._version, account_id, library_id, row["id"]]
                 )
-                if on_media is not None:
-                    on_media(row["media_path"])
-                result = {
-                    "clientKey": track["clientKey"],
-                    "playbackRef": (
-                        self._segment_reference(library_id, row, expires)
-                        if is_segment else self._reference(library_id, row["id"], expires)
-                    ),
-                }
-                # The rate the scan read, so the player opens the stream at it the first time.
-                sample_rate = _sample_rate(row.get("sample_rate"))
-                if sample_rate:
-                    result["sampleRate"] = sample_rate
-                if not is_segment:
-                    result["resumeToken"] = self._sign(
-                        _RESUME_DOMAIN, [1, self._version, account_id, library_id, row["id"]]
-                    )
-                results.append(result)
+            media_path = row["media_path"] if is_segment else self._reachable_file(row)
+            if media_path is None:
+                continue
+            if on_media is not None:
+                on_media(media_path)
+            result["playbackRef"] = (
+                self._segment_reference(library_id, row, expires)
+                if is_segment else self._reference(library_id, row["id"], expires)
+            )
+            # The rate the scan read, so the player opens the stream at it the first time.
+            sample_rate = _sample_rate(row.get("sample_rate"))
+            if sample_rate:
+                result["sampleRate"] = sample_rate
+        if not tokens_only and not any(result["playbackRef"] for result in results):
+            raise PlaybackContractError(404)
         return {"protocol": 1, "expiresAt": expires.isoformat(), "tracks": results}
 
     def issue_for_listing(self, actor, paths):
         """(expiresAt, {path: {playbackRef, resumeToken}}) for a listing's track files.
 
         One membership check and one keyed read for every path; no file is opened or resolved, because
-        `resolve` rechecks the file when it plays. A path that is not a current track file refuses the
-        listing (404), as `issue_batch` does."""
+        `resolve` rechecks the file when it plays. A path that is not a current track file is left out."""
         paths = list(dict.fromkeys(paths))
         expires = self._clock() + timedelta(hours=24)
         with self._connect(self._database_url) as connection:
             account_id, library_id = require_playback_membership(connection, actor)
-            rows = connection.execute(
-                """select distinct on (f.private_path) f.private_path, f.id from library.local_track_files f
-                   join library.local_tracks t on t.id = f.track_id
-                   join library.library_roots r on r.id = f.library_root_id
-                   where t.library_id = %s and r.library_id = t.library_id
-                     and r.is_active is true and f.scan_cache_stale is false
-                     and f.private_path = any(%s::text[])
-                   order by f.private_path, f.id""",
-                (library_id, paths),
-            ).fetchall()
-        file_ids = {row["private_path"]: row["id"] for row in rows}
-        if len(file_ids) != len(paths):
-            raise PlaybackContractError(404)
+            rows = self._file_rows(connection, library_id, paths)
         return expires.isoformat(), {
             path: {
-                "playbackRef": self._reference(library_id, file_id, expires),
-                "resumeToken": self._sign(_RESUME_DOMAIN, [1, self._version, account_id, library_id, file_id]),
+                "playbackRef": self._reference(library_id, row["id"], expires),
+                "resumeToken": self._sign(_RESUME_DOMAIN, [1, self._version, account_id, library_id, row["id"]]),
             }
-            for path, file_id in file_ids.items()
+            for path, row in rows.items()
         }
 
     def _reference(self, library_id, file_id, expires):
@@ -285,7 +310,8 @@ class PlaybackReferenceService:
         A token this key did not sign for this account and library refuses the whole batch (403);
         a track whose file is no longer current answers a null reference, so the others can resume.
         [include_path] also answers each track's library path, which a browser names tracks by in
-        memory but never keeps on the device.
+        memory but never keeps on the device. A file that is only out of reach keeps its path beside the
+        null reference, so its song stays in the saved queue.
         """
         if not isinstance(tracks, list) or not 1 <= len(tracks) <= 100:
             raise PlaybackContractError()
@@ -302,10 +328,13 @@ class PlaybackReferenceService:
             _, library_id = require_playback_membership(connection, actor)
             for track, file_id in zip(tracks, file_ids):
                 try:
-                    row = self._file(connection, library_id, file_id=file_id)
-                    reference = self._reference(library_id, file_id, expires)
+                    row = self._file_row(connection, library_id, file_id=file_id)
                 except PlaybackContractError:
-                    row, reference = None, None
+                    row = None
+                reference = (
+                    self._reference(library_id, file_id, expires)
+                    if row is not None and self._reachable_file(row) is not None else None
+                )
                 result = {"clientKey": track["clientKey"], "playbackRef": reference}
                 if include_path:
                     result["path"] = row["private_path"] if row is not None else None

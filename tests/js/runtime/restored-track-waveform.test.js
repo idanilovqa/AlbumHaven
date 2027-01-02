@@ -191,8 +191,8 @@ function openPage({ paused = true, android = false, adopted = '', streamFails = 
       connectAndroidBridge: async () => ({}),
       hasAndroidCapability: (name) => name !== 'sandbox.select.v1',
       androidNativePlaybackRoute: () => Promise.resolve(true),
-      androidNativeQueueWindow: (track) => ({ items: [track], currentIndex: 0 }),
-      requestAndroidNativePlaybackRefs: async () => [],
+      androidNativeQueueWindow: (track) => ({ items: [track], groups: [0], currentIndex: 0 }),
+      requestAndroidNativePlaybackRefs: async () => [{ playbackRef: 'ref', resumeToken: null }],
       buildAndroidNativeQueuePayload: (queueRevision, queue, _refs, _start, autoplay) => ({
         first: 0,
         payload: { queueRevision, items: queue.items, currentIndex: 0, autoplay },

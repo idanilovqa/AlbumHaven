@@ -502,9 +502,17 @@ class TargetedLibraryReconciler:
             # A whole-root catch-up re-reads only files whose size, mtime or
             # reader schema changed, exactly as a full scan does; on a slow
             # disk re-reading every tag kept catch-ups running for hours.
-            stored_entries: dict[str, dict[str, object]] = (
-                self._repository.load_file_entries(set(active_by_path))
-                if reuse_unchanged_entries or self._reservation_acquirer is not None else {}
+            stored_entries: dict[str, dict[str, object]]
+            # A catch-up mostly publishes nothing, so it does not ask for chosen covers here: a publication then looks
+            # for those of the few files it changes.
+            stored_entries, touches_user_covers = (
+                (self._repository.load_file_entries(set(active_by_path)), True) if publish_only_changes else
+                self._repository.load_folder_entries(
+                    set(active_by_path),
+                    gone_paths={*map(str, deleted_paths), *(str(move["source_path"]) for move in normalized_moves)},
+                    gone_folders=set().union(*source_subtrees.values()),
+                )
+                if reuse_unchanged_entries or self._reservation_acquirer is not None else ({}, True)
             )
             looked_at: dict[str, tuple[int, int] | None] = {}
             read_paths: set[str] = set()
@@ -672,6 +680,7 @@ class TargetedLibraryReconciler:
                   root_id=root_id,
                   **changes,
                   moves=tuple(normalized_moves),
+                  touches_user_covers=touches_user_covers,
                   caller="reconciliation",
                   **(
                       {"publication_guard": effective_publication_guard}

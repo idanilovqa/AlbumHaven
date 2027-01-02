@@ -331,12 +331,22 @@ function currentQueueIndex() {
   return found >= 0 ? found : Number(queue.currentIndex) || 0;
 }
 
+// Where Previous or Next goes in the shown queue, past songs the phone's queue was given without; -1 for nowhere.
+function compactQueueTarget(index, offset) {
+  const tracks = state.player.playbackQueue?.tracks || [];
+  if (index < 0) return -1;
+  let target = index + offset;
+  if (typeof androidNativeQueueLeavesSongsOut === 'function' && androidNativeQueueLeavesSongsOut()) {
+    while (tracks[target] && isLeftOutOfAndroidNativeQueue(tracks[target])) target += offset;
+  }
+  return target >= 0 && target < tracks.length ? target : -1;
+}
+
 async function playCompactQueueOffset(offset) {
   const queue = state.player.playbackQueue;
   const index = currentQueueIndex();
-  if (!queue?.tracks?.length || index < 0) return;
-  const targetIndex = index + offset;
-  if (targetIndex < 0 || targetIndex >= queue.tracks.length) return;
+  const targetIndex = compactQueueTarget(index, offset);
+  if (targetIndex < 0) return;
   const track = queue.tracks[targetIndex];
   const selection = { queue, index: targetIndex, path: String(track?.path || '') };
   compactPlayerPendingSelection = selection;
@@ -415,9 +425,10 @@ function syncCompactPlayerUi(snapshot = {}) {
     els.play.disabled = !hasTrack || unplayable || (locked && !elsewhere);
   }
   const queue = state.player.playbackQueue;
-  const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: currentQueueIndex() });
-  if (els.previous) els.previous.disabled = controls.previousDisabled || locked;
-  if (els.next) els.next.disabled = controls.nextDisabled || locked;
+  const index = currentQueueIndex();
+  const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: index });
+  if (els.previous) els.previous.disabled = controls.previousDisabled || locked || compactQueueTarget(index, -1) < 0;
+  if (els.next) els.next.disabled = controls.nextDisabled || locked || compactQueueTarget(index, 1) < 0;
 }
 
 function initCompactPlayer() {

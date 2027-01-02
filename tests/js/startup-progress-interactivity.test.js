@@ -259,12 +259,16 @@ function loadStartupWithNetwork({ online = true, health }) {
   const element = (extra = {}) => ({ hidden: false, style: {}, dataset: {}, textContent: '', setAttribute() {}, focus() {}, addEventListener() {}, ...extra });
   const error = element({ hidden: true });
   const meter = element();
-  const message = element({ textContent: 'Unable to load the library. Reload and try again.' });
-  const reload = element({ hidden: true });
+  const title = element();
+  const message = element();
+  const label = element();
+  const heading = element();
+  const reload = element({ focused: 0, focus() { reload.focused += 1; }, addEventListener(_name, listener) { reload.press = listener; } });
   const root = element({ hidden: true, dataset: { startupProgress: '50' } });
   root.querySelector = selector => ({
     '[role="progressbar"]': element(), '[data-startup-meter]': meter, '[data-startup-percent]': element(),
     '[data-startup-error]': error, '[data-startup-error-message]': message, '[data-startup-retry]': reload,
+    '[data-startup-error-title]': title, '[data-startup-retry-label]': label, '[data-startup-heading]': heading,
     '.progress-fill': element(),
   })[selector];
   const healthRequests = [];
@@ -305,7 +309,18 @@ function loadStartupWithNetwork({ online = true, health }) {
     clock = end;
     await flush();
   };
-  return { controller: window.AlbumHavenStartupProgress, error, meter, message, reload, healthRequests, listeners, navigator, reloads, advance };
+  return { controller: window.AlbumHavenStartupProgress, error, meter, title, message, label, heading, press: () => reload.press(), focused: () => reload.focused, healthRequests, listeners, navigator, reloads, advance };
+}
+
+// Owner 2026-12-22: the app itself can't load: "Can't connect to the server" with Retry, no counts.
+function assertCannotConnect(ui, detail = /^Album Haven opens on its own as soon as it can\.$/) {
+  assert.equal(ui.error.hidden, false);
+  assert.equal(ui.meter.hidden, true, 'never beside the bar');
+  assert.equal(ui.heading.hidden, true, 'one heading at a time');
+  assert.equal(ui.title.textContent, "Can't connect to the server");
+  assert.match(ui.message.textContent, detail);
+  assert.doesNotMatch(ui.message.textContent, /\d/, 'no counts');
+  assert.equal(ui.label.textContent, 'Retry');
 }
 
 test('a slow load whose server keeps answering shows only the bar and asks the failed step again', async () => {
@@ -333,7 +348,7 @@ test('a slow load whose server keeps answering shows only the bar and asks the f
   assert.deepEqual(ui.reloads, []);
 });
 
-test('a server confirmed unreachable shows the server-unavailable message, and loading resumes when it answers', async () => {
+test('a server confirmed unreachable says it cannot connect, and loading resumes when it answers', async () => {
   let up = false;
   const ui = loadStartupWithNetwork({
     health: ({ resolve, reject }) => (up ? resolve({ status: 200, headers: { get: () => 'application/json' } }) : reject(new TypeError('Failed to fetch'))),
@@ -346,7 +361,7 @@ test('a server confirmed unreachable shows the server-unavailable message, and l
   await ui.advance(1000);
   assert.equal(ui.error.hidden, false);
   assert.equal(ui.meter.hidden, true);
-  assert.match(ui.message.textContent, /^Server unavailable\. /);
+  assertCannotConnect(ui);
   assert.ok(ui.healthRequests.length >= 2, 'a second check confirms the first');
   up = true;
   await ui.advance(10000);
@@ -365,36 +380,57 @@ test('a gateway failure with no confirmed outage is retried, not shown', async (
   assert.equal(retries, 1);
 });
 
-test('a request that confirmed the server unreachable shows the server-unavailable message at once', async () => {
+test('a request that confirmed the server unreachable says it cannot connect at once', async () => {
   const ui = loadStartupWithNetwork({ health: () => {} });
   ui.controller.show(60);
   await ui.controller.fail({ serverUnreachable: true, retry() {} });
-  assert.equal(ui.error.hidden, false);
-  assert.match(ui.message.textContent, /^Server unavailable\. /);
+  assertCannotConnect(ui);
 });
 
 test('an offline device shows the offline message, and loading resumes when it reconnects', async () => {
-  const ui = loadStartupWithNetwork({ online: false, health: () => assert.fail('no request while offline') });
+  let up = false;
+  const ui = loadStartupWithNetwork({ online: false, health: ({ resolve }) => { if (up) answering({ resolve }); } });
   ui.controller.show(60);
   let retries = 0;
   await ui.controller.fail({ retry: () => { retries += 1; } });
   assert.equal(ui.error.hidden, false);
   assert.equal(ui.meter.hidden, true);
-  assert.match(ui.message.textContent, /^You're offline\. /);
+  assertCannotConnect(ui, /^You're offline\. Album Haven opens on its own/);
+  assert.equal(ui.healthRequests.length, 0, 'no request while offline');
   ui.navigator.onLine = true;
   ui.listeners.online();
+  await ui.advance(5000);
+  assert.equal(retries, 0, 'the network is back, the server still silent');
+  up = true;
+  ui.listeners.online();
+  await ui.advance(0);
   assert.equal(ui.error.hidden, true);
   assert.equal(retries, 1);
+  assert.deepEqual(ui.reloads, []);
 });
 
-test('a hung load with no answer for 10 s, confirmed by a second check, shows the server-unavailable message', async () => {
+test('back online with no step to ask again, the page is loaded again only once the server answers', async () => {
+  let up = false;
+  const ui = loadStartupWithNetwork({ online: false, health: ({ resolve }) => { if (up) answering({ resolve }); } });
+  ui.controller.show(60);
+  await ui.controller.fail();
+  ui.press();
+  ui.navigator.onLine = true;
+  ui.listeners.online();
+  await ui.advance(12000);
+  assert.deepEqual(ui.reloads, [], 'never while the server is silent');
+  up = true;
+  await ui.advance(20000);
+  assert.equal(ui.reloads.length, 1);
+});
+
+test('a hung load with no answer for 10 s, confirmed by a second check, says it cannot connect', async () => {
   const ui = loadStartupWithNetwork({ health: () => {} });
   ui.controller.show(60);
   await ui.advance(10000);
   assert.equal(ui.error.hidden, true, 'no progress alone is not a failure');
   await ui.advance(10000 + 750 + 2000);
-  assert.equal(ui.error.hidden, false);
-  assert.match(ui.message.textContent, /^Server unavailable\. /);
+  assertCannotConnect(ui);
 });
 
 // Owner 2026-12-09: "Why is message unable to load library and reload button is still there on the load?"
@@ -438,14 +474,14 @@ test('a runtime error report on a stalled load shows broken with Reload only aft
   await ui.advance(11000);
   assert.equal(ui.error.hidden, false);
   assert.equal(ui.meter.hidden, true, 'never beside the bar');
-  assert.equal(ui.reload.hidden, false, 'a broken load offers Reload');
+  assert.equal(ui.label.textContent, 'Reload', 'a broken load offers Reload');
   assert.match(ui.message.textContent, /^Unable to load the library\./);
   ui.controller.show(70);
   assert.equal(ui.error.hidden, true, 'progress after all clears it');
   assert.equal(ui.meter.hidden, false);
 });
 
-test('a server down during the load shows Server unavailable without Reload, then loads when it answers', async () => {
+test('a server down during the load says it cannot connect with Retry, never Reload, then loads when it answers', async () => {
   let up = false;
   const ui = loadStartupWithNetwork({
     health: ({ resolve, reject }) => (up ? answering({ resolve }) : reject(new TypeError('Failed to fetch'))),
@@ -455,20 +491,79 @@ test('a server down during the load shows Server unavailable without Reload, the
   void ui.controller.fail({ retry: () => { retries += 1; } });
   await ui.advance(1000);
   assert.equal(ui.error.hidden, false);
-  assert.match(ui.message.textContent, /^Server unavailable\. /);
-  assert.equal(ui.reload.hidden, true, 'Server unavailable resumes by itself: no Reload');
+  assertCannotConnect(ui);
   up = true;
   await ui.advance(10000);
   assert.equal(ui.error.hidden, true);
   assert.equal(retries, 1);
 });
 
-test('the offline message offers no Reload either', async () => {
+test('Retry on an unreachable server shows the bar, checks at once, and never loads the page again', async () => {
+  let up = false;
+  const ui = loadStartupWithNetwork({
+    health: ({ resolve, reject }) => (up ? answering({ resolve }) : reject(new TypeError('Failed to fetch'))),
+  });
+  ui.controller.show(50);
+  let retries = 0;
+  void ui.controller.fail({ retry: () => { retries += 1; } });
+  await ui.advance(1000);
+  assertCannotConnect(ui);
+  assert.equal(ui.focused(), 0, 'a message that comes by itself takes no focus');
+
+  const before = ui.healthRequests.length;
+  ui.press();
+  assert.equal(ui.error.hidden, true, 'the press shows: the bar takes the message\'s place');
+  assert.equal(ui.heading.hidden, false);
+  assert.equal(ui.meter.hidden, false);
+  assert.equal(ui.healthRequests.length, before + 1, 'asked at once');
+  await ui.advance(1000);
+  assertCannotConnect(ui);
+  assert.equal(retries, 0, 'the failed step waits for the server');
+  assert.equal(ui.focused(), 1, 'the pressed button has the focus again');
+
+  up = true;
+  ui.press();
+  await ui.advance(0);
+  assert.equal(ui.error.hidden, true);
+  assert.equal(retries, 1, 'the failed step goes on at once');
+  assert.deepEqual(ui.reloads, []);
+});
+
+test('Retry while a silent check hangs asks anew instead of waiting for it', async () => {
+  let up = false;
+  const ui = loadStartupWithNetwork({ health: ({ resolve }) => { if (up) answering({ resolve }); } });
+  ui.controller.show(50);
+  let retries = 0;
+  await ui.controller.fail({ serverUnreachable: true, retry: () => { retries += 1; } });
+  // The screen's own check goes out after 10 s and hangs.
+  await ui.advance(10500);
+  assertCannotConnect(ui);
+  up = true;
+  ui.press();
+  await ui.advance(0);
+  assert.equal(retries, 1, 'the answer to the new check resumes the load');
+  assert.equal(ui.error.hidden, true);
+  assert.deepEqual(ui.reloads, []);
+});
+
+test('Retry on an offline device shows the bar for a moment and sends nothing', async () => {
   const ui = loadStartupWithNetwork({ online: false, health: () => assert.fail('no request while offline') });
   ui.controller.show(60);
   await ui.controller.fail({ retry() {} });
-  assert.equal(ui.error.hidden, false);
-  assert.equal(ui.reload.hidden, true);
+  ui.press();
+  assert.equal(ui.error.hidden, true);
+  await ui.advance(750);
+  assertCannotConnect(ui, /^You're offline\. /);
+});
+
+test('Reload on a broken load loads the page again', async () => {
+  const ui = loadStartupWithNetwork({ health: answering });
+  ui.controller.show(50);
+  await ui.controller.fail({ broken: true });
+  await ui.advance(21000);
+  assert.equal(ui.label.textContent, 'Reload');
+  ui.press();
+  assert.equal(ui.reloads.length, 1);
 });
 
 test('only the app script failing to arrive is a startup failure; other page errors leave the bar', () => {

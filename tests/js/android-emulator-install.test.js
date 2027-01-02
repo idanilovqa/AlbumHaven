@@ -37,12 +37,19 @@ if [ "$package" = emulator ]; then
 else
   folder="$ANDROID_HOME/\${package//;//}"
   mkdir -p "$folder"
-  if [ "$outcome" = good ]; then touch "$folder/package.xml" "$folder/system.img"; else touch "$folder/package.xml"; fi
+  touch "$folder/package.xml"
+  if [ "$outcome" = good ]; then
+    case "$package" in
+      platforms*) echo jar > "$folder/android.jar" ;;
+      build-tools*) printf '#!/usr/bin/env bash\\n' > "$folder/aapt2"; chmod +x "$folder/aapt2" ;;
+      *) touch "$folder/system.img" ;;
+    esac
+  fi
 fi
 exit 0
 `;
 
-function install(plans, api = '36') {
+function install(plans, api = '36', { buildTools = '37.0.0' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'emulator-install-'));
   const bin = path.join(root, 'bin');
   const state = path.join(root, 'state');
@@ -51,16 +58,27 @@ function install(plans, api = '36') {
   fs.writeFileSync(path.join(bin, 'sdkmanager'), FAKE_SDKMANAGER.replace(/\r\n/g, '\n'), { mode: 0o755 });
   fs.writeFileSync(path.join(state, 'emulator.plan'), plans.emulator);
   fs.writeFileSync(path.join(state, `system-images_android-${api}_google_apis_x86_64.plan`), plans.image);
+  fs.writeFileSync(path.join(state, `platforms_android-${api}.plan`), plans.platform || 'good');
+  fs.writeFileSync(path.join(state, `build-tools_${buildTools}.plan`), plans.buildTools || 'good');
+  // The action as the runner unpacks it beside the workspace.
+  const workspace = path.join(root, 'work', 'AlbumHaven');
+  const action = path.join(root, 'work', '_actions', 'reactivecircus', 'android-emulator-runner', 'v2', 'lib');
+  fs.mkdirSync(workspace, { recursive: true });
+  if (buildTools) {
+    fs.mkdirSync(action, { recursive: true });
+    fs.writeFileSync(path.join(action, 'sdk-installer.js'), `const BUILD_TOOLS_VERSION = '${buildTools}';\n`);
+  }
   const posix = (value) => value.replace(/\\/g, '/');
   const result = spawnSync('bash', [posix(script), api], {
     encoding: 'utf8',
     timeout: 60000,
-    env: { ...process.env, ANDROID_HOME: posix(sdk), FAKE_STATE: posix(state), PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+    env: { ...process.env, ANDROID_HOME: posix(sdk), FAKE_STATE: posix(state), RUNNER_WORKSPACE: posix(workspace), PATH: `${bin}${path.delimiter}${process.env.PATH}` },
   });
   const calls = (name) => Number(fs.existsSync(path.join(state, `${name}.count`)) ? fs.readFileSync(path.join(state, `${name}.count`), 'utf8') : 0);
   const outcome = {
     status: result.status, output: `${result.stdout}${result.stderr}`,
     emulatorCalls: calls('emulator'), imageCalls: calls(`system-images_android-${api}_google_apis_x86_64`),
+    platformCalls: calls(`platforms_android-${api}`), buildToolsCalls: calls(`build-tools_${buildTools}`),
   };
   fs.rmSync(root, { recursive: true, force: true });
   return outcome;
@@ -69,7 +87,7 @@ function install(plans, api = '36') {
 test('a good download is installed once and proved, with no warning', { skip: !hasBash && 'needs bash' }, () => {
   const result = install({ emulator: 'good', image: 'good' }, '29');
   assert.equal(result.status, 0, result.output);
-  assert.deepEqual([result.emulatorCalls, result.imageCalls], [1, 1]);
+  assert.deepEqual([result.emulatorCalls, result.imageCalls, result.platformCalls, result.buildToolsCalls], [1, 1, 1, 1]);
   assert.doesNotMatch(result.output, /::warning::|::error::/);
 });
 
@@ -92,6 +110,24 @@ test('a second corrupt download fails the step at once and names the package', {
   const image = install({ emulator: 'good', image: 'corrupt,corrupt' });
   assert.equal(image.status, 1);
   assert.match(image.output, /::error::corrupt Android SDK download: system-images;android-36;google_apis;x86_64 \(second attempt\)/);
+});
+
+// Run 52770059435: "SDK Platform 29" was corrupt, the action's own sdkmanager ended the job and no test ran.
+test('a corrupt platform or build-tools download is removed and downloaded once more, then fails by name', { skip: !hasBash && 'needs bash' }, () => {
+  const mended = install({ emulator: 'good', image: 'good', platform: 'corrupt,good', buildTools: 'corrupt,good' }, '29');
+  assert.equal(mended.status, 0, mended.output);
+  assert.deepEqual([mended.platformCalls, mended.buildToolsCalls], [2, 2]);
+  assert.match(mended.output, /::warning::corrupt Android SDK download: platforms;android-29 \(first attempt\)/);
+  assert.match(mended.output, /::warning::corrupt Android SDK download: build-tools;37\.0\.0 \(first attempt\)/);
+  const failed = install({ emulator: 'good', image: 'good', platform: 'corrupt,corrupt' }, '29');
+  assert.equal(failed.status, 1);
+  assert.match(failed.output, /::error::corrupt Android SDK download: platforms;android-29 \(second attempt\)/);
+});
+
+test('an action whose build-tools version cannot be read is named and does not stop the job', { skip: !hasBash && 'needs bash' }, () => {
+  const result = install({ emulator: 'good', image: 'good' }, '36', { buildTools: '' });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /::warning::the build-tools version the emulator action asks for was not found/);
 });
 
 test('the instrumentation job installs and proves the emulator and the leg\'s image before every emulator use', () => {

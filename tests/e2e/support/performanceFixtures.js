@@ -12,10 +12,14 @@ import {
   evaluateTimingBudget, expectTimingBudget, performanceTimingBudget, selectedPerformanceContractName,
 } from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
-import { drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances } from '../helpers/interactionDisturbance.js';
+import {
+  drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances, startMomentWatch, writeCaseLoad, writeSlowMeasures,
+} from '../helpers/interactionDisturbance.js';
+import { startProgramTimes } from '../helpers/programTimes.js';
 
 import {
   createPerformanceCheckpointRecorder,
+  attachScanStatusRequests,
   createScanStatusSampler,
   formatMegabytes,
   sampleMemoryPoint,
@@ -845,6 +849,7 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
     // In memory only and nothing in the page, so it can sit between two measured steps. A later note of the same
     // measure (a running maximum) replaces the earlier one.
     recordMeasuredTiming(budget, key, timingMs) {
+      noteTimingCheckpoint(key, timingMs);
       const outcome = evaluateTimingBudget(timingMs, budget);
       measuredTimings.set(budget.metricId, { metricId: budget.metricId, key, outcome });
       return outcome;
@@ -892,6 +897,10 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
       })),
     };
   }
+  await writeCaseLoad(config.reportId);
+  await writeSlowMeasures(page, [
+    ...(metricsPayload?.benchmarkValidation?.results || []), ...(metricsPayload?.timingsBeforeFailure || []),
+  ]);
 
   performanceReport.publishRun({
     reportId: config.reportId,
@@ -964,24 +973,32 @@ export const test = base.extend({
     await use(Object.freeze({ ...fixture, manifestPath, tracks: Object.freeze(tracks) }));
   },
 
-  scanStatusSampler: async ({}, use) => {
+  scanStatusSampler: async ({}, use, testInfo) => {
     const sampler = createScanStatusSampler();
     try {
       await use(sampler);
     } finally {
       await sampler.stop();
+      await attachScanStatusRequests(testInfo);
     }
   },
 
   performanceReport: async ({ stepLogger, testArtifacts }, use) => {
     let payload = null;
     resetClockDisturbances();
+    const programs = await startProgramTimes();
+    const watch = startMomentWatch({ programs });
 
-    await use({
-      publishRun(nextPayload) {
-        payload = nextPayload;
-      },
-    });
+    try {
+      await use({
+        publishRun(nextPayload) {
+          payload = nextPayload;
+        },
+      });
+    } finally {
+      watch.stop();
+      await programs?.stop();
+    }
 
     if (!payload) {
       return;

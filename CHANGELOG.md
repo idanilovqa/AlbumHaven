@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.12.244 - 2027-01-01
+
+- Covers: a cover you chose is no longer lost when its drive or network folder does not answer during a scan. If the file was really gone and comes back unchanged, the album shows it again; if you rename the album's folder, the cover moves along.
+- Covers: albums that already lost a chosen cover this way get it back if the same picture is still in the album's own folder. The app looks for it once, in the background.
+- Saving tags while a scan stores many changed albums now usually waits about half a second instead of one to two seconds.
+- A first scan of a new library shows its first albums sooner.
+- Searching while a new library's first scan is running is faster.
+- If the library changes while the app is starting, it now finishes preparing artist relations by itself instead of stopping with an error.
+- The "Can't connect to the server" screen is now black, with the message and a Retry button shaped like a record. The record grows when you point at it or press it, and turns once on a click.
+- Opening an album before its details have loaded now shows the cover already on screen instead of requesting it again.
+- Phone: when a song in the queue no longer exists, the app skips it and plays the next one. Before, one missing song kept the whole queue from playing.
+- The Last.fm total on an open Integrations page now counts a listen as soon as it is scrobbled, instead of only after the page is opened again.
+- Tests: a measure over its target also records what the computer and the server did meanwhile.
+
+## 0.12.243 - 2026-12-30
+
+- Removing a folder with thousands of songs while the app is running no longer holds up the library for many seconds.
+- Edit Tags: a save after the app stood idle for a while is quicker.
+- Titles, performers and start times of CUE tracks saved while a library scan runs are no longer undone in the app by that scan. A CUE sheet removed while a scan runs no longer comes back.
+- Tests: on GitHub's Windows machines, a test's browser keeps its temporary profile on the work drive, and the artist-family measurement also records when the found gallery is on screen.
+
+## 0.12.242 - 2026-12-30
+
+- When the app cannot load at all, its start screen says "Can't connect to the server" and has a Retry button. It also keeps trying on its own and opens as soon as the server answers.
+- Phone: the "Offline" and "Server unavailable" line at the top goes away by itself shortly after the server answers in time again.
+- Phone: the app no longer says "Server unavailable" while the server is only slow to confirm the account.
+- Phone: opening the app without the server when nothing saved can be shown (signed out, or the saved library is over a week old) shows "Can't connect to the server" with Retry, not Android's error page.
+- Phone: holding a button down no longer selects its label and opens Android's Copy and Share menu.
+- Tests: the Android tests against the real server take less of the test phone's processor, start each class with the network back, and record a lost connection.
+
 ## 0.12.240 - 2026-12-30
 
 - Player: the Space key now always pauses and resumes the song, also after a button was clicked. In a text field it still types a space. The album art no longer stays highlighted after a click.

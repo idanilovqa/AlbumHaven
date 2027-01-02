@@ -653,7 +653,7 @@ test('FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and 
       await galleryActions.goto();
       await galleryActions.waitForGalleryReady();
       await openIntegrations();
-      // Each Scrobbling refresh brings Scrobbled and the plays from one read, without reopening Settings.
+      // The open page follows a listen saved after it by itself, the Last.fm total included; the click refreshes nothing.
       await expect.poll(async () => {
         await scrobbling.click();
         return [await shownCount(lastfmScrobbled), await shownCount(fullPlays), await shownCount(partialPlays)];

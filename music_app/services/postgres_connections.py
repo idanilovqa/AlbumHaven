@@ -168,9 +168,11 @@ _WARM_POOLS = (
 # A user's save is warm too: on cold backends the first save after a start took 2-3 times as long as the next
 # (FTC-TAGS-032P). It holds its intent lock's session lease throughout, so after its first reads it leases one
 # level deeper. One connection each: a backend stays slower until it has run a save's writes once, and
-# consecutive saves reuse the one the last save warmed. The session lease's connection is never reused, but one
-# stands open for it. Background work stays cold.
-_SAVE_POOLS = (("session", 0), ("save", 0), ("save", 1), ("browse", 1), ("playback", 0))
+# consecutive saves reuse the one the last save warmed. A session lease's connection is never reused, so three
+# stand open: the job listener holds one for the app's whole life, and a save takes two, its media-write
+# reservation's and its intent's lock. With fewer, a save after an idle spell waited for each missing one to open.
+# Background work stays cold.
+_SAVE_POOLS = {("session", 0): 3, ("save", 0): 1, ("save", 1): 1, ("browse", 1): 1, ("playback", 0): 1}
 # Connections above the minimum close after this long unused.
 _MAX_IDLE_SECONDS = 120
 # A connection last lent this long ago is checked before it is lent again, so one the server dropped while it
@@ -233,6 +235,12 @@ _MAINTENANCE_WORKLOAD_MAX_SIZE = 6
 # publications and browse reads holding every request connection never make a save wait or fail.
 _SAVE_WORKLOAD = "save"
 _SAVE_WORKLOAD_MAX_SIZE = 2
+# Connections are replaced at this age. A new one plans a save's large statements again, so the first save on it
+# takes longer; a save's own connections, of which one stays open at each depth, live longer. Their triggers keep
+# the plan of their first call as long: one that matches changed rows with each other must do so in a way that
+# stays fast for many rows (migration 0904).
+_MAX_LIFETIME_SECONDS = 600
+_SAVE_MAX_LIFETIME_SECONDS = 3600
 _user_save = contextvars.ContextVar("album_haven_user_save", default=False)
 # Playback's default-workload leases come from a pool of its own (2026-12-08): a start's claim, actor refresh
 # and reference reads never queue behind browse, cover look-up or save work holding request connections. One
@@ -329,7 +337,7 @@ def pooled_connection(
                 max_size=_pool_max_size(normalized_workload, depth),
                 max_waiting=32,
                 timeout=30, max_idle=_MAX_IDLE_SECONDS,
-                max_lifetime=0 if normalized_workload == _SESSION_WORKLOAD else 600,
+                max_lifetime=_max_lifetime(normalized_workload),
                 configure=lambda connection: _configure_new_connection(connection, pool_key, warmer_key),
                 check=_prepare_loan,
                 reconnect_timeout=_RECONNECT_GIVE_UP_SECONDS,
@@ -414,8 +422,14 @@ def _pool_key(database_url: str, workload: str, depth: int) -> tuple:
 
 def _warm_minimum(workload: str, depth: int) -> int:
     if (workload, depth) in _SAVE_POOLS:
-        return 1
+        return _SAVE_POOLS[workload, depth]
     return POOL_MIN_CONNECTIONS if (workload, depth) in _WARM_POOLS else 0
+
+
+def _max_lifetime(workload: str) -> int:
+    if workload == _SESSION_WORKLOAD:
+        return 0
+    return _SAVE_MAX_LIFETIME_SECONDS if workload == _SAVE_WORKLOAD else _MAX_LIFETIME_SECONDS
 
 
 def _pool_max_size(workload: str, depth: int) -> int:

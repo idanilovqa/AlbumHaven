@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { inBrowserProfileFolder } = require('./browserProfileFolder.cjs');
 const { errorLabel } = require('./errorLabel.cjs');
 
 const CLOSE_GRACE_MS = 5000;
@@ -106,24 +107,24 @@ function listProfiles(tmpdir) {
   }
 }
 
-// Playwright creates the profile folder under os.tmpdir() during launch. A folder another worker
-// created at the same moment may be listed too: only handlers whose browser is already gone are ever
-// stopped, so that costs nothing. Should Playwright rename the folder, no profile is found and close
+// Playwright creates the profile folder under os.tmpdir() during launch (browserProfileFolder.cjs says which).
+// A folder another worker created at the same moment may be listed too: only handlers whose browser is
+// already gone are ever stopped, so that costs nothing. Should Playwright rename the folder, no profile is found and close
 // is a plain browser.close() again. The handlers are looked up right after launch, while the test
 // uses the browser, so a slow close does not wait on a fresh process query.
 async function launchOwnedChrome(browserType, launchOptions, options = {}) {
   const platform = options.platform || process.platform;
   const findHandlersFn = options.findHandlersFn || findCrashpadHandlers;
-  const tmpdir = os.tmpdir();
-  const before = new Set(listProfiles(tmpdir));
   const children = [];
   const onChild = ({ process: child }) => children.push(child);
   // Node announces every child process it creates, the browser included.
   diagnosticsChannel.subscribe('child_process', onChild);
-  const browser = await browserType.launch(launchOptions)
-    .finally(() => diagnosticsChannel.unsubscribe('child_process', onChild));
-  const profiles = listProfiles(tmpdir).filter((name) => !before.has(name))
-    .map((name) => path.join(tmpdir, name));
+  const { browser, profiles } = await inBrowserProfileFolder(async () => {
+    const tmpdir = os.tmpdir();
+    const before = new Set(listProfiles(tmpdir));
+    const launched = await browserType.launch(launchOptions);
+    return { browser: launched, profiles: listProfiles(tmpdir).filter((name) => !before.has(name)).map((name) => path.join(tmpdir, name)) };
+  }).finally(() => diagnosticsChannel.unsubscribe('child_process', onChild));
   const browserProcess = children.find((child) => profiles.some((profile) => (
     child.spawnargs?.some((argument) => argument.includes(path.basename(profile))))));
   const lookUp = (browserPids) => findHandlersFn(profiles, browserPids).then((found) => ({ found }), (error) => ({ error }));

@@ -29,6 +29,9 @@ vertical-align: middle;
 /* The page's font, not the browser's default button font (Arial on Windows). */
 font-family: inherit;
 cursor: pointer;
+/* Held down on a phone, the label would be selected as text, with Android's Copy and Share menu over the page. */
+-webkit-user-select: none;
+user-select: none;
 outline: 1px solid transparent;
 outline-offset: -1px;
 transition: background 150ms ease, border-color 150ms ease, color 150ms ease, outline-color 150ms ease;
@@ -40,6 +43,8 @@ transition: background 150ms ease, border-color 150ms ease, color 150ms ease, ou
    has no label to trim and keeps its centred content box, so its icon does not move. */
 .ui-button__content { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
 .ui-button:not(.action-button) > .ui-button__content { display: block; text-box: trim-both cap alphabetic; padding-block: calc((1em - 1cap) / 2); }
+/* An icon before the label: one centred row. */
+.ui-button:not(.action-button) > .ui-button__content:has(> .ui-icon) { display: inline-flex; gap: 0.5em; text-box: normal; padding-block: 0; }
 /* A label written straight into a button has no box of its own to trim, and a flex container cannot trim its
    text, so that button lays out as a block, which a native button centres vertically by itself. Only the
    fixed-height sizes do, so trimming never changes a button's height. */
@@ -77,6 +82,29 @@ border-color: var(--appearance-line, var(--border));
 background: transparent;
 color: var(--appearance-ink, var(--text));
 }
+/* "Play it again": a record with the arrow of a new try around it, and its word below, in the colour of the surface. */
+:root .ui-button.ui-button--record {
+border-color: transparent;
+border-radius: 16px;
+padding: 8px 14px 10px;
+background: transparent;
+color: inherit;
+font-size: 0.9375rem;
+font-weight: 600;
+}
+:root .ui-button.ui-button--record:is(:hover, :active):not(:disabled):not([aria-disabled='true']) { border-color: transparent; background: transparent; }
+.ui-button.ui-button--record:not(.action-button) > .ui-button__content:has(> .ui-icon) { flex-direction: column; gap: 14px; }
+/* It grows under the pointer or the finger; the surface that owns it turns it once on a click. */
+.ui-button--record .ui-icon--record { width: 64px; height: 64px; transition: scale 180ms ease; }
+.ui-icon--record .ui-icon__disc { fill: #08090a; stroke: #4a525b; stroke-width: 0.8; }
+.ui-icon--record .ui-icon__grooves { stroke: #2f353c; stroke-width: 0.7; }
+.ui-icon--record .ui-icon__shine { fill: #fff; opacity: 0.22; }
+.ui-icon--record .ui-icon__label { fill: #3fb768; }
+.ui-icon--record .ui-icon__again { stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+/* A touch screen keeps :hover after the finger has left. */
+@media (hover: hover) { .ui-button--record:hover:not(:disabled) .ui-icon--record { scale: 1.2; } }
+.ui-button--record:active:not(:disabled) .ui-icon--record { scale: 1.2; }
+@media (prefers-reduced-motion: reduce) { .ui-button--record .ui-icon--record { transition: none; } }
 .ui-button--icon { padding: 0; aspect-ratio: 1; }
 .ui-button:hover:not(:disabled):not([aria-disabled='true']) {
 border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173));

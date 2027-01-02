@@ -1,5 +1,7 @@
+import { stat } from 'node:fs/promises';
+
 import { expect, test } from '../support/performanceFixtures.js';
-import { withScanPublicationPrivilegeFailure } from '../helpers/postgresPrivilegeHelpers.js';
+import { makeOneStoredSongDiffer, withScanPublicationPrivilegeFailure } from '../helpers/postgresPrivilegeHelpers.js';
 
 import {
   buildScanSampleMetrics,
@@ -71,8 +73,11 @@ test.describe('isolated scan performance benchmarks', () => {
     const priorBrowseContext = await scanPageActions.readBrowseContext();
     const persistentPlayer = await globalPlayerActions.globalPlayer.player.elementHandle();
     expect(persistentPlayer).not.toBeNull();
+    let song;
     try {
       await withScanPublicationPrivilegeFailure(async () => {
+        song = await makeOneStoredSongDiffer();
+        expect((await stat(song.filePath)).size).not.toBe(song.changedSize);
         await stepLogger.step('Fail real full-scan publication without changing authentication or retained inventory', async () => {
           await appBarActions.triggerFullRescanAndWaitForBusy();
           await waitForStatusScanStart(scanStatusSampler, { timeoutMs: 30000 });
@@ -81,6 +86,7 @@ test.describe('isolated scan performance benchmarks', () => {
           const failedStatus = await waitForStatusIdle(scanStatusSampler, { timeoutMs: 120000, scanStartObserved: true });
           expect(failedStatus.scan_outcome).toBe('failed');
           expect(failedStatus.last_error).toMatch(/permission denied.*local_track_files/is);
+          expect(await song.readStoredSize()).toBe(song.changedSize);
           await scanPageActions.expectTerminalPublicationError();
           expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
         });
@@ -99,6 +105,7 @@ test.describe('isolated scan performance benchmarks', () => {
         const recoveredStatus = await waitForStatusIdle(scanStatusSampler, { timeoutMs: 120000, scanStartObserved: true });
         expect(recoveredStatus.scan_outcome).toBe('completed');
         expect(recoveredStatus.last_error || '').toBe('');
+        expect(await song.readStoredSize()).toBe((await stat(song.filePath)).size);
         await scanPageActions.waitForDedicatedPageVisible();
         await scanPageActions.expectTerminalErrorAbsent();
         await scanPageActions.clickBack();

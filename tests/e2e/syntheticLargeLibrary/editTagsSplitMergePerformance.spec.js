@@ -23,6 +23,7 @@ import {
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { expectComparableTimings } from '../helpers/timingComparability.js';
+import { noteSample } from '../helpers/interactionDisturbance.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-TAGS-031P';
@@ -66,6 +67,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
     const saves = [];
     const samples = Object.fromEntries(BUDGET_KEYS.map((key) => [key, []]));
     const record = (key, timingMs) => {
+      noteSample(key, timingMs);
       samples[key].push(timingMs);
       expectTimingBudget(expect.soft, timingMs, BUDGETS[key], `${key} sample ${samples[key].length}`);
       return timingMs;

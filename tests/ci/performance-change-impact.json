@@ -41,6 +41,7 @@
     "music_app/services/moved_track_files.py",
     "music_app/services/deferred_missing_marks.py",
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
+    "migrations/postgres/0904_match_changed_files_without_comparing_each_with_each.sql",
     "music_app/services/empty_local_album_retirement.py",
     "music_app/services/relation_projection_postgres.py",
     "music_app/services/keyset_pages.py",
@@ -135,6 +136,8 @@
     "music_app/routes/api_wave_d_asgi_routes.py",
     "tests/e2e/syntheticLargeLibrary/coverLookupPerformance.spec.js",
     "tests/e2e/syntheticLargeLibrary/projectionPendingWindows.js",
+    "tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js",
+    "tests/e2e/syntheticLargeLibrary/searchShownGalleryClock.js",
     "music_app/services/cover_reference_boundary.py",
     "music_app/services/cover_references.py",
     "migrations/postgres/0200_create_cover_references.sql",
@@ -264,6 +267,7 @@
         "music_app/services/deferred_missing_marks.py",
         "migrations/postgres/0314_index_auto_removal_touch_lookups.sql",
         "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
+        "migrations/postgres/0904_match_changed_files_without_comparing_each_with_each.sql",
         "music_app/services/relation_projection_postgres.py",
         "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py",
@@ -725,6 +729,15 @@
       ],
       "targets": [
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js",
+        "tests/e2e/syntheticLargeLibrary/searchShownGalleryClock.js"
+      ],
+      "targets": [
+        "artist-family"
       ]
     },
     {

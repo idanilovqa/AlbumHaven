@@ -1316,6 +1316,27 @@ function expectChannelSamples(expect, actual, expected, label, tolerance) {
   }
 }
 
+// The streams opened up to the third one, and nothing more until the player promotes that third one: a reader that
+// comes late may also see what the player rightly opened after the replacement was played.
+export function assertBoundaryStreamOpens(expect, { atThirdOpen, controls, paths, promotedStreamId }) {
+  const opens = atThirdOpen.filter((control) => control.type === 'open');
+  const promotion = atThirdOpen.find((control) => control.type === 'promote');
+  const replacementOpen = opens[2];
+  expect(opens).toHaveLength(3);
+  expect(opens.map((control) => control.role)).toEqual(['current', 'continuity', 'continuity']);
+  expect(opens.map((control) => control.path)).toEqual(paths);
+  expect(promotion?.streamId).toBe(promotedStreamId);
+  expect(replacementOpen.streamId).not.toBe(opens[0].streamId);
+  expect(replacementOpen.streamId).not.toBe(opens[1].streamId);
+  expect(atThirdOpen.indexOf(replacementOpen)).toBeGreaterThan(atThirdOpen.indexOf(promotion));
+  const replacementPromoted = controls.findIndex((control) => (
+    control.type === 'promote' && control.streamId === replacementOpen.streamId
+  ));
+  const beforeItPlayed = replacementPromoted < 0 ? controls : controls.slice(0, replacementPromoted);
+  expect(beforeItPlayed.filter((control) => control.type === 'open')).toHaveLength(3);
+  return replacementOpen;
+}
+
 export function assertGaplessBoundaryCapture(expect, capture, expected) {
   expect(capture).toBeTruthy();
   const tolerance = Number(expected?.tolerance || 0);

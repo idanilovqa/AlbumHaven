@@ -139,6 +139,148 @@ def test_a_start_up_refusal_with_no_stored_rows_hands_the_replay_to_the_owner(mo
     assert "before editing tags" in app.library_state["last_error"]
 
 
+def test_a_library_change_during_start_up_readiness_hands_the_journal_to_the_owner(monkeypatch):
+    """Another writer's commit refuses the batch being replayed. Nothing is wrong with the library and nobody has to
+    do anything, so the status shows no error."""
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services import state
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    def conflict(_config, **_kwargs):
+        raise GalleryPublicationConflict("Library sources changed during scoped publication; retry reconciliation.")
+
+    requests = []
+    monkeypatch.setattr(state, "ensure_relation_projection_ready", conflict)
+    monkeypatch.setattr(scoped, "relation_reconciliation_plan", lambda _config: {"action": "replay"})
+    app = SimpleNamespace(config={}, library_state={}, logger=logging.getLogger("test"),
+                          relation_reconciliation=SimpleNamespace(request=lambda: requests.append(True)))
+
+    with pytest.raises(relations.RelationReconciliationRequired):
+        state.ensure_runtime_relation_projection_ready(app)
+
+    assert requests == [True]
+    assert app.library_state["relation_projection_rebuild_reason"] == "reconciliation_required"
+    assert not app.library_state.get("last_error") and "relation_projection_failure" not in app.library_state
+
+
+def test_a_library_change_never_turns_start_ups_own_proof_into_the_whole_library_backfill(monkeypatch):
+    """A library-wide change waits: start-up proves it itself, and the owner would run the backfill for it. So
+    start-up's own bounded retry proves it again."""
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services import state
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    def conflict(_config, **_kwargs):
+        raise GalleryPublicationConflict("Library sources changed")
+
+    requests = []
+    monkeypatch.setattr(state, "ensure_relation_projection_ready", conflict)
+    monkeypatch.setattr(scoped, "relation_reconciliation_plan", lambda _config: {"action": "backfill"})
+    app = SimpleNamespace(config={}, library_state={}, logger=logging.getLogger("test"),
+                          relation_reconciliation=SimpleNamespace(request=lambda: requests.append("backfill")),
+                          relation_startup_retry=SimpleNamespace(request=lambda: requests.append("start-up again")))
+
+    with pytest.raises(GalleryPublicationConflict):
+        state.ensure_runtime_relation_projection_ready(app)
+
+    assert requests == ["start-up again"]
+
+
+def test_a_library_change_during_the_queued_drain_hands_the_journal_to_the_owner(monkeypatch):
+    from music_app.services import gallery_projection_postgres, relation_reconciliation, scoped_relation_projection
+
+    def conflict(_config, **_kwargs):
+        raise gallery_projection_postgres.GalleryPublicationConflict("Library sources changed")
+
+    requests = []
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready", conflict)
+    monkeypatch.setattr(relation_reconciliation, "request_relation_reconciliation", requests.append)
+
+    assert gallery_projection_postgres.drain_journaled_relations({"made": "up"})["reconciliation_requested"]
+    assert requests == [{"made": "up"}]
+
+
+def test_a_library_change_whose_waiting_work_cannot_be_read_is_kept_as_start_ups_failure(monkeypatch):
+    """The next scan hands a recorded failure to start-up's own retry; without it nothing would run again."""
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services import state
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    def conflict(_config, **_kwargs):
+        raise GalleryPublicationConflict("Library sources changed")
+
+    def unreadable(_config):
+        raise OSError("no connection")
+
+    monkeypatch.setattr(state, "ensure_relation_projection_ready", conflict)
+    monkeypatch.setattr(scoped, "relation_reconciliation_plan", unreadable)
+    app = SimpleNamespace(config={}, library_state={}, logger=logging.getLogger("test"))
+
+    with pytest.raises(OSError):
+        state.ensure_runtime_relation_projection_ready(app)
+
+    assert app.library_state["relation_projection_rebuild_reason"] == "startup_rebuild_failed"
+    assert app.library_state["relation_projection_failure"] == "Library sources changed"
+
+
+def test_a_library_change_while_readiness_runs_again_is_replayed_too_after_a_wait():
+    """Readiness cannot hand it to this owner then: the owner is running."""
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    readiness, waits = [], []
+    owner = _owner([True, True], None, waits)
+
+    def reconciled():
+        readiness.append(True)
+        if len(readiness) == 1:
+            raise relations.RelationReconciliationRequired("Library sources changed") from GalleryPublicationConflict()
+
+    owner._reconciled = reconciled
+    owner._run()
+    assert readiness == [True, True] and waits == [30.0]
+
+
+@pytest.mark.parametrize(("outcomes", "entries", "expected_waits"), [
+    ([True, RuntimeError("busy"), True], ["failed", "recovered"], [30.0, 30.0]),
+    ([RuntimeError("busy"), True, RuntimeError("busy"), True], ["failed", "recovered"] * 2, [30.0, 30.0, 30.0]),
+], ids=["a failure after the library change", "a failure before it and one after it"])
+def test_a_library_change_during_readiness_hides_no_failure_from_the_log_history(outcomes, entries, expected_waits):
+    """One entry for each failing streak and one when it works again; a library change is no failure."""
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    readiness, waits, history, reported = [], [], [], []
+    owner = _owner(outcomes, None, waits)
+
+    def reconciled():
+        readiness.append(True)
+        if len(readiness) == 1:
+            raise relations.RelationReconciliationRequired("Library sources changed") from GalleryPublicationConflict()
+
+    owner._reconciled, owner._failed = reconciled, reported.append
+    owner._history = lambda event, _message: history.append(event)
+    owner._run()
+
+    assert history == entries
+    assert all("attempt 1 failed" in message for message in reported) and len(reported) == entries.count("failed")
+    assert waits == expected_waits
+
+
+def test_readiness_refused_for_another_reason_is_not_asked_again_for_ever():
+    """No stored relation rows to serve: asking again reads the same and changes nothing."""
+    readiness, waits = [], []
+    owner = _owner([True, True], None, waits)
+
+    def reconciled():
+        readiness.append(True)
+        raise relations.RelationReconciliationRequired("No stored relation rows")
+
+    owner._reconciled = reconciled
+    owner._stop.is_set = lambda: bool(waits)  # a wait already fails the test: never repeat for ever here
+    with pytest.raises(relations.RelationReconciliationRequired):
+        owner._run()
+    assert readiness == [True] and waits == []
+
+
 def test_a_parked_owner_is_never_requested_again_in_this_process():
     """No loop once parked: neither a later save's hand-over nor a readiness check runs it again."""
     from music_app.services import relation_reconciliation

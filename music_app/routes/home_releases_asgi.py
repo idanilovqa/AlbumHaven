@@ -22,6 +22,7 @@ from music_app.services.policy_asgi import _library_scope, allowed_actions_for_r
 from music_app.services.release_catalog import GENRES, PostgresReleaseCatalog
 from music_app.services.release_identity import release_identity_key
 from music_app.services.release_met_albums import look_up_facts
+from music_app.services.release_review_years import ask_for_year, year_can_be_asked, years_of
 from music_app.services.release_member_sites import (
     check_member_site, fetch_public_text, site_address, site_host,
 )
@@ -310,6 +311,41 @@ async def home_reviews(request: Request) -> JSONResponse:
     except Exception as error:
         return await _unavailable(error)
     return JSONResponse({"ok": True, **page}, headers=_NO_STORE)
+
+
+@router.get("/home/review-years")
+async def home_review_years(request: Request) -> JSONResponse:
+    """The older years this member asked for, with how far the read of each has come."""
+    try:
+        years = await run_in_threadpool(years_of, _catalog(request), request.state.current_actor.account_id)
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True, **years}, headers=_NO_STORE)
+
+
+@router.post("/home/review-years")
+async def ask_home_review_year(request: Request) -> JSONResponse:
+    """Asks for the reviews of an older year: one row and one waiting job, whatever the sites hold."""
+    year = (await _body(request)).get("year")
+    if not isinstance(year, int) or isinstance(year, bool) or not year_can_be_asked(year, date.today()):
+        return _invalid("invalid_review_year")
+    try:
+        state = await run_in_threadpool(
+            ask_for_year, request.app.state.config, _catalog(request), year, request.state.current_actor.account_id)
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True, "year": state}, headers=_NO_STORE)
+
+
+@router.delete("/home/review-years/{year:int}")
+async def forget_home_review_year(request: Request, year: int) -> JSONResponse:
+    if not 1990 <= year <= 2100:
+        return _invalid("invalid_review_year")
+    try:
+        await run_in_threadpool(_catalog(request).forget_review_year, year, request.state.current_actor.account_id)
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True}, headers=_NO_STORE)
 
 
 @router.get("/home/album-reviews")

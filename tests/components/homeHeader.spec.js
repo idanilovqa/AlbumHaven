@@ -363,6 +363,68 @@ test('a card name too long for its card wraps by whole words, never one letter a
   expect(lines).toEqual(['Uncomfortable/', 'Unlovable']);
 });
 
+test('an older year of reviews is asked for from the year list, is read in the background, and opens from its notification', async ({ page }) => {
+  await openHome(page, { width: 1660 });
+  const server = { asked: [], completeFrom: 2025, calls: [] };
+  await page.route(/home\.test\/home\/review-years/, (route) => {
+    const request = route.request(), method = request.method();
+    server.calls.push(`${method} ${new URL(request.url()).pathname}${method === 'POST' ? ` ${request.postData()}` : ''}`);
+    if (method === 'POST') server.asked = [{ year: request.postDataJSON().year, sites: 8, sites_read: 3, ready: false }];
+    if (method === 'DELETE') server.asked = [];
+    route.fulfill({ json: { ok: true, years: server.asked, first: 2000, complete_from: server.completeFrom } });
+  });
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<aside style="position:fixed;right:12px;bottom:12px;width:340px"><div class="cover-lookup-drawer-attention" id="released-albums-notice" hidden></div></aside>');
+    window.showToast = (text) => { window.toast = text; };
+  });
+  await page.addScriptTag({ content: read('static/js/runtime/released-albums-notice.js') });
+  await page.evaluate(() => startReleasedAlbumsNotice());
+  await page.getByRole('tab', { name: 'Reviews' }).click();
+  await expect(page.locator('.home-review-card')).toHaveCount(2);
+
+  await choose(page, 'Review year', 'An older year');
+  const older = page.getByRole('region', { name: 'Reviews of an older year' });
+  // The newest year that can be asked for, with its neighbours beside it; there is none later.
+  await expect(older.locator('strong')).toHaveText('2024');
+  await expect(older.locator('.home-review-older__beside')).toHaveText(['2023', '']);
+  await expect(older.getByRole('button', { name: 'A later year' })).toBeDisabled();
+  await expect(page.locator('.home-review-card')).toHaveCount(0);
+  await older.getByRole('button', { name: 'An earlier year' }).click();
+  await expect(older.locator('strong')).toHaveText('2023');
+  await expect(older.locator('.home-review-older__beside')).toHaveText(['2022', '2024']);
+  // The year stands large in the middle of its row, and the button says what it does.
+  const [year, find, row] = [await older.locator('strong').boundingBox(), await older.getByRole('button', { name: 'Find reviews of 2023' }).boundingBox(), await older.locator('.home-review-older__year').boundingBox()];
+  expect(Math.abs((year.x + year.width / 2) - (row.x + row.width / 2))).toBeLessThanOrEqual(2);
+  expect(find.y).toBeGreaterThan(year.y + year.height);
+  expect(find.width).toBeLessThan(260);
+
+  await older.getByRole('button', { name: 'Find reviews of 2023' }).click();
+  await expect(older.getByRole('status')).toContainText('3 of 8 have reached 2023');
+  await expect(older.getByRole('button', { name: /Find reviews/ })).toHaveCount(0);
+  expect(server.calls).toContain('POST /home/review-years {"year":2023}');
+  const notice = page.locator('#released-albums-notice');
+  await expect(notice.getByRole('button', { name: 'Reviews of 2023: Reading: 3 of 8 sites' })).toBeVisible();
+
+  // The sites are read: the panel and the card say so, and the card opens Reviews on that year.
+  server.asked = [{ year: 2023, sites: 8, sites_read: 8, ready: true }];
+  server.completeFrom = 2023;
+  await page.route(/home\.test\/home\/reviews/, (route) => {
+    const asked = new URL(route.request().url()).searchParams;
+    const review = id => ({ id, site: 'Louder', url: `https://example.test/${id}`, artist: 'Gypsum Quay', title: `Review ${id}`, verdict: '', score: null, date: `${id === 9 ? 2023 : 2026}-05-20`, image_url: '', release_id: id, album_key: '', release_date: '', added: false, more_sites: 0, genres: [] });
+    route.fulfill({ json: { ok: true, more: false, sites: [{ key: 'feed:Louder', name: 'Louder' }], years: [2026, 2025, 2023], reviews: asked.get('year') === '2023' ? [review(9)] : [review(1)] } });
+  });
+  await page.evaluate(() => refreshReviewYearsNotice());
+  await expect(older.getByRole('status')).toHaveText('The reviews of 2023 are here.');
+  await notice.getByRole('button', { name: 'Reviews of 2023: Reviews found' }).click();
+  await expect(page.getByRole('button', { name: 'Review year: 2023' })).toBeVisible();
+  await expect(page.locator('.home-review-card h3')).toHaveText(['Review 9']);
+  await expect(older).toHaveCount(0);
+
+  await notice.getByRole('button', { name: 'Dismiss notification' }).click();
+  await expect(notice).toBeHidden();
+  expect(server.calls.at(-1)).toBe('DELETE /home/review-years/2023');
+});
+
 test('a site switched off in Settings is no longer the chosen filter', async ({ page }) => {
   await openHome(page, { width: 1660 });
   await page.getByRole('tab', { name: 'Reviews' }).click();

@@ -28,6 +28,7 @@ from music_app.services.problematic_index import MAINTENANCE_JOB_KIND, run_maint
 from music_app.services.recent_lastfm import RECENT_LASTFM_JOB_KIND, run_recent_lastfm_job
 from music_app.services.release_covers import RELEASE_COVERS_JOB_KIND, run_release_covers_job
 from music_app.services.release_refresh import RELEASE_REFRESH_JOB_KIND, run_release_refresh_job
+from music_app.services.release_review_years import REVIEW_YEARS_JOB_KIND, run_review_years_job
 from music_app.services.worker_library import CANCEL_JOB_KIND as COVER_CANCEL_JOB_KIND
 from music_app.services.worker_library import REFRESH_JOB_KIND as COVER_REFRESH_JOB_KIND
 from music_app.services.worker_library import WATCHER_JOB_KIND as COVER_WATCHER_JOB_KIND
@@ -90,6 +91,8 @@ def register(registry: Registry) -> None:
     # retried, tomorrow's reads the same feeds). It and the covers below take minutes, so they share a lane without
     # the plays from Last.fm, which are due every few minutes.
     registry.add_kind(JobKind(RELEASE_REFRESH_JOB_KIND, "maintenance", run_release_refresh_job, max_attempts=1))
+    # An older year of reviews a member asked for: a batch of the sites' pages, then the next run.
+    registry.add_kind(JobKind(REVIEW_YEARS_JOB_KIND, "maintenance", run_review_years_job, max_attempts=1))
     # Their covers, round by round, so a card never waits for the site its cover lives on.
     registry.add_kind(JobKind(RELEASE_COVERS_JOB_KIND, "maintenance", run_release_covers_job, max_attempts=1))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.

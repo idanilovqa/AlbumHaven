@@ -3207,13 +3207,16 @@ function renderCoverLookupDrawer({
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
   // So does each wanted album that came out (released-albums-notice.js).
   const releasedCount = typeof getReleasedAlbumsCount === 'function' ? getReleasedAlbumsCount() : 0;
+  // And each older year of reviews a member asked for.
+  const reviewYearsCount = typeof getReviewYearsCount === 'function' ? getReviewYearsCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount + releasedCount;
+    : tasks.length) + attentionCount + releasedCount + reviewYearsCount;
   if (summary) {
     summary.textContent = [
       attentionCount ? 'Needs your attention' : '',
       releasedCount ? `${releasedCount} released` : '',
+      reviewYearsCount ? `${reviewYearsCount} review ${reviewYearsCount === 1 ? 'year' : 'years'}` : '',
       activeCount ? `${activeCount} active` : '',
       terminalCount ? `${terminalCount} finished` : '',
     ].filter(Boolean).join(' · ') || 'No activity';

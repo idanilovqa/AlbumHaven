@@ -78,9 +78,17 @@ class _Archive:
     def upsert_reviews(self, reviews):
         self.reviews += reviews
 
-    def save_archive_page(self, source, *, page, found, oldest, finished):
+    def save_archive_page(self, source, *, page, found, oldest, finished, last_page=False):
         self.pages.append((source, page))
-        self.states[source] = {"next_page": page + 1, "finished_at": TODAY if finished else None}
+        before = self.states.get(source, {}).get("oldest")
+        self.states[source] = {
+            "next_page": page + 1, "finished_at": TODAY if finished else None, "last_page_reached": last_page,
+            "oldest": min(filter(None, (before, oldest)), default=None), "failed_reads": 0,
+        }
+
+    def note_archive_failure(self, source):
+        state = self.states.setdefault(source, {})
+        state["failed_reads"] = state.get("failed_reads", 0) + 1
 
 
 def _only(monkeypatch, name, read):
@@ -117,6 +125,48 @@ def test_the_end_of_an_archive_is_kept_and_a_refusal_is_asked_again(monkeypatch,
     catalog = _Archive()
     read_archives(catalog, lambda url: url, TODAY, pause=lambda: None)
     assert catalog.pages == ([("NME Album Reviews", 1)] if finished else [])
+
+
+def test_a_year_asked_for_is_read_on_from_where_the_archive_stopped(monkeypatch):
+    """Owner, 2027-01-01: reviews of 2020 are found when asked for; what lies between is kept too."""
+    pages = {3: date(2024, 12, 1), 4: date(2021, 6, 1), 5: date(2020, 3, 1), 6: date(2019, 12, 1)}
+    _only(monkeypatch, "NME Album Reviews", lambda page: ([], {}, [_review(pages[page])]))
+    catalog = _Archive({"NME Album Reviews": {"next_page": 4, "finished_at": TODAY, "oldest": date(2024, 12, 1)}})
+    never = lambda _url: pytest.fail("a read archive is not read again")  # noqa: E731
+    assert read_archives(catalog, never, TODAY, pause=lambda: None) == 0
+    assert release_review_archives.year_progress(catalog.states, 2020) == {"year": 2020, "sites": 1, "sites_read": 0, "ready": False}
+    assert read_archives(catalog, lambda url: url, TODAY, pause=lambda: None, oldest=date(2020, 1, 1)) == 2
+    assert catalog.pages == [("NME Album Reviews", 4), ("NME Album Reviews", 5), ("NME Album Reviews", 6)]
+    assert [review.posted for review in catalog.reviews] == [date(2021, 6, 1), date(2020, 3, 1)]
+    assert release_review_archives.year_progress(catalog.states, 2020)["ready"] is True
+    assert read_archives(catalog, never, TODAY, pause=lambda: None, oldest=date(2020, 1, 1)) == 0
+    assert release_review_archives.year_progress(catalog.states, 2019)["ready"] is False
+
+
+def test_a_site_that_keeps_failing_does_not_hold_a_year_up(monkeypatch):
+    def read(_page):
+        raise urllib.error.HTTPError("u", 503, "", {}, io.BytesIO())
+    _only(monkeypatch, "NME Album Reviews", read)
+    catalog, asked = _Archive(), []
+    for _run in range(7):
+        read_archives(catalog, lambda url: asked.append(url) or url, TODAY, pause=lambda: None, oldest=date(2020, 1, 1))
+    assert len(asked) == 5 and catalog.pages == []
+    assert release_review_archives.year_progress(catalog.states, 2020)["ready"] is True
+
+
+def test_the_last_page_of_a_site_ends_it_for_every_year(monkeypatch):
+    _only(monkeypatch, "NME Album Reviews", lambda _page: ([], {}, []))
+    catalog = _Archive()
+    read_archives(catalog, lambda url: url, TODAY, pause=lambda: None)
+    assert catalog.pages == [("NME Album Reviews", 1)]
+    assert release_review_archives.year_progress(catalog.states, 2005)["ready"] is True
+
+
+def test_a_site_is_left_alone_after_far_more_pages_than_its_years_can_hold():
+    assert release_review_archives.page_limit(date(2025, 1, 1)) == 400
+    assert release_review_archives.page_limit(date(2020, 1, 1)) == 400 + 5 * 250
+    assert release_review_archives.site_is_read({"next_page": 1651, "oldest": date(2022, 1, 1)}, date(2020, 1, 1))
+    assert not release_review_archives.site_is_read({"next_page": 401, "oldest": date(2022, 1, 1)}, date(2020, 1, 1))
 
 
 def test_every_archive_belongs_to_a_feed():

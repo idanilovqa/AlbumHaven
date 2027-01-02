@@ -628,3 +628,27 @@ def test_a_wanted_album_that_comes_out_is_announced_until_dismissed(catalog, own
     assert catalog.released_albums(library, owned["other"], soon) == [], "the notice is for whoever wants it"
     catalog.dismiss_released_album(ids["Soon"], library, account)
     assert catalog.released_albums(library, account, soon) == []
+
+
+def test_a_year_of_reviews_is_asked_for_by_a_member_and_a_failing_site_is_counted(catalog, owned):
+    """0928: each member's own years; a site's failed reads in a row end with its next answer."""
+    account, other = owned["adder"], owned["other"]
+    source = f"Archive {owned['artist']}"
+    catalog.ask_review_year(2020, account)
+    catalog.ask_review_year(2020, account)
+    catalog.ask_review_year(2018, other)
+    assert catalog.review_years_asked(account) == [2020]
+    assert {2018, 2020} <= set(catalog.review_years_asked())
+    catalog.forget_review_year(2020, account)
+    assert catalog.review_years_asked(account) == [] and catalog.review_years_asked(other) == [2018]
+    catalog.forget_review_year(2018, other)
+
+    catalog.note_archive_failure(source)
+    catalog.note_archive_failure(source)
+    assert catalog.archive_states()[source]["failed_reads"] == 2
+    catalog.save_archive_page(source, page=3, found=0, oldest=date(2021, 5, 1), finished=False)
+    state = catalog.archive_states()[source]
+    assert (state["failed_reads"], state["next_page"], state["last_page_reached"]) == (0, 4, False)
+    catalog.save_archive_page(source, page=4, found=0, oldest=None, finished=True, last_page=True)
+    state = catalog.archive_states()[source]
+    assert (state["oldest"], state["last_page_reached"]) == (date(2021, 5, 1), True)

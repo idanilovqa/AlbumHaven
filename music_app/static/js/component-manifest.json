@@ -1935,7 +1935,8 @@
         "js/runtime/home-releases.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
-        "js/runtime/release-countdown.js"
+        "js/runtime/release-countdown.js",
+        "js/runtime/released-albums-notice.js"
       ],
       "hostReads": []
     },
@@ -1945,6 +1946,7 @@
         "js/runtime/album-artbox.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/home-releases.js",
+        "js/runtime/home-reviews.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/track-modal-lightbox-helpers.js"
@@ -1971,6 +1973,7 @@
       "requires": [
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/home-releases.js",
+        "js/runtime/home-reviews.js",
         "js/runtime/in-page-tabs.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/release-sites.js",

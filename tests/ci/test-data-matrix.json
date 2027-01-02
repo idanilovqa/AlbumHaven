@@ -77360,6 +77360,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "an older year of reviews is asked for from the year list, is read in the background, and opens from its notification",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-reviews-older-year-asked-for"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
     "case": "stacked_bar shows source labels beside the album type",
     "profile": null,

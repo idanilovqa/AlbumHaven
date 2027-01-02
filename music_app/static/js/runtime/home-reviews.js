@@ -10,8 +10,78 @@ const HOME_SEARCH_DELAY_MS = 250;
 function homeReviewSiteChoices() {
   return [['', 'All sites'], ...homeReleasesState.reviews.sites.map(site => [site.key, site.name])];
 }
+// The years every site is read back to, then "An older year": its reviews are found when asked for (owner, 2027-01-01).
+const HOME_REVIEW_OLDER = 'older';
+// What this member asked for and how far each year has come; released-albums-notice.js keeps it current.
+const reviewYearsNotice = { years: [], first: 2000, completeFrom: 2025, timer: 0 };
+function askedReviewYear(year) {
+  return reviewYearsNotice.years.find(asked => Number(asked.year) === Number(year)) || null;
+}
 function homeReviewYearChoices() {
-  return [['', 'All years'], ...homeReleasesState.reviews.years.map(year => [String(year), String(year)])];
+  const { first, completeFrom } = reviewYearsNotice;
+  const years = homeReleasesState.reviews.years.filter(year => Number(year) >= completeFrom);
+  const older = completeFrom > first ? [{ key: HOME_REVIEW_OLDER, label: 'An older year', icon: 'hourglass' }] : [];
+  return [['', 'All years'], ...years.map(year => [String(year), String(year)]), ...older];
+}
+// The year on the dial: one that can be asked for, or the asked one until its reviews are opened.
+function olderReviewYear() {
+  const { first, completeFrom } = reviewYearsNotice;
+  const chosen = Number(homeReleasesState.reviews.older) || completeFrom - 1;
+  return askedReviewYear(chosen) ? chosen : Math.max(first, Math.min(completeFrom - 1, chosen));
+}
+function buildOlderReviewYearHtml() {
+  const year = olderReviewYear(), asked = askedReviewYear(year);
+  const { first, completeFrom } = reviewYearsNotice;
+  const step = (by, icon, label) => ButtonComponent.renderActionButton({
+    icon, presentation: 'bare', ariaLabel: label, title: label, className: 'home-review-older__step',
+    disabled: year + by < first || year + by >= completeFrom, attributes: { 'data-home-review-older-step': String(by) },
+  });
+  const state = !asked
+    ? `<p class="home-review-older__state">Album Haven reads the review sites' older pages in the background, back to ${year}. This takes a while. A notification tells you when the reviews are here.</p>${ButtonComponent.renderButton({ icon: 'search', label: `Find reviews of ${year}`, attributes: { 'data-home-review-older-find': String(year) } })}`
+    : asked.ready
+      ? `<p class="home-review-older__state" role="status">The reviews of ${year} are here.</p>${ButtonComponent.renderButton({ icon: 'calendar', label: `Show reviews of ${year}`, attributes: { 'data-home-review-older-show': String(year) } })}`
+      : `<p class="home-review-older__state" role="status">Reading the sites' older pages: ${Number(asked.sites_read)} of ${Number(asked.sites)} have reached ${year}. A notification tells you when the reviews are here.</p><span class="home-review-older__meter" aria-hidden="true"><span style="width:${Math.round(100 * Number(asked.sites_read) / Math.max(1, Number(asked.sites)))}%"></span></span>`;
+  const beside = by => `<span class="home-review-older__beside" aria-hidden="true">${year + by >= first && year + by < completeFrom ? year + by : ''}</span>`;
+  return `<section class="home-review-older" aria-label="Reviews of an older year"><div class="home-review-older__year">${step(-1, 'previous', 'An earlier year')}${beside(-1)}<strong aria-live="polite">${year}</strong>${beside(1)}${step(1, 'next', 'A later year')}</div>${state}</section>`;
+}
+// Drawn again when what is known of the asked years changes (released-albums-notice.js).
+function renderOlderReviewYear() {
+  if (homeReleasesState.reviews.year === HOME_REVIEW_OLDER && homeReleasesState.section === 'reviews') renderHomeReviews();
+}
+function handleOlderReviewYearClick(target) {
+  const section = homeReleasesState.reviews;
+  const step = target.closest('[data-home-review-older-step]');
+  if (step) { section.older = olderReviewYear() + Number(step.dataset.homeReviewOlderStep); renderHomeReviews(); return true; }
+  const find = target.closest('[data-home-review-older-find]');
+  if (find) {
+    section.older = Number(find.dataset.homeReviewOlderFind);
+    ButtonComponent.setBusy(find, true);
+    void askForReviewYear(section.older);
+    return true;
+  }
+  const show = target.closest('[data-home-review-older-show]');
+  if (show) { openHomeReviewsOfYear(Number(show.dataset.homeReviewOlderShow)); return true; }
+  return false;
+}
+// Reviews on one year, from a notification or the older year's own panel.
+function openHomeReviewsOfYear(year) {
+  const section = homeReleasesState.reviews;
+  Object.assign(section, { year: String(year), query: '', site: '', reviews: null, status: 'idle' });
+  homeReleasesState.section = 'reviews';
+  if (!homeReleasesState.shown) {
+    document.querySelector('[data-sidebar-all-artists="1"][data-library-home="1"]')?.click();
+    return;
+  }
+  const search = document.getElementById('home-search-reviews');
+  if (search) search.value = '';
+  const tab = document.querySelector('#mobile-recents-navigation [data-in-page-tab="reviews"]');
+  if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+  else void loadHomeReviews();
+}
+// The tab strip follows a section chosen from outside it, once Home is on screen.
+function syncHomeSectionTab() {
+  const tab = document.querySelector(`#mobile-recents-navigation [data-in-page-tab="${homeReleasesState.section}"]`);
+  if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
 }
 
 // The shared search field (partials/search-input.html) at the size of the header's small controls. Empty, it is only its
@@ -68,6 +138,11 @@ function renderHomeReviews() {
   if (!panel) return;
   const { reviews, status, more, query, site, year } = homeReleasesState.reviews;
   stopReleaseCountdownTimer();
+  if (year === HOME_REVIEW_OLDER) {
+    countHomeAlbums('reviews', []);
+    panel.innerHTML = buildOlderReviewYearHtml();
+    return;
+  }
   countHomeAlbums('reviews', reviews);
   if (!reviews?.length) {
     panel.innerHTML = buildHomeStatusHtml(reviews ? 'empty' : status, query || site || year ? 'No reviews match.' : 'No reviews yet.');
@@ -83,6 +158,11 @@ function renderHomeReviews() {
 async function loadHomeReviews({ more = false } = {}) {
   const section = homeReleasesState.reviews;
   const request = ++section.request;
+  if (section.year === HOME_REVIEW_OLDER) {
+    section.status = 'ready';
+    renderHomeReviews();
+    return;
+  }
   section.status = 'loading';
   if (!section.reviews) renderHomeReviews();
   const offset = more ? section.reviews.length : 0;
@@ -98,6 +178,8 @@ async function loadHomeReviews({ more = false } = {}) {
     section.more = payload.more === true;
     if (Array.isArray(payload.sites)) {
       Object.assign(section, { sites: payload.sites, years: payload.years || [] });
+      // A year opened from its notification is named on the dropdown once it is among the choices.
+      if (homeReleasesState.dropdownsDefined) refreshExtendedDropdown('home-review-year');
       // A site switched off in Settings, or a year without reviews, is no longer a choice: back to all (owner, 2027-01-01).
       const gone = [['site', 'home-review-site', homeReviewSiteChoices()], ['year', 'home-review-year', homeReviewYearChoices()]]
         .filter(([field, , choices]) => section[field] && !choices.some(([key]) => key === section[field]));

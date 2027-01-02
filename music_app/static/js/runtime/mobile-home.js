@@ -68,6 +68,8 @@ function syncMobileHome() {
       bar.querySelector('[data-artist-info-trigger]')?.remove();
       // The header holds its controls only now: they are fitted to it.
       keepHomeSearchInView();
+      // A section chosen from outside Home (a notification) is the tab shown.
+      if (typeof syncHomeSectionTab === 'function') syncHomeSectionTab();
     }
   }
   if (!show) showMobileGalleryPinchHint();

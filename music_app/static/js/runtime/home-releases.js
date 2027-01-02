@@ -753,6 +753,7 @@ function handleHomeReleasesClick(event) {
     return;
   }
   if (target.closest('[data-home-reviews-more]')) { void loadHomeReviews({ more: true }); return; }
+  if (target.closest('.home-review-older') && handleOlderReviewYearClick(target)) return;
   const album = target.closest('[data-home-album-card]');
   if (album) {
     // A review's or a shop's album: a link keeps its own address, a review card opens from anywhere, a shop's row

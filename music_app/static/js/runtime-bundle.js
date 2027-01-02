@@ -51716,13 +51716,16 @@ function renderCoverLookupDrawer({
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
 
   const releasedCount = typeof getReleasedAlbumsCount === 'function' ? getReleasedAlbumsCount() : 0;
+
+  const reviewYearsCount = typeof getReviewYearsCount === 'function' ? getReviewYearsCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount + releasedCount;
+    : tasks.length) + attentionCount + releasedCount + reviewYearsCount;
   if (summary) {
     summary.textContent = [
       attentionCount ? 'Needs your attention' : '',
       releasedCount ? `${releasedCount} released` : '',
+      reviewYearsCount ? `${reviewYearsCount} review ${reviewYearsCount === 1 ? 'year' : 'years'}` : '',
       activeCount ? `${activeCount} active` : '',
       terminalCount ? `${terminalCount} finished` : '',
     ].filter(Boolean).join(' · ') || 'No activity';
@@ -78928,6 +78931,7 @@ function handleHomeReleasesClick(event) {
     return;
   }
   if (target.closest('[data-home-reviews-more]')) { void loadHomeReviews({ more: true }); return; }
+  if (target.closest('.home-review-older') && handleOlderReviewYearClick(target)) return;
   const album = target.closest('[data-home-album-card]');
   if (album) {
 
@@ -79167,8 +79171,78 @@ const HOME_SEARCH_DELAY_MS = 250;
 function homeReviewSiteChoices() {
   return [['', 'All sites'], ...homeReleasesState.reviews.sites.map(site => [site.key, site.name])];
 }
+
+const HOME_REVIEW_OLDER = 'older';
+
+const reviewYearsNotice = { years: [], first: 2000, completeFrom: 2025, timer: 0 };
+function askedReviewYear(year) {
+  return reviewYearsNotice.years.find(asked => Number(asked.year) === Number(year)) || null;
+}
 function homeReviewYearChoices() {
-  return [['', 'All years'], ...homeReleasesState.reviews.years.map(year => [String(year), String(year)])];
+  const { first, completeFrom } = reviewYearsNotice;
+  const years = homeReleasesState.reviews.years.filter(year => Number(year) >= completeFrom);
+  const older = completeFrom > first ? [{ key: HOME_REVIEW_OLDER, label: 'An older year', icon: 'hourglass' }] : [];
+  return [['', 'All years'], ...years.map(year => [String(year), String(year)]), ...older];
+}
+
+function olderReviewYear() {
+  const { first, completeFrom } = reviewYearsNotice;
+  const chosen = Number(homeReleasesState.reviews.older) || completeFrom - 1;
+  return askedReviewYear(chosen) ? chosen : Math.max(first, Math.min(completeFrom - 1, chosen));
+}
+function buildOlderReviewYearHtml() {
+  const year = olderReviewYear(), asked = askedReviewYear(year);
+  const { first, completeFrom } = reviewYearsNotice;
+  const step = (by, icon, label) => ButtonComponent.renderActionButton({
+    icon, presentation: 'bare', ariaLabel: label, title: label, className: 'home-review-older__step',
+    disabled: year + by < first || year + by >= completeFrom, attributes: { 'data-home-review-older-step': String(by) },
+  });
+  const state = !asked
+    ? `<p class="home-review-older__state">Album Haven reads the review sites' older pages in the background, back to ${year}. This takes a while. A notification tells you when the reviews are here.</p>${ButtonComponent.renderButton({ icon: 'search', label: `Find reviews of ${year}`, attributes: { 'data-home-review-older-find': String(year) } })}`
+    : asked.ready
+      ? `<p class="home-review-older__state" role="status">The reviews of ${year} are here.</p>${ButtonComponent.renderButton({ icon: 'calendar', label: `Show reviews of ${year}`, attributes: { 'data-home-review-older-show': String(year) } })}`
+      : `<p class="home-review-older__state" role="status">Reading the sites' older pages: ${Number(asked.sites_read)} of ${Number(asked.sites)} have reached ${year}. A notification tells you when the reviews are here.</p><span class="home-review-older__meter" aria-hidden="true"><span style="width:${Math.round(100 * Number(asked.sites_read) / Math.max(1, Number(asked.sites)))}%"></span></span>`;
+  const beside = by => `<span class="home-review-older__beside" aria-hidden="true">${year + by >= first && year + by < completeFrom ? year + by : ''}</span>`;
+  return `<section class="home-review-older" aria-label="Reviews of an older year"><div class="home-review-older__year">${step(-1, 'previous', 'An earlier year')}${beside(-1)}<strong aria-live="polite">${year}</strong>${beside(1)}${step(1, 'next', 'A later year')}</div>${state}</section>`;
+}
+
+function renderOlderReviewYear() {
+  if (homeReleasesState.reviews.year === HOME_REVIEW_OLDER && homeReleasesState.section === 'reviews') renderHomeReviews();
+}
+function handleOlderReviewYearClick(target) {
+  const section = homeReleasesState.reviews;
+  const step = target.closest('[data-home-review-older-step]');
+  if (step) { section.older = olderReviewYear() + Number(step.dataset.homeReviewOlderStep); renderHomeReviews(); return true; }
+  const find = target.closest('[data-home-review-older-find]');
+  if (find) {
+    section.older = Number(find.dataset.homeReviewOlderFind);
+    ButtonComponent.setBusy(find, true);
+    void askForReviewYear(section.older);
+    return true;
+  }
+  const show = target.closest('[data-home-review-older-show]');
+  if (show) { openHomeReviewsOfYear(Number(show.dataset.homeReviewOlderShow)); return true; }
+  return false;
+}
+
+function openHomeReviewsOfYear(year) {
+  const section = homeReleasesState.reviews;
+  Object.assign(section, { year: String(year), query: '', site: '', reviews: null, status: 'idle' });
+  homeReleasesState.section = 'reviews';
+  if (!homeReleasesState.shown) {
+    document.querySelector('[data-sidebar-all-artists="1"][data-library-home="1"]')?.click();
+    return;
+  }
+  const search = document.getElementById('home-search-reviews');
+  if (search) search.value = '';
+  const tab = document.querySelector('#mobile-recents-navigation [data-in-page-tab="reviews"]');
+  if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+  else void loadHomeReviews();
+}
+
+function syncHomeSectionTab() {
+  const tab = document.querySelector(`#mobile-recents-navigation [data-in-page-tab="${homeReleasesState.section}"]`);
+  if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
 }
 
 
@@ -79225,6 +79299,11 @@ function renderHomeReviews() {
   if (!panel) return;
   const { reviews, status, more, query, site, year } = homeReleasesState.reviews;
   stopReleaseCountdownTimer();
+  if (year === HOME_REVIEW_OLDER) {
+    countHomeAlbums('reviews', []);
+    panel.innerHTML = buildOlderReviewYearHtml();
+    return;
+  }
   countHomeAlbums('reviews', reviews);
   if (!reviews?.length) {
     panel.innerHTML = buildHomeStatusHtml(reviews ? 'empty' : status, query || site || year ? 'No reviews match.' : 'No reviews yet.');
@@ -79240,6 +79319,11 @@ function renderHomeReviews() {
 async function loadHomeReviews({ more = false } = {}) {
   const section = homeReleasesState.reviews;
   const request = ++section.request;
+  if (section.year === HOME_REVIEW_OLDER) {
+    section.status = 'ready';
+    renderHomeReviews();
+    return;
+  }
   section.status = 'loading';
   if (!section.reviews) renderHomeReviews();
   const offset = more ? section.reviews.length : 0;
@@ -79255,6 +79339,8 @@ async function loadHomeReviews({ more = false } = {}) {
     section.more = payload.more === true;
     if (Array.isArray(payload.sites)) {
       Object.assign(section, { sites: payload.sites, years: payload.years || [] });
+
+      if (homeReleasesState.dropdownsDefined) refreshExtendedDropdown('home-review-year');
 
       const gone = [['site', 'home-review-site', homeReviewSiteChoices()], ['year', 'home-review-year', homeReviewYearChoices()]]
         .filter(([field, , choices]) => section[field] && !choices.some(([key]) => key === section[field]));
@@ -79375,7 +79461,71 @@ async function loadAlbumDetailsReviews(artist, title) {
 
 
 
+
+
+
+
 const releasedAlbumsNotice = { albums: [], timer: 0, started: false };
+const REVIEW_YEARS_POLL_MS = 60000;
+
+function getReviewYearsCount() {
+  return reviewYearsNotice.years.length;
+}
+function reviewYearStateText(asked) {
+  return asked.ready ? 'Reviews found' : `Reading: ${Number(asked.sites_read)} of ${Number(asked.sites)} sites`;
+}
+function buildReviewYearNoticeHtml(asked) {
+  const year = Number(asked.year), state = asked.ready ? 'is-completed' : 'is-running';
+  return `<div class="cover-lookup-task-card ${state}">
+    <div class="cover-lookup-task-open" role="button" tabindex="0" data-review-year="${year}" aria-label="${escapeHtml(`Reviews of ${year}: ${reviewYearStateText(asked)}`)}">
+      <span class="cover-lookup-task-cover review-year-notice__year" aria-hidden="true">${year}</span>
+      <span class="cover-lookup-task-copy">
+        <span class="cover-lookup-task-title">Reviews of ${year}</span>
+        <span class="cover-lookup-task-byline">${asked.ready ? 'Open them in Home' : 'Older pages of the review sites'}</span>
+        <span class="cover-lookup-task-meta"><span class="cover-lookup-task-status-label ${state}">${escapeHtml(reviewYearStateText(asked))}</span></span>
+      </span>
+    </div>
+    <div class="cover-lookup-task-actions">${ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Dismiss notification', title: 'Dismiss notification', className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-review-year': String(year) } })}</div>
+  </div>`;
+}
+function keepReviewYears(payload) {
+  reviewYearsNotice.years = Array.isArray(payload.years) ? payload.years : [];
+  if (Number(payload.first)) reviewYearsNotice.first = Number(payload.first);
+  if (Number(payload.complete_from)) reviewYearsNotice.completeFrom = Number(payload.complete_from);
+  renderReleasedAlbumsNotice();
+  if (typeof renderOlderReviewYear === 'function') renderOlderReviewYear();
+}
+async function refreshReviewYearsNotice() {
+  clearTimeout(reviewYearsNotice.timer);
+  reviewYearsNotice.timer = 0;
+  try {
+    keepReviewYears(await fetchHomeJson('/home/review-years'));
+  } catch (error) {
+    console.warn('[AlbumHaven][Releases] The review years could not be read.', error);
+  }
+
+  if (reviewYearsNotice.years.some(asked => !asked.ready)) reviewYearsNotice.timer = setTimeout(refreshReviewYearsNotice, REVIEW_YEARS_POLL_MS);
+}
+async function askForReviewYear(year) {
+  try {
+    await fetchHomeJson('/home/review-years', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ year: Number(year) }) });
+    await refreshReviewYearsNotice();
+  } catch (_error) {
+    showToast(`The reviews of ${Number(year)} could not be asked for.`, 'error', 2800);
+  }
+}
+async function dismissReviewYear(year) {
+  const before = reviewYearsNotice.years;
+  reviewYearsNotice.years = before.filter(asked => Number(asked.year) !== year);
+  renderReleasedAlbumsNotice();
+  try {
+    await fetchHomeJson(`/home/review-years/${year}`, { method: 'DELETE' });
+  } catch (_error) {
+    reviewYearsNotice.years = before;
+    renderReleasedAlbumsNotice();
+    showToast('The notification could not be dismissed.', 'error', 2800);
+  }
+}
 
 function getReleasedAlbumsCount() {
   return releasedAlbumsNotice.albums.length;
@@ -79404,8 +79554,8 @@ function buildReleasedAlbumNoticeHtml(album) {
 function renderReleasedAlbumsNotice() {
   const slot = document.getElementById('released-albums-notice');
   if (!slot) return;
-  slot.innerHTML = releasedAlbumsNotice.albums.map(buildReleasedAlbumNoticeHtml).join('');
-  slot.hidden = !releasedAlbumsNotice.albums.length;
+  slot.innerHTML = reviewYearsNotice.years.map(buildReviewYearNoticeHtml).join('') + releasedAlbumsNotice.albums.map(buildReleasedAlbumNoticeHtml).join('');
+  slot.hidden = !releasedAlbumsNotice.albums.length && !reviewYearsNotice.years.length;
   if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
 }
 
@@ -79440,6 +79590,10 @@ async function dismissReleasedAlbum(id) {
 function handleReleasedAlbumsClick(event) {
   const dismiss = event.target?.closest?.('[data-dismiss-released-album]');
   if (dismiss) { void dismissReleasedAlbum(Number(dismiss.dataset.dismissReleasedAlbum)); return; }
+  const dismissYear = event.target?.closest?.('[data-dismiss-review-year]');
+  if (dismissYear) { void dismissReviewYear(Number(dismissYear.dataset.dismissReviewYear)); return; }
+  const year = event.target?.closest?.('[data-review-year]');
+  if (year) { openHomeReviewsOfYear(Number(year.dataset.reviewYear)); return; }
   const open = event.target?.closest?.('[data-released-album]');
   const album = open && releasedAlbumsNotice.albums.find(candidate => Number(candidate.id) === Number(open.dataset.releasedAlbum));
   if (!album) return;
@@ -79455,11 +79609,12 @@ function startReleasedAlbumsNotice() {
   releasedAlbumsNotice.started = true;
   slot.addEventListener('click', handleReleasedAlbumsClick);
   slot.addEventListener('keydown', (event) => {
-    if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches?.('[data-released-album]')) return;
+    if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches?.('[data-released-album], [data-review-year]')) return;
     event.preventDefault();
     handleReleasedAlbumsClick(event);
   });
   void refreshReleasedAlbumsNotice();
+  void refreshReviewYearsNotice();
 }
 
 // END js/runtime/released-albums-notice.js
@@ -79748,6 +79903,8 @@ function syncMobileHome() {
       bar.querySelector('[data-artist-info-trigger]')?.remove();
 
       keepHomeSearchInView();
+
+      if (typeof syncHomeSectionTab === 'function') syncHomeSectionTab();
     }
   }
   if (!show) showMobileGalleryPinchHint();

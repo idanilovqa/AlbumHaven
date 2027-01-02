@@ -827,17 +827,52 @@ class PostgresReleaseCatalog:
             rows = connection.execute("select * from integration.release_review_archives").fetchall()
         return {row["source"]: dict(row) for row in rows}
 
-    def save_archive_page(self, source: str, *, page: int, found: int, oldest: date | None, finished: bool) -> None:
+    def save_archive_page(
+        self, source: str, *, page: int, found: int, oldest: date | None, finished: bool, last_page: bool = False,
+    ) -> None:
         with self._connection() as connection:
             connection.execute(
                 """insert into integration.release_review_archives as archive
-                     (source, next_page, pages_read, reviews_found, oldest, finished_at)
-                   values (%(source)s, %(page)s + 1, 1, %(found)s, %(oldest)s, case when %(finished)s then now() end)
+                     (source, next_page, pages_read, reviews_found, oldest, finished_at, last_page_reached)
+                   values (%(source)s, %(page)s + 1, 1, %(found)s, %(oldest)s, case when %(finished)s then now() end,
+                           %(last_page)s)
                    on conflict (source) do update set
                      next_page = excluded.next_page, pages_read = archive.pages_read + 1,
                      reviews_found = archive.reviews_found + excluded.reviews_found,
-                     oldest = least(archive.oldest, excluded.oldest), finished_at = excluded.finished_at, updated_at = now()""",
-                {"source": source, "page": page, "found": found, "oldest": oldest, "finished": finished})
+                     oldest = least(archive.oldest, excluded.oldest), finished_at = excluded.finished_at,
+                     last_page_reached = excluded.last_page_reached, failed_reads = 0, updated_at = now()""",
+                {"source": source, "page": page, "found": found, "oldest": oldest, "finished": finished,
+                 "last_page": last_page})
+
+    def note_archive_failure(self, source: str) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """insert into integration.release_review_archives as archive (source, failed_reads) values (%s, 1)
+                   on conflict (source) do update set failed_reads = least(archive.failed_reads + 1, 1000), updated_at = now()""",
+                (source,))
+
+    # --- an older year of reviews, asked for by a member (0928) ------------------------------------------------
+
+    def ask_review_year(self, year: int, account_id: int) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "insert into integration.release_review_year_requests (year, account_id) values (%s, %s)"
+                " on conflict do nothing", (year, account_id))
+
+    def review_years_asked(self, account_id: int | None = None) -> list[int]:
+        """The years asked for: one member's, or everyone's (a handful of rows either way)."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select distinct year from integration.release_review_year_requests"
+                " where %(account_id)s::bigint is null or account_id = %(account_id)s order by year desc limit 100",
+                {"account_id": account_id}).fetchall()
+        return [int(row["year"]) for row in rows]
+
+    def forget_review_year(self, year: int, account_id: int) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "delete from integration.release_review_year_requests where account_id = %s and year = %s",
+                (account_id, year))
 
     # --- albums known only from a shop or a review -------------------------------------------------------------
 

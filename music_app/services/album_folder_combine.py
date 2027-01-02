@@ -443,7 +443,10 @@ class AlbumFolderCombineService:
 
     def _sources(self, library_id: int, album_key: str, keep_ref: object) -> tuple[list, int]:
         detail = self._load_detail(album_key) or {}
-        sources = [source for source in detail.get("folder_sources") or () if isinstance(source, Mapping)]
+        # The listed tracks name no album or artist: the album's own, for the rows of a rating choice.
+        named = {"album": detail.get("name"), "album_artist": detail.get("album_artist")}
+        sources = [{**source, "tracks": [{**named, **track} for track in source.get("tracks") or ()]}
+                   for source in detail.get("folder_sources") or () if isinstance(source, Mapping)]
         keep = next((index for index, source in enumerate(sources) if self._references.matches(
             keep_ref, library_id=library_id, album_key=album_key,
             paths=[track.get("path") for track in source.get("tracks") or ()])), None)

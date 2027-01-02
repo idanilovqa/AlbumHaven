@@ -52,6 +52,17 @@ def test_the_detail_lists_each_album_folder_with_its_tracks_for_combine():
         ["N:/Elsewhere/Album/02.flac", "N:/Elsewhere/Album/04.flac", "N:/Elsewhere/Album/CD2/01.flac"]]
 
 
+def test_the_detail_gives_each_folders_files_their_own_album_rating_for_combine():
+    """The album's tracks carry no rating; its files' entries do. Combine compares the folders' ratings."""
+    from music_app.services.library_browse_postgres import _problematic_album_detail_payload
+    from music_app.services.rating_choice import copies_of_one_album
+
+    entries = [{**track, "album_rating": 4 if track["path"].startswith("M:") else 9} for track in SPLIT]
+    sources = _problematic_album_detail_payload(_album(SPLIT, _file_entries=entries))["folder_sources"]
+    assert [[track["album_rating"] for track in source["tracks"]] for source in sources] == [[4, 4], [9, 9]]
+    assert [copy["rating"] for copy in copies_of_one_album(sources)] == [4, 9]
+
+
 def test_an_album_in_one_folder_has_no_folder_sources():
     from music_app.services.library_browse_postgres import _problematic_album_detail_payload
 

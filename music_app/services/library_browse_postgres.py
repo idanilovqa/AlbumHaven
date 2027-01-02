@@ -8506,7 +8506,12 @@ def _album_folder_sources(album: Mapping[str, object]) -> list[dict[str, object]
     if len(set(folders.values())) < 2:  # Nearly every album: its songs' titles and lengths are not compared.
         return []
     groups = album_folder_groups({**track, "folder": folders[parent]} for parent, track in zip(parents, tracks))
-    return folder_sources(tracks, groups) if len(groups) >= 2 else []
+    if len(groups) < 2:
+        return []
+    # Each file's own album rating, as its tags carry it: Combine asks which to keep where the folders differ.
+    ratings = {str(entry.get("path") or ""): entry.get("album_rating")
+               for entry in album.get("_file_entries") or () if isinstance(entry, Mapping)}
+    return folder_sources([{**track, "album_rating": ratings.get(str(track["path"]))} for track in tracks], groups)
 
 
 def _album_in_multiple_folders(album: Mapping[str, object]) -> bool:

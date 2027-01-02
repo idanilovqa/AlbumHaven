@@ -14,8 +14,9 @@ keeps its id when its key changes in place).
 - Ratings. The bonus album's row keeps everything it holds (album and disc ratings among it) for as long as the
   row exists; the join only copies its album rating to a main album that holds none for that account
   (``carried``), and shows its cover on the main album when that one was chosen in the app and the main album's
-  was not, or when the main album has none (COVER_ON_BONUS_JOIN_SQL). No cover is marked chosen by it, and the main
-  album shows its own again when the join is no longer applied. When the join is no longer applied, that copy leaves the main album if it is unchanged and the
+  was not, or when the main album has none (COVER_ON_BONUS_JOIN_SQL); where both were chosen in the app, the main
+  album shows both (album_bonus_join_covers). No cover is marked chosen by it, no cover holds a join apart, and
+  the main album shows its own again when the join is no longer applied. When the join is no longer applied, that copy leaves the main album if it is unchanged and the
   bonus row still holds the original. A bonus row left without a song is then: retired into the one album all
   its songs are on (its ratings follow them, by the retirement's own carry); kept, when its songs are on several
   albums (no successor is guessed here); retired alone only when none of its songs exists any more. So no step
@@ -481,6 +482,7 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
     lines."""
     from psycopg.rows import dict_row
 
+    from music_app.services.album_bonus_join_covers import show_both_chosen_covers
     from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
     from music_app.services.log_history_postgres import append_many
 
@@ -508,6 +510,7 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         joined = [step.bonus_key for step in steps if step.kind == "join"]
         if joined:
             cursor.execute(_joined_sql(), {**parameters, "keys": joined})
+            show_both_chosen_covers(cursor, int(library_id), joined)
         # A join no longer applied: the bonus album left without a song follows the rating rule (the module's),
         # and a main album left without a song is retired. The retirement's own rule (no track, no applied join)
         # decides; a row that holds a track stays.

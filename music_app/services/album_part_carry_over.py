@@ -233,7 +233,7 @@ _PAIR = f"from {_ONE} join unnest(families.albums) other on other.id <> one.id"
 # alone is also on covers nobody chose, and two of those that differ hold no join apart. One chosen in the app
 # beside another that differs does: the join would show only one of them.
 # A bonus join (BONUS_JOIN_CHOICES_DIFFER_SQL) keeps both rows and shows the cover chosen in the app on the joined
-# album (album_bonus_join_apply), so only two covers chosen in the app that differ hold it apart.
+# album, both where each album's was (album_bonus_join_apply, album_bonus_join_covers): no cover holds it apart.
 _COVER = """jsonb_build_array(one.cover_path, one.metadata ->> 'remote_cover_url',
                                    one.metadata ->> 'selected_local_cover_source_path')"""
 _CHOSEN_IN_APP = "one.metadata ->> 'cover_selection_provenance' = 'explicit'"
@@ -266,8 +266,7 @@ CHOICES_DIFFER_SQL = f"""{_CHOICES_SQL}
     or (select count(distinct {_COVER}) > 1 and coalesce(bool_or({_CHOSEN_IN_APP}), false)
         from {_ONE}
         where one.metadata ->> 'cover_selection_origin' = 'user'))"""
-BONUS_JOIN_CHOICES_DIFFER_SQL = f"""{_CHOICES_SQL}
-    or (select count(distinct {_COVER}) > 1 from {_ONE} where {_CHOSEN_IN_APP}))"""
+BONUS_JOIN_CHOICES_DIFFER_SQL = f"{_CHOICES_SQL})"
 
 # The family's release decisions made by hand.
 MANUAL_DECISIONS_SQL = f"""(
@@ -322,6 +321,7 @@ _COVER_KEYS = ("cover_selection_origin", "cover_selection_provenance", "selected
                "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
                "local_cover_width", "local_cover_height", "cover_selection_repair_previous", "absent_cover",
                "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request")
+COVER_KEYS = _COVER_KEYS
 _COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
 # The fields as they are stored: a saved order of covers keeps its empty values. The part's last save is not the
 # album's, and the order takes a revision neither album had: a save that is open on the album must see the change.
@@ -344,7 +344,7 @@ _COVER_OBJECT = cover_fields_sql("part", "base")
 # main album's row remembers the cover it had (``cover_before_join``) with the join that replaced it.
 _HAS_COVER = "({0}.cover_path is not null or {0}.metadata ->> 'remote_cover_url' is not null)"
 _CHOSEN = "coalesce({0}.metadata ->> 'cover_selection_provenance' = 'explicit', false)"
-_SHOWN = "jsonb_build_array({0}.cover_path, {0}.metadata ->> 'remote_cover_url')"
+_SHOWN = "jsonb_build_array({0}.cover_path, {0}.metadata ->> 'remote_cover_url', {0}.metadata -> 'selected_covers')"
 COVER_ON_BONUS_JOIN_SQL = f"""update library.local_albums as target
     set cover_path = chosen.cover_path,
         metadata = (target.metadata - {_COVER_ARRAY}) || chosen.cover || jsonb_build_object(
@@ -364,11 +364,14 @@ COVER_ON_BONUS_JOIN_SQL = f"""update library.local_albums as target
             and ({_CHOSEN.format("part")} or not {_HAS_COVER.format("base")})
           order by base.id, {_CHOSEN.format("part")} desc, joined.bonus_album_key) as chosen
     where target.id = chosen.id"""
-# The join no longer applied (`ended`: the main album's id and the bonus album's key): the main album shows the cover
-# it had, unless another was given it since; its row forgets the join either way.
+# The join no longer applied (`ended`: the main album's id and the bonus album's key): the main album shows the
+# covers it had, unless they were changed since; its row forgets the join either way. A saved selection it gets back
+# takes a revision past the one it leaves: a save that is open on the album must see the change.
 COVER_BACK_SQL = f"""update library.local_albums as target
     set cover_path = case when before.shown then before.cover ->> 'cover_path' else target.cover_path end,
         metadata = case when before.shown then (target.metadata - {_COVER_ARRAY}) || (before.cover -> 'fields')
+                          || case when before.cover -> 'fields' ? 'selected_covers' then jsonb_build_object(
+                               'selected_covers_revision', 1 + {_REVISION.format("target")}) else '{{}}'::jsonb end
                         else target.metadata end - 'cover_before_join'
     from ended
     join library.local_albums held on held.id = ended.main_album_id

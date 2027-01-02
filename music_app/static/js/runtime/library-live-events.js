@@ -156,7 +156,8 @@ function flushLibraryLiveEvents() {
     if (onlyNamedCovers) refreshLibraryLiveCovers(coverAlbumKeys);
     else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
-  if (kinds.has('lastfm_numbers') || resync) refreshLastfmNumbers([...numberedAlbumKeys]);
+  if (kinds.has('lastfm_numbers')) refreshLastfmNumbers([...numberedAlbumKeys]);
+  else if (resync) refreshLastfmNumbersSoon();
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {

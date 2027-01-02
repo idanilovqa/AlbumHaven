@@ -58,6 +58,7 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
       },
     },
     refreshLastfmNumbers: (albumKeys) => calls.numbers.push([...albumKeys]),
+    refreshLastfmNumbersSoon: () => calls.numbers.push('soon'),
     state: {
       ui: { customCollectionArtworkByName: { Night: null, Day: null } },
       utility: {
@@ -200,6 +201,7 @@ test('a resync refreshes every surface and an unknown kind still refreshes the v
   FakeEventSource.instances[0].emit('resync', { head: 90 }, '90');
   runTimers();
   assert.equal(calls.viewRefreshes, 1);
+  assert.deepEqual(calls.numbers, ['soon'], 'the Last.fm numbers wait until the return is drawn');
   assert.deepEqual(calls.artwork, ['Night', 'Day']);
   assert.equal(calls.loops, 1);
   assert.equal(vm.runInContext('libraryLiveEvents.cursor', context), 90);

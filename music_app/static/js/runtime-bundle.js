@@ -7277,11 +7277,16 @@ function cycleTrackLove(button) {
 
 
 function applyTrackPreferences(root, trackRows) {
+
+  const shown = new Map();
+  for (const element of root.querySelectorAll('[data-track-row-path]')) {
+    if (!shown.has(element.dataset.trackRowPath)) shown.set(element.dataset.trackRowPath, element);
+  }
   for (const row of trackRows) {
     const identity = String(row?.path || row?.track_ref || '');
     const preference = noteTrackPreference(identity, row, row?.preference_ref);
     if (!preference) continue;
-    const element = root.querySelector(preferenceSelector('data-track-row-path', identity));
+    const element = shown.get(identity);
     const love = element?.querySelector('[data-cdt-column="love"]');
     const rating = element?.querySelector('[data-cdt-column="rating"]');
     if (!love || !rating) continue;
@@ -7308,7 +7313,11 @@ function syncPlayerLove(button, track) {
   if (!preference?.love_tier) void loadTrackPreference(identity);
 }
 
+const trackPreferenceReads = new Set();
 async function loadTrackPreference(identity) {
+
+  if (trackPreferenceReads.has(identity)) return;
+  trackPreferenceReads.add(identity);
   try {
     const query = new URLSearchParams(trackPreferenceTarget(identity));
     const response = await fetch(`/track-preferences?${query}`, { headers: { Accept: 'application/json' } });
@@ -7317,6 +7326,8 @@ async function loadTrackPreference(identity) {
     showTrackPreference(identity, noteTrackPreference(identity, { track_preference: payload.track_preference }));
   } catch (_error) {
 
+  } finally {
+    trackPreferenceReads.delete(identity);
   }
 }
 
@@ -7574,13 +7585,20 @@ function refreshLastfmNumbers(albumKeys) {
 
 const lastfmVisits = { artist: '', album_id: 0 };
 
+
+const LASTFM_VISIT_NOTE_MS = 1500;
+const lastfmVisitTimers = {};
+
 function noteLastfmVisit(kind, value) {
   if (lastfmVisits[kind] === value) return;
   lastfmVisits[kind] = value;
+  clearTimeout(lastfmVisitTimers[kind]);
 
   if (!value || (kind !== 'album_id' && (!galleryListens.available || !showsTrackListens()))) return;
 
-  fetch('/lastfm-listens/visit', preferenceRequest({ [kind]: value })).catch(() => {});
+  lastfmVisitTimers[kind] = setTimeout(() => {
+    fetch('/lastfm-listens/visit', preferenceRequest({ [kind]: value })).catch(() => {});
+  }, LASTFM_VISIT_NOTE_MS);
 }
 
 
@@ -7596,6 +7614,13 @@ let appOpenedTimer = null;
 function noteAppOpenedSoon() {
   clearTimeout(appOpenedTimer);
   appOpenedTimer = document.visibilityState === 'hidden' ? null : setTimeout(noteAppOpened, APP_OPENED_NOTE_MS);
+}
+
+
+let staleNumbersTimer = null;
+function refreshLastfmNumbersSoon() {
+  clearTimeout(staleNumbersTimer);
+  staleNumbersTimer = setTimeout(() => refreshLastfmNumbers([]), APP_OPENED_NOTE_MS);
 }
 
 async function loadGalleryListens() {
@@ -33824,7 +33849,8 @@ function flushLibraryLiveEvents() {
     if (onlyNamedCovers) refreshLibraryLiveCovers(coverAlbumKeys);
     else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
-  if (kinds.has('lastfm_numbers') || resync) refreshLastfmNumbers([...numberedAlbumKeys]);
+  if (kinds.has('lastfm_numbers')) refreshLastfmNumbers([...numberedAlbumKeys]);
+  else if (resync) refreshLastfmNumbersSoon();
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {

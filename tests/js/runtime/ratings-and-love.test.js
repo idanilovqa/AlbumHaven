@@ -134,6 +134,7 @@ function loadListens({ answer = {}, shown = true } = {}) {
   Object.assign(loaded.context, {
     getLocalStorageItem: () => (shown ? null : 'off'),
     setTimeout: (run) => timers.push(run),
+    clearTimeout: (id) => { if (id) timers[id - 1] = () => {}; },
   });
   return { ...loaded, timers };
 }
@@ -224,14 +225,22 @@ test('new numbers are asked for again for what is on screen, and complete the op
 });
 
 test('opening an artist or album asks once for its Last.fm numbers, drawing it again does not', () => {
-  const { context, requests, plain } = load();
-  context.getLocalStorageItem = () => null;
+  const { context, requests, plain, timers } = loadListens();
+  const later = () => timers.splice(0).forEach((run) => run());
   context.noteLastfmVisit('artist', 'Band');
   context.noteLastfmVisit('artist', 'Band');
+  assert.equal(requests.length, 0, 'not while the place is being opened');
+  later();
   context.noteLastfmVisit('album_id', 7);
+  later();
   context.noteLastfmVisit('album_id', 0);
   context.noteLastfmVisit('album_id', 7);
+  later();
+  // Opened and left at once: no visit.
+  context.noteLastfmVisit('album_id', 8);
+  context.noteLastfmVisit('album_id', 0);
   context.noteLastfmVisit('artist', '');
+  later();
 
   const visit = '/lastfm-listens/visit';
   assert.deepEqual(plain(requests), [[visit, { artist: 'Band' }], [visit, { album_id: 7 }], [visit, { album_id: 7 }]]);
@@ -262,11 +271,23 @@ test('the app asks a few seconds after it opens or comes back, and not at all wh
   assert.equal(requests.length, 1);
 });
 
+test('after a reconnect every number is read again, later and once; the two hearts of one song read it once', async () => {
+  const { context, requests, timers } = loadListens();
+  context.refreshLastfmNumbersSoon();
+  context.refreshLastfmNumbersSoon();
+  vm.runInContext("galleryListens.known.set('album:7', { plays: 1 })", context);
+  timers.splice(0).forEach((run) => run());
+  assert.equal(vm.runInContext('galleryListens.known.size', context), 0);
+
+  await Promise.all([context.loadTrackPreference('a.flac'), context.loadTrackPreference('a.flac')]);
+  assert.equal(requests.length, 1);
+});
+
 test('with Last.fm listens hidden, opening an artist asks for nothing and an album still for its loves', () => {
-  const { context, requests, plain } = load();
-  context.getLocalStorageItem = () => 'off';
+  const { context, requests, plain, timers } = loadListens({ shown: false });
   context.noteLastfmVisit('artist', 'Band');
-  assert.equal(requests.length, 0);
+  assert.equal(timers.length, 0);
   context.noteLastfmVisit('album_id', 7);
+  timers.splice(0).forEach((run) => run());
   assert.deepEqual(plain(requests), [['/lastfm-listens/visit', { album_id: 7 }]]);
 });

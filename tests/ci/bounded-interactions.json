@@ -8623,7 +8623,8 @@
       "entrypoints": [
         "js:music_app/static/js/runtime/ratings-and-love.js#galleryListensText:timer:setTimeout",
         "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:request:fetch",
-        "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:timer:setTimeout"
+        "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:timer:setTimeout",
+        "js:music_app/static/js/runtime/ratings-and-love.js#refreshLastfmNumbersSoon:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/ratings-and-love.js"
@@ -8684,7 +8685,8 @@
       "id": "js:runtime/ratings-and-love.js#noteLastfmVisit",
       "action": "Say once that an artist or album was opened; drawing it again sends nothing",
       "entrypoints": [
-        "js:music_app/static/js/runtime/ratings-and-love.js#noteLastfmVisit:request:fetch"
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteLastfmVisit:request:fetch",
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteLastfmVisit:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/ratings-and-love.js"

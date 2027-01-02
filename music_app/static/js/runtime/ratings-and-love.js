@@ -302,11 +302,16 @@ function cycleTrackLove(button) {
 
 // Song rows drawn from a gallery copy get their stars and heart when Album Details arrives.
 function applyTrackPreferences(root, trackRows) {
+  // One read of the table, not one search of it per song.
+  const shown = new Map();
+  for (const element of root.querySelectorAll('[data-track-row-path]')) {
+    if (!shown.has(element.dataset.trackRowPath)) shown.set(element.dataset.trackRowPath, element);
+  }
   for (const row of trackRows) {
     const identity = String(row?.path || row?.track_ref || '');
     const preference = noteTrackPreference(identity, row, row?.preference_ref);
     if (!preference) continue;
-    const element = root.querySelector(preferenceSelector('data-track-row-path', identity));
+    const element = shown.get(identity);
     const love = element?.querySelector('[data-cdt-column="love"]');
     const rating = element?.querySelector('[data-cdt-column="rating"]');
     if (!love || !rating) continue;
@@ -333,7 +338,11 @@ function syncPlayerLove(button, track) {
   if (!preference?.love_tier) void loadTrackPreference(identity);
 }
 
+const trackPreferenceReads = new Set();
 async function loadTrackPreference(identity) {
+  // The player's two hearts show one song: one read.
+  if (trackPreferenceReads.has(identity)) return;
+  trackPreferenceReads.add(identity);
   try {
     const query = new URLSearchParams(trackPreferenceTarget(identity));
     const response = await fetch(`/track-preferences?${query}`, { headers: { Accept: 'application/json' } });
@@ -342,6 +351,8 @@ async function loadTrackPreference(identity) {
     showTrackPreference(identity, noteTrackPreference(identity, { track_preference: payload.track_preference }));
   } catch (_error) {
     // The heart stays as it is; the next song or a table that lists this one brings the value.
+  } finally {
+    trackPreferenceReads.delete(identity);
   }
 }
 
@@ -598,14 +609,21 @@ function refreshLastfmNumbers(albumKeys) {
 // The artist or album just opened is brought up to date from Last.fm in the background; its new numbers arrive as a live
 // event. Drawing the same place again is no visit.
 const lastfmVisits = { artist: '', album_id: 0 };
+// Said once the place is drawn, and not at all when it was left before that: the visit never competes with the
+// requests that open it.
+const LASTFM_VISIT_NOTE_MS = 1500;
+const lastfmVisitTimers = {};
 
 function noteLastfmVisit(kind, value) {
   if (lastfmVisits[kind] === value) return;
   lastfmVisits[kind] = value;
+  clearTimeout(lastfmVisitTimers[kind]);
   // An album also has your own plays and loves, whatever else is shown.
   if (!value || (kind !== 'album_id' && (!galleryListens.available || !showsTrackListens()))) return;
   // Without an answer the stored numbers stay; the background schedule reads the artist in its turn.
-  fetch('/lastfm-listens/visit', preferenceRequest({ [kind]: value })).catch(() => {});
+  lastfmVisitTimers[kind] = setTimeout(() => {
+    fetch('/lastfm-listens/visit', preferenceRequest({ [kind]: value })).catch(() => {});
+  }, LASTFM_VISIT_NOTE_MS);
 }
 
 // The app was opened, or is looked at again: your new plays and loves are read now, not at the next five-minute turn.
@@ -621,6 +639,13 @@ let appOpenedTimer = null;
 function noteAppOpenedSoon() {
   clearTimeout(appOpenedTimer);
   appOpenedTimer = document.visibilityState === 'hidden' ? null : setTimeout(noteAppOpened, APP_OPENED_NOTE_MS);
+}
+
+// A reconnect does not say which numbers changed while the page was away: all are read again, once the return is drawn.
+let staleNumbersTimer = null;
+function refreshLastfmNumbersSoon() {
+  clearTimeout(staleNumbersTimer);
+  staleNumbersTimer = setTimeout(() => refreshLastfmNumbers([]), APP_OPENED_NOTE_MS);
 }
 
 async function loadGalleryListens() {

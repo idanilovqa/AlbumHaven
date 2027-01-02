@@ -6487,6 +6487,7 @@ def main() -> None:
         from tests.e2e.support import stallReader
 
         stallReader.start()
+        stallReader.times_the_relation_builds(stallReader.FOLDER)
         app = create_asgi_app()
         _prepare_timing("app-created")
         from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset

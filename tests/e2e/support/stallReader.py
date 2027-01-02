@@ -48,6 +48,63 @@ def start(folder: Path = FOLDER) -> None:
         threading.Thread(target=_provokes, args=(folder / "provoke.txt",), daemon=True).start()
 
 
+def times_the_relation_builds(folder: Path) -> None:
+    """In the app: when each part of the relation build ran, how long, and how much of that its own thread computed; and,
+    once a start is long over, how many rows of the two builds are the same. Counts and times only."""
+    from music_app.services import artist_family_postgres, relation_projection_builder, relation_projection_postgres
+    from music_app.services import scoped_relation_projection, state
+
+    written: dict[bool, list] = {}
+
+    def write(entry: dict) -> None:
+        with (folder / f"builds-{os.getpid()}.jsonl").open("a", encoding="utf-8") as out:
+            out.write(json.dumps(entry) + "\n")
+
+    def compares() -> None:
+        epoch, began = time.time(), time.perf_counter()
+        both = []
+        for entries in (written.pop(False), written.pop(True)):
+            both.append({(entry["section"], entry["entry_key"]): json.dumps(
+                {name: sorted(value) if name == "payload" and isinstance(value, (list, set)) and all(isinstance(one, str) for one in value)
+                 else value for name, value in entry.items()}, sort_keys=True, default=sorted) for entry in entries})
+        current, legacy = both
+        sections = {}
+        for key in current.keys() | legacy.keys():
+            found = sections.setdefault(key[0], {"same": 0, "different": 0, "onlyCurrent": 0, "onlyLegacy": 0})
+            kind = "onlyLegacy" if key not in current else "onlyCurrent" if key not in legacy else "same" if current[key] == legacy[key] else "different"
+            found[kind] += 1
+        write({"rows": sections, "epoch": round(epoch * 1000), "ms": round((time.perf_counter() - began) * 1000)})
+
+    def timed(module, name: str) -> None:
+        function = getattr(module, name)
+
+        def measured(*args, **options):
+            epoch, began, computed = time.time(), time.perf_counter(), time.thread_time()
+            try:
+                return function(*args, **options)
+            finally:
+                legacy = bool(options.get("legacy") or options.get("compatibility") or "legacy" in str(options.get("alias_policy", "")))
+                entry = {"part": name, "legacy": legacy, "thread": threading.current_thread().name, "epoch": round(epoch * 1000),
+                         "ms": round((time.perf_counter() - began) * 1000), "computedMs": round((time.thread_time() - computed) * 1000)}
+                if name == "_write_entries_diff":
+                    entry["rows"], written[legacy] = len(args[2]), args[2]
+                    if legacy and False in written:
+                        threading.Timer(8, compares).start()  # after the start's own work, so that it adds no hold to it
+                write(entry)
+
+        setattr(module, name, measured)
+
+    for module, names in (
+        (relation_projection_builder, ("_relation_views_from_rows", "_album_facts", "_build_alias_views", "_build_family_views")),
+        (scoped_relation_projection, ("replace_scoped_relation_projection", "_view_entries", "_write_facts_diff", "_write_entries_diff")),
+        (relation_projection_postgres, ("replace_artist_search_projection_in_transaction", "replace_artist_family_projection_in_transaction")),
+        (state, ("ensure_relation_projection_ready",)),
+        (artist_family_postgres, ("replace_artist_family_projection_in_transaction",)),
+    ):
+        for name in names:
+            timed(module, name)
+
+
 def _notes_collection(phase: str, info: dict) -> None:
     if phase == "start":
         _collection_began[:] = time.time(), time.perf_counter()
@@ -56,14 +113,23 @@ def _notes_collection(phase: str, info: dict) -> None:
 
 
 def _beats(reader: subprocess.Popen, collections: Path) -> None:
+    waits: list[list] = []  # [when, ms] of each wake-up 10 ms or more late: about how long the lock was not to be had at once
+    wrote = time.perf_counter()
     try:
         while True:
             reader.stdin.write(b".")
+            if waits and time.perf_counter() - wrote > 1:
+                with collections.with_name(collections.name.replace("collections", "waits")).open("a", encoding="utf-8") as out:
+                    out.write(json.dumps({"waits": waits}) + "\n")
+                waits, wrote = [], time.perf_counter()
             if _collections:
                 done, _collections[:] = _collections[:], []
                 with collections.open("a", encoding="utf-8") as out:
                     out.writelines(json.dumps(entry) + "\n" for entry in done)
+            slept = time.perf_counter()
             time.sleep(BEAT_SECONDS)
+            if (over := (time.perf_counter() - slept - BEAT_SECONDS) * 1000) >= 10:
+                waits.append([round(time.time() * 1000), round(over)])
     except OSError:
         return  # the reader is gone
 

@@ -83645,14 +83645,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/startupProgress.spec.js",
-    "case": "a load that failed looks like the phone app's own black screen, in a light palette too, at 390px",
+    "case": "a load that failed stands centred on black, in a light palette too, at 390px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "startup-failure-native-look"
+      "startup-failure-centred-on-black"
     ],
     "ownerApproval": "approved"
   },
@@ -83660,14 +83660,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/startupProgress.spec.js",
-    "case": "a load that failed looks like the phone app's own black screen, in a light palette too, at 1280px",
+    "case": "a load that failed stands centred on black, in a light palette too, at 1280px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "startup-failure-native-look"
+      "startup-failure-centred-on-black"
     ],
     "ownerApproval": "approved"
   },

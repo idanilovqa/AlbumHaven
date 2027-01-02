@@ -91,7 +91,30 @@ def matching_parameters(config: Mapping[str, object] | None) -> dict[str, object
     return {"waiting_job_kinds": kinds, "musicbrainz_answers": musicbrainz}
 
 
-def separation_tracks_sql(album_ids: str) -> str:
+def _family_tracks_from(songs_read: tuple[str, str] | None) -> str:
+    """The from item `tracks` of the album row `family`: its songs' id, library_id, title, disc_number, track_number,
+    duration_seconds and first_seen_at. With ``songs_read`` (a relation of the statement with one row for each
+    album it has read: album_id and the arrays ids, library_ids, titles, disc_numbers, track_numbers, lengths and
+    first_seen; and the SQL array of those albums' ids), those albums' songs come from it and only the others'
+    are read: the second branch's test names no song, so it is decided before the album's songs are looked up."""
+    if songs_read is None:
+        return album_tracks_sql("family")
+    relation, read_ids = songs_read
+    return f"""(select song.* from {relation} held_album
+        cross join lateral unnest(held_album.ids, held_album.library_ids, held_album.titles,
+                                  held_album.disc_numbers, held_album.track_numbers, held_album.lengths,
+                                  held_album.first_seen)
+          song(id, library_id, title, disc_number, track_number, duration_seconds, first_seen_at)
+        where held_album.album_id = family.id
+        union all
+        select keyed.id, keyed.library_id, keyed.title, keyed.disc_number, keyed.track_number,
+               keyed.duration_seconds, keyed.first_seen_at
+        from library.local_tracks keyed
+        where keyed.album_id = family.id and family.id <> all({read_ids})
+        offset 0) tracks"""
+
+
+def separation_tracks_sql(album_ids: str, *, songs_read: tuple[str, str] | None = None) -> str:
     """The family of every album of the SQL array `album_ids` (its base key's album and that album's part
     albums, read through local_albums_part_family_idx), each family album once with its active tracks (none for
     an album without one, and none for a song an applied bonus-only join put on it). `album_key` is the family's
@@ -165,7 +188,7 @@ with families as materialized (
     select array_agg(tracks.id) as track_ids, array_agg(tracks.title) as titles,
       array_agg(tracks.disc_number) as disc_numbers, array_agg(tracks.track_number) as track_numbers,
       array_agg(tracks.duration_seconds) as lengths, max(tracks.first_seen_at) as newest_track_at
-    from {album_tracks_sql("family")} where tracks.library_id = family.library_id
+    from {_family_tracks_from(songs_read)} where tracks.library_id = family.library_id
       and tracks.id <> all(joined_songs.track_ids)
   ) held
 ), family_waiting as (

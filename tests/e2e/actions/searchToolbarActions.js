@@ -226,6 +226,29 @@ export class SearchToolbarActions {
     await expect(this.searchToolbar.input).toHaveAttribute('autocomplete', 'off');
   }
 
+  // Runs `selectArtist` in a search's tree, then takes the search field at once. An artist shown from memory is asked
+  // for again 1200 ms later, and that answer holds only the search's matches of the family: a clear then rightly loads
+  // the whole family. Focus in the field cancels that request, so the gallery shown stays the one remembered.
+  async selectArtistAndKeepRememberedGallery(selectArtist, query) {
+    const { page, input } = this.searchToolbar;
+    const followUps = [];
+    const recordFollowUp = (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/view-data' && url.searchParams.get('q') === query && url.searchParams.has('artist')) {
+        followUps.push(request.url());
+      }
+    };
+    page.on('request', recordFollowUp);
+    try {
+      await selectArtist();
+      await input.focus();
+      await expect(input).toBeFocused();
+    } finally {
+      page.off('request', recordFollowUp);
+    }
+    expect(followUps, 'the search field was taken before the chosen artist was asked for again').toEqual([]);
+  }
+
   async openRecentSearches() {
     await this.searchToolbar.input.click();
     await expect(this.searchToolbar.recentSearchPopover).toBeVisible();

@@ -123,8 +123,13 @@ def test_a_tag_save_of_the_album_artist_wins_over_the_saved_release(filed, artis
     ready(fixture)
     assert _owners(fixture, "Copper Lantern") == {artist}
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        assert connection.execute("select count(*) as n from library.local_album_featured_artists"
-                                  " where metadata ? 'filed_by_choice'").fetchone()["n"] == 0
+        # Of albums that hold a song: a row kept without songs for those that joined another album is in no
+        # list and is matched to nothing, and keeps what it held for when they return.
+        assert connection.execute(
+            "select count(*) as n from library.local_album_featured_artists credits"
+            " where credits.metadata ? 'filed_by_choice' and exists ("
+            "select 1 from library.local_tracks songs where songs.album_id = credits.album_id)"
+        ).fetchone()["n"] == 0
     assert _albums_of(fixture)[artist] == {"Copper Lantern"}
 
 

@@ -4358,14 +4358,6 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-      "case": "FTC-MBID-088 a matched album renamed to a name of its own is listed as named apart from its release; one renamed onto another album says so first, and that album lists a mixed track list with the songs marked",
-      "area": "tag-edit",
-      "suite": "metadata-mutations"
-    },
-    {
-      "config": "playwright.config.js",
-      "project": "functional",
-      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
       "case": "FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: Cancel writes nothing, Save, keep match writes that song alone and keeps the match",
       "area": "tag-edit",
       "suite": "metadata-mutations"
@@ -4380,6 +4372,14 @@
       "appEnvironment": {
         "MUSICBRAINZ_ENRICHMENT_ENABLED": "0"
       }
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBID-088 a matched album renamed to a name of its own is listed as named apart from its release; one renamed onto another album says so first, and that album lists a mixed track list with the songs marked",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
     },
     {
       "config": "playwright.config.js",

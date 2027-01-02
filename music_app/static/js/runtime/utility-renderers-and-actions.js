@@ -349,7 +349,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
     const focusedReviewIndex = priorDetails.findIndex(detail => detail.contains?.(activeElement));
     const focusedReviewRef = priorDetails[focusedReviewIndex]?.getAttribute?.('data-copy-ref');
-    const retainReview = priorReviewForAlbum && priorReview.payload === selectedAlbum.duplicate_copy_review;
+    // Only a duplicate-copy review is kept mounted. An album in several folders without one lists its folders
+    // in the same section, which Combine redraws as the choice of the folder to keep.
+    const retainReview = priorReviewForAlbum && selectedAlbum.duplicate_copy_review
+      && priorReview.payload === selectedAlbum.duplicate_copy_review;
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
     showProblematicDetail(els.detail, selectedAlbum.key, detailHtml);

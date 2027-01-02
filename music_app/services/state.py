@@ -1747,8 +1747,12 @@ def finish_quick_scan_for_state(
     if library_state.get("relation_projection_ready") is not False:
         publication_state.update(_relations_ready_fields(finished["artist_count"]))
         if first_scan:
+            from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
             from music_app.services.scoped_relation_projection import load_current_relation_state
 
+            # Start-up builds an empty library's gallery. Where that failed, nothing above builds it: it only catches
+            # up. One that is there is not built again.
+            ensure_gallery_projection_ready(config)
             publication_state.update(load_current_relation_state(config))
 
 

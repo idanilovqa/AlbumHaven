@@ -93,7 +93,8 @@ test('FTC-MBID-090 Combine of an album whose two folders are rated differently a
   const combineUntilAsked = async () => {
     await tab.albumCombineStartButton.click();
     await expect(tab.albumCombineKeepChoices).toHaveCount(2);
-    await tab.albumCombineKeepChoices.first().click();
+    await tab.albumCombineKeepRings.first().click();
+    await expect(tab.albumCombineKeepChoices.first(), 'the first folder is the one kept').toBeChecked();
     await expect(tab.albumCombineConfirmButton).toBeEnabled();
     await tab.albumCombineConfirmButton.click();
     await expect(tab.albumCombineDialog).toBeVisible();

@@ -112,6 +112,9 @@ export class UtilityProblematicFilesTab extends BasePage {
     // Combine: an album's folders, the choice of the folder to keep, and its confirmation.
     this.albumCombineStartButton = page.locator('#utility-problematic-detail [data-album-combine-start]');
     this.albumCombineKeepChoices = page.locator('#problematic-folder-combine [data-album-combine-keep]');
+    // What the user clicks to keep a folder: the drawn ring beside its name. The radio itself is not drawn.
+    this.albumCombineKeepRings = page.locator(
+      '#problematic-folder-combine .compact-data-table-choice:has([data-album-combine-keep]) .compact-data-table-check');
     this.albumCombineConfirmButton = page.locator('#utility-problematic-detail [data-album-combine-confirm]');
     this.albumCombineDialog = page.getByRole('dialog', { name: 'Combine album folders?' });
     this.albumCombineAcceptButton = this.albumCombineDialog.getByRole('button', { name: 'Combine', exact: true });

@@ -97,7 +97,8 @@ test('pressing the shelf adds the album and puts it in its place, a second press
   await page.getByRole('button', { name: 'Add to Library' }).click();
   await expect(page.locator('.ui-shelf')).toHaveClass(/is-in/);
   await expect(page.locator('.ui-shelf')).toHaveAttribute('title', 'In your library. Remove');
-  expect(await page.evaluate(() => window.toast)).toBe('Added to your library.');
+  // The record goes in at the press; the message follows the server's answer.
+  await expect.poll(() => page.evaluate(() => window.toast)).toBe('Added to your library.');
   await page.evaluate(() => window.drawHeader(true));
   await expect(page.getByRole('button', { name: 'Add to Library' })).toHaveCount(0);
   // Owner 2027-01-01: the record on the shelf is the way to take the album out again.

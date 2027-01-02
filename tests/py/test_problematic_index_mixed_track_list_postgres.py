@@ -24,11 +24,14 @@ MIXED = "Mixed track list"
 
 @pytest.fixture
 def one_folder_library(watcher_repair_inventory, monkeypatch):  # noqa: F811 (the imported fixture)
-    """The two albums' songs in one folder under their own numbers: the album that takes the other's song then holds
-    two songs of one folder and one name, and has no problem of its own."""
+    """The two albums' songs in one folder under their own numbers, and a good cover: the album that takes the other's
+    song then holds two songs of one folder and one name, and has no problem of its own."""
     fixture = watcher_repair_inventory
     second = {**fixture.entry("Owner/Plain Album/02.flac", album="Quiet Album"), "track_number": 2}
-    return _labelled(fixture, monkeypatch, fixture.entry("Owner/Plain Album/01.flac", album="Plain Album"), second)
+    _labelled(fixture, monkeypatch, fixture.entry("Owner/Plain Album/01.flac", album="Plain Album"), second)
+    _sql(fixture, "update library.local_albums set cover_path = 'cover.jpg', metadata = metadata"
+                  " || '{\"local_cover_width\": 1200, \"local_cover_height\": 1200}'::jsonb")
+    return fixture
 
 
 def _mark(fixture, album):

@@ -175,6 +175,15 @@ def test_album_details_show_a_correction_on_the_same_song_in_each_copys_file_and
     assert [track.get("display_title") for track in tracks] == ["Lantern Quay", None, "Lantern Quay"]
 
 
+def test_album_details_list_one_broken_file_apart_and_not_its_copy_in_another_folder():
+    tracks = [{"disc_number": 1, "track_number": 3, "title": "Lantern Quay", "path": "first/03.mp3"},
+              {"disc_number": 1, "track_number": 3, "title": "Lantern Quay", "path": "second/03.mp3"}]
+    album = {"album_artist": "Band", "name": "Album", "tracks": tracks, "musicbrainz_artist": {}}
+    shown = [{"field": "file", "disc_number": 1, "track_number": 3, "proposed_value": "broken"}]
+    apply_correction_display(_connection(shown), album, album_id=7)
+    assert [track.get("display_local_only") for track in tracks] == [None, True]
+
+
 def test_album_details_keep_untagged_tracks_of_an_album_without_disc_tags_on_disc_1():
     tracks = [{"disc_number": None, "track_number": 1, "title": "sail out"}]
     album = {"album_artist": "Band", "name": "Album", "tracks": tracks, "musicbrainz_artist": {}}

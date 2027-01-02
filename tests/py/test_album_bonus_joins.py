@@ -399,6 +399,19 @@ def _held(titles, positions, *, release_title):
                    item["bonus_disc"]) for item in decided), edition["id"]
 
 
+def test_every_reason_a_decision_is_stored_with_is_one_the_table_takes():
+    import re
+    from pathlib import Path
+
+    from music_app.services.album_bonus_joins import _REASONS
+
+    checks = [re.search(r"add constraint album_bonus_joins_reason_check check \(reason in \(([^)]*)\)", text)
+              for text in (path.read_text(encoding="utf-8") for path in sorted(
+                  (Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("*.sql")))]
+    taken = set(re.findall(r"'([a-z_]+)'", [check for check in checks if check][-1].group(1)))
+    assert {*_REASONS, "box_volumes"} <= taken
+
+
 def test_the_volumes_of_a_box_are_albums_of_their_own_and_keep_the_box_and_their_disc():
     """Each album is titled as the box, then its volume's number, then a name of its own."""
     for titles in (("Cellar Tapes Volume 1: Early Rooms", "Cellar Tapes Volume 2: Night Rooms",

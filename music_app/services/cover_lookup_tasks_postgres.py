@@ -72,7 +72,7 @@ class CoverLookupTasksPostgresAdapter:
             return None
         with self._connect_to_database() as connection:
             _ensure_bootstrap_context(connection)
-            row = connection.execute(_load_notification_sql(), (normalized_id,)).fetchone()
+            row = connection.execute(_load_notification_sql(shown_only=True), (normalized_id,)).fetchone()
         task = _task_from_row(row) if row is not None else {}
         return task if str(task.get("id") or "").strip() else None
 
@@ -837,7 +837,19 @@ def _load_notifications_sql() -> str:
     ).replace("%s::text[]", f"array[{', '.join(repr(item) for item in _SOURCE_FAMILIES)}]::text[]")
 
 
-def _load_notification_sql() -> str:
+# A finished card whose album is kept, empty, for songs renamed onto another album: it waits with that album.
+_CARD_WAITS_SQL = f"""(ops.cover_lookup_tasks.status not in ('pending', 'running') and exists (
+          select 1 from library.local_albums as album
+          where album.library_id = ops.cover_lookup_tasks.library_id
+            and album.album_key = coalesce(
+                  nullif(ops.cover_lookup_tasks.metadata #>> '{{source_payload,album_payload,key}}', ''),
+                  ops.cover_lookup_tasks.album_key)
+            and not exists (select 1 from library.local_tracks as held where held.album_id = album.id)
+            and {WAITS_FOR_SONGS_SQL}))"""
+
+
+def _load_notification_sql(*, shown_only: bool = False) -> str:
+    """One card by its id. ``shown_only``: as a person opens it, so not one that waits with its empty album."""
     return (
         _bootstrap_context_sql()
         + """
@@ -856,13 +868,14 @@ def _load_notification_sql() -> str:
           on bootstrap_context.library_id = ops.cover_lookup_tasks.library_id
         where ops.cover_lookup_tasks.metadata ->> 'source_family' = any(%s::text[])
           and ops.cover_lookup_tasks.task_key = %s
+          __SHOWN__
         limit 1;
     """
     ).replace(
         "%s::text[]",
         f"array[{', '.join(repr(item) for item in _SOURCE_FAMILIES)}]::text[]",
         1,
-    )
+    ).replace("__SHOWN__", f"and not {_CARD_WAITS_SQL}" if shown_only else "")
 
 
 def _load_reusable_notification_sql(*, windows_paths: bool, include_active: bool = False) -> str:

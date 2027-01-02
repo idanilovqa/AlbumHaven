@@ -351,6 +351,37 @@ def test_stored_changes_of_capitals_that_wait_are_compared_once_and_apply(monkey
     assert repository.refresh(observed_at=NOW) == 0, "once per library"
 
 
+def test_albums_where_two_new_titles_wait_are_compared_once_and_no_others(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    runs = "library.musicbrainz_correction_refresh_runs"
+    with isolatedPostgres._connect(setup_url) as connection:
+        # As stored under older rules: titles on each other's songs as renames of their own; one title alone elsewhere.
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows where field = 'title'")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, mode)"
+            " select albums.library_id, albums.album_key, 'title', 1, stored.track, stored.held, stored.song, 'track_title',"
+            " 'review' from library.local_albums albums join (values ('rel-harbor', 1, 'Ferryman', 'Copper Bay'),"
+            " ('rel-harbor', 2, 'Low Water', 'The Ferryman'), ('rel-cedar', 1, 'Ferryman', 'Copper Bay'))"
+            " as stored(album_key, track, held, song) on stored.album_key = albums.album_key")
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(f"delete from {runs} where reason = %s", (rules.CROSSED_TITLES_REASON,))
+
+    assert repository.refresh(observed_at=NOW) == 1, "the album with two such titles alone"
+
+    titles = {key: [row["current_value"] for row in repository.album_rows(album_key=key) if row["field"] == "title"]
+              for key in ("rel-harbor", "rel-cedar")}
+    assert "Low Water" not in titles["rel-harbor"] and titles["rel-cedar"] == ["Ferryman"], "one compared again"
+    with isolatedPostgres._connect(setup_url) as connection:
+        [run] = connection.execute(f"select total_albums, checked_albums, completed_at from {runs} where reason = %s",
+                                   (rules.CROSSED_TITLES_REASON,)).fetchall()
+        assert run["completed_at"] is not None and run["checked_albums"] == run["total_albums"] == 1
+        assert rules.libraries_due(connection) is False
+    assert repository.refresh(observed_at=NOW) == 0, "once per library"
+
+
 def test_changes_stored_with_letters_of_another_script_are_compared_once_and_no_others(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)

@@ -4826,6 +4826,15 @@ function findClearNotificationPosition(size, preferred, viewport, obstacles, gap
   return best;
 }
 
+
+
+const NOTIFICATION_QUESTION_BUTTONS_SELECTOR = '.confirm-modal-actions, .app-form-close, .musicbrainz-lookup-results-close';
+function findErrorNotificationPosition(size, viewport, obstacles) {
+  const kept = obstacles.filter(({ node }) => !node || node.closest?.(NOTIFICATION_QUESTION_BUTTONS_SELECTOR));
+  return findClearNotificationPosition(size,
+    { left: viewport.right - size.width - 16, top: viewport.top + 14 }, viewport, kept);
+}
+
 function scheduleFloatingNotificationPlacement() {
   if (!floatingNotifications.size || floatingNotificationFrame !== null) return;
   floatingNotificationFrame = requestAnimationFrame(() => {
@@ -4844,7 +4853,7 @@ function placeFloatingNotifications() {
     if (!rect || !rect.width || !rect.height) return [];
     const left = Math.max(viewport.left, rect.left), right = Math.min(viewport.right, rect.right);
     const top = Math.max(viewport.top, rect.top), bottom = Math.min(viewport.bottom, rect.bottom);
-    return right > left && bottom > top ? [{ left, right, top, bottom }] : [];
+    return right > left && bottom > top ? [{ node, left, right, top, bottom }] : [];
   });
   const waitingBySlot = new Map();
   for (const [node, entry] of floatingNotifications) {
@@ -4879,6 +4888,7 @@ function placeFloatingNotifications() {
         }
       }
     }
+    if (!position && entry.severity === 'error') position = findErrorNotificationPosition(size, viewport, obstacles);
     if (!position) {
       node.setAttribute('data-notification-deferred', '');
 
@@ -5152,7 +5162,9 @@ function showRepairAlert(message, variant = 'success', duration = 2000, options 
   alert.hidden = false;
   state.repairAlertPresentationVersion = Number(state.repairAlertPresentationVersion || 0) + 1;
   const presentationVersion = state.repairAlertPresentationVersion;
-  registerFloatingNotification(alert, { lane: showLogHistoryLink ? 'top-center' : 'bottom-right', abovePlayer: !showLogHistoryLink, onPlaced() {
+
+  const severity = showLogHistoryLink ? '' : floatingNotificationSeverity(variant);
+  registerFloatingNotification(alert, { lane: showLogHistoryLink ? 'top-center' : 'bottom-right', abovePlayer: !showLogHistoryLink, severity, onPlaced() {
     scheduleBrowserAnimationFrame(() => {
       if (state.repairAlertPresentationVersion !== presentationVersion) return;
       alert.classList.add('is-visible');
@@ -5874,7 +5886,7 @@ function prepareSmallAlertOverlay(event) {
 
 function smallAlertRoomBottom(alert) {
   for (let node = alert.parentElement; node && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== 'visible') return node.getBoundingClientRect().bottom;
+    if (getComputedStyle(node).overflowY !== 'visible') return node.getBoundingClientRect().top + node.clientTop + node.clientHeight;
   }
   return window.innerHeight;
 }
@@ -62732,7 +62744,7 @@ function editsQueueMoveLine(row) {
     placeholder: named, ariaLabel: named, browseLabel: 'Choose folder',
     canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
     ...(editsQueueIsDiscFolder(row) ? { suffix: { text: `/${row.proposed_value}` } }
-      : row.kind === 'album_folder' ? {} : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
+      : row.kind === 'album_folder' ? { showEnd: true } : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
   return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }
@@ -63498,7 +63510,7 @@ function updateEditsQueueInPlace() {
 function leaveEditsQueueTab() {
   const { drawn } = editsQueue;
   if (!drawn?.tables.isConnected) return;
-  drawn.host = drawn.tables.closest?.('[data-problematic-virtual-host]') || null;
+  drawn.host = editsQueueScroller(drawn.tables);
   drawn.top = drawn.host?.scrollTop || 0;
 }
 
@@ -64558,12 +64570,18 @@ function loadEditsQueueFlatMore({ through = '', asked = Boolean(through) } = {})
 }
 
 
+function editsQueueScroller(node) {
+  let scroller = node?.parentElement;
+  while (scroller && !(scroller.scrollTop > 0)) scroller = scroller.parentElement;
+  return scroller || null;
+}
+
+
 
 function editsQueueFlatPlace() {
   const row = [...(getUtilityModalElements().detail?.querySelectorAll?.('#edits-queue-flat [data-edits-queue-row]') || [])]
     .find((node) => node.getBoundingClientRect().bottom > editsQueueVisibleTop());
-  let scroller = row?.parentElement;
-  while (scroller && !(scroller.scrollTop > 0)) scroller = scroller.parentElement;
+  const scroller = editsQueueScroller(row);
   if (!scroller) return null;
   const id = row.getAttribute('data-edits-queue-row');
   const rows = editsQueueListRows('flat');

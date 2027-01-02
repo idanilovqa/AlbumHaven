@@ -780,7 +780,7 @@ function editsQueueMoveLine(row) {
     placeholder: named, ariaLabel: named, browseLabel: 'Choose folder',
     canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
     ...(editsQueueIsDiscFolder(row) ? { suffix: { text: `/${row.proposed_value}` } }
-      : row.kind === 'album_folder' ? {} : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
+      : row.kind === 'album_folder' ? { showEnd: true } : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
   return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }
@@ -1546,7 +1546,7 @@ function updateEditsQueueInPlace() {
 function leaveEditsQueueTab() {
   const { drawn } = editsQueue;
   if (!drawn?.tables.isConnected) return;
-  drawn.host = drawn.tables.closest?.('[data-problematic-virtual-host]') || null;
+  drawn.host = editsQueueScroller(drawn.tables);
   drawn.top = drawn.host?.scrollTop || 0;
 }
 
@@ -2605,13 +2605,19 @@ function loadEditsQueueFlatMore({ through = '', asked = Boolean(through) } = {})
   return read;
 }
 
+// What the reader has scrolled down around ``node``: the page's own scroller, whichever that is. None at the top.
+function editsQueueScroller(node) {
+  let scroller = node?.parentElement;
+  while (scroller && !(scroller.scrollTop > 0)) scroller = scroller.parentElement;
+  return scroller || null;
+}
+
 // The flat list's first row on screen, below the pinned controls, once the reader has scrolled down: where it stands,
 // to stay there while the list is drawn or read again.
 function editsQueueFlatPlace() {
   const row = [...(getUtilityModalElements().detail?.querySelectorAll?.('#edits-queue-flat [data-edits-queue-row]') || [])]
     .find((node) => node.getBoundingClientRect().bottom > editsQueueVisibleTop());
-  let scroller = row?.parentElement;
-  while (scroller && !(scroller.scrollTop > 0)) scroller = scroller.parentElement;
+  const scroller = editsQueueScroller(row);
   if (!scroller) return null;
   const id = row.getAttribute('data-edits-queue-row');
   const rows = editsQueueListRows('flat');

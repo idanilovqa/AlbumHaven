@@ -80725,6 +80725,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-OFFLINE: where the queue leaves no free spot on desktop, a failed press still shows its message at once, in the top right corner",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "notification-error-shows-at-once-without-a-free-spot"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileGalleryHeaderTruncation.spec.js",
     "case": "mobile gallery header truncates long artist names without truncating artist separators",
     "profile": null,
@@ -101745,6 +101760,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "Log History calendar keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "the open Settings tab keeps the colour of the line under the tabs while it is hovered and focused",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "settings-open-tab-keeps-one-outline-colour"
     ],
     "ownerApproval": "approved"
   },
@@ -126637,6 +126667,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "an alert whose open box would end on the border of the box that cuts it opens upward, whole",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "small-alert-opens-whole-inside-a-bordered-box"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/tagFieldEdgeCaret.spec.js",
     "case": "a click at a tag field's top or bottom edge puts the caret where the pointer points, focused or not",
     "profile": null,
@@ -131833,6 +131878,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "pathinput-suffix-is-never-cut"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "a path longer than its 290 px box shows its end after \"…\" until the box is in use, beside a suffix",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-long-path-shows-its-end-at-rest"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "a path longer than its 620 px box shows its end after \"…\" until the box is in use, beside a suffix",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-long-path-shows-its-end-at-rest"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "a path longer than its 290 px box shows its end after \"…\" until the box is in use, without one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-long-path-shows-its-end-at-rest"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "a path longer than its 620 px box shows its end after \"…\" until the box is in use, without one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-long-path-shows-its-end-at-rest"
     ],
     "ownerApproval": "approved"
   },

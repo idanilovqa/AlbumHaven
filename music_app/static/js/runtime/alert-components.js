@@ -192,10 +192,10 @@ function prepareSmallAlertOverlay(event) {
   alert.classList.toggle('small-alert--overlay-up', alert.getBoundingClientRect().top + height > smallAlertRoomBottom(alert));
 }
 
-// The bottom of the nearest ancestor that clips the alert, or of the window.
+// Where the nearest ancestor that clips the alert cuts it, inside that ancestor's border, or the window's bottom.
 function smallAlertRoomBottom(alert) {
   for (let node = alert.parentElement; node && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== 'visible') return node.getBoundingClientRect().bottom;
+    if (getComputedStyle(node).overflowY !== 'visible') return node.getBoundingClientRect().top + node.clientTop + node.clientHeight;
   }
   return window.innerHeight;
 }

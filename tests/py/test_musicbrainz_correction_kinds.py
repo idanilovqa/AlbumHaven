@@ -1646,6 +1646,53 @@ def test_titles_on_each_others_songs_are_one_waiting_track_order_change(tagged, 
             for row in compare_album(album)["rows"] if row["field"] == "title"] == expected
 
 
+_TRACK_ORDER = ("track_order", "review")
+
+
+def _title_kinds(tagged, released, **match):
+    album = _perfect(_album(tagged, released, pairing=ORDER_EXACT, **match))
+    return {row["track_number"]: (row["kind"], row["mode"]) for row in compare_album(album)["rows"] if row["field"] == "title"}
+
+
+def test_titles_written_another_way_on_each_others_songs_are_one_track_order_change():
+    # Without its "The", in another spelling, and by the name the release gives in brackets.
+    tagged = ["Field of Lanterns", "Ferryman", "Road of Glass", "Low Water", "Copper Anna", "Shadow of The Tide Line Choir"]
+    released = ["Road of Glass", "The Field of Lanterns", "The Ferryman", "Low Water", "Shadow Ov the Tideline Choir",
+                "Quiet Bell (Copper Anna)"]
+    album = _perfect(_album(tagged, released, pairing=ORDER_EXACT))
+    result = compare_album(album)
+    assert [(row["track_number"], row["proposed_value"], row["kind"], row["mode"]) for row in result["rows"]
+            if row["field"] == "title"] == [(number, released[number - 1], *_TRACK_ORDER) for number in (1, 2, 3, 5, 6)]
+    assert result["review_whole"] is False, "listed by its one track order"
+
+
+@pytest.mark.parametrize(("tagged", "released"), [
+    # A live and a studio take of one song.
+    (["Night Tide (Live in the Harbour)", "The Night Tide"], ["Night Tide", "Night Tide (Live)"]),
+    (["The Night Tide (Live)", "Ferryman"], ["The Ferryman", "Night Tide"]),
+    # Two parts of one song.
+    (["Harbour Suite (Pt. II)", "The Harbour Suite Pt. I"], ["Harbour Suite, Part 1", "Harbour Suite, Part 2"]),
+    (["The Harbour Suite, Part 2", "Ferryman"], ["The Ferryman", "Harbour Suite, Part 1"]),
+    # Two release songs with nearly the same title: on either of them, and where the tag could be either.
+    (["Harbour Ligts", "Harbour Lihgt"], ["Harbour Lights", "Harbour Light"]),
+    (["Harbour Ligts", "Ferryman", "Low Water"], ["The Ferryman", "Harbour Lights", "Harbour Light"]),
+    # A version's words in brackets are no song's name, and one word there is a part's.
+    (["Radio Edit", "Ferryman"], ["The Ferryman", "Copper Bay (Radio Edit)"]),
+    (["Finale", "Ferryman"], ["The Ferryman", "Copper Bay (Finale)"]),
+    # The other song's file holds that song, spelled otherwise: nothing is crossed.
+    (["Field of Lanterns", "A Field of Lanterns"], ["Copper Bay", "The Field of Lanterns"]),
+])
+def test_a_title_that_may_be_another_take_part_or_song_makes_no_track_order(tagged, released):
+    assert "track_order" not in {kind for kind, _mode in _title_kinds(tagged, released).values()}
+
+
+@pytest.mark.parametrize("match", [{"certain_match": True}, {"certain_match": False, "partial_match": "partial"}])
+def test_a_title_read_as_another_song_is_never_automatic(match):
+    kinds = _title_kinds(["Ferryman", "Copper Bay", "Low Water", "Last Light"],
+                         ["Quiet Bell (Copper Bay)", "The Ferryman", "Low Water", "Last Light"], **match)
+    assert kinds == {1: _TRACK_ORDER, 2: _TRACK_ORDER}
+
+
 @pytest.mark.parametrize("kind", [None, "sequence_title"])
 @pytest.mark.parametrize("match", [
     {"pairing": {"match_quality": "ambiguous", "pairing": {}}},

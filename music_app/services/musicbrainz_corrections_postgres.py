@@ -136,7 +136,9 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # always waiting (musicbrainz_rules_refresh marks the albums tagged so, once per library).
 # 25: a name that differs in capitals alone applies on every match, an ambiguous one too, and is no part of a track order
 # (musicbrainz_rules_refresh marks the albums where such a change waits, once per library).
-COMPARE_RULES_VERSION = 25
+# 26: a title that names another song of the release written another way belongs to the album's one track order too
+# (musicbrainz_rules_refresh marks the albums where two or more new titles wait, once per library).
+COMPARE_RULES_VERSION = 26
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a

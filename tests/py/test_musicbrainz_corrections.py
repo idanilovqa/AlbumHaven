@@ -395,11 +395,11 @@ def test_a_refresh_waits_from_the_last_request_of_a_save_and_never_without_end(m
         waits.append(round(seconds, 3))
         clock[0] += seconds
         if len(waits) <= asks_during_waits:  # the next folder's commit, 0.4 s before this wait ends
-            store._REFRESH_ASKED["postgresql://s4"] = clock[0] - 0.4
+            store._REFRESH_ASKED["postgresql://s4"] = (len(waits), clock[0] - 0.4)
 
     monkeypatch.setattr(store, "sleep", sleep)
     monkeypatch.setattr(store, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(store, "_REFRESH_ASKED", {"postgresql://s4": 99.9})
+    monkeypatch.setattr(store, "_REFRESH_ASKED", {"postgresql://s4": (0, 99.9)})
 
     asks_during_waits = 0
     store._wait_for_the_last_request("postgresql://s4", store.AFTER_SAVE_SECONDS)
@@ -407,11 +407,13 @@ def test_a_refresh_waits_from_the_last_request_of_a_save_and_never_without_end(m
 
     del waits[:]
     asks_during_waits = 3
+    store._REFRESH_ASKED["postgresql://s4"] = (0, clock[0])
     store._wait_for_the_last_request("postgresql://s4", store.AFTER_SAVE_SECONDS)
     assert waits == [1.0, 0.6, 0.6, 0.6], "The refresh did not start 1.0 s after the last folder's commit."
 
     del waits[:]
     asks_during_waits = 1000
+    store._REFRESH_ASKED["postgresql://s4"] = (0, clock[0])
     started = clock[0]
     store._wait_for_the_last_request("postgresql://s4", store.AFTER_SAVE_SECONDS)
     assert clock[0] - started <= store.AFTER_SAVE_SECONDS + store.LONGEST_EXTRA_WAIT_SECONDS + 1e-6

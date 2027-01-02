@@ -655,3 +655,37 @@ def test_a_year_of_reviews_is_asked_for_by_a_member_and_a_failing_site_is_counte
     catalog.save_archive_page(source, page=4, found=0, oldest=None, finished=True, last_page=True)
     state = catalog.archive_states()[source]
     assert (state["oldest"], state["last_page_reached"]) == (date(2021, 5, 1), True)
+
+
+def test_where_an_album_can_be_listened_to_is_kept_per_album_and_asked_again_only_while_nothing_is_found(catalog, owned, runtime_url):
+    artist = owned["artist"]
+    catalog.upsert_releases([_release(artist, "Heard", TODAY), _release(artist, "Unheard", TODAY)])
+    with isolatedPostgres._connect(runtime_url) as connection:
+        ids = {row["title"]: row["id"] for row in connection.execute(
+            "select id, title from integration.release_catalog where artist = %s", (artist,)).fetchall()}
+    due = lambda: {row["id"] for row in catalog.listen_links_due(100000)} & set(ids.values())  # noqa: E731
+    assert due() == set(ids.values()), "never asked about"
+
+    catalog.save_listen_links(ids["Unheard"], {}, {"First": {"deezer": "https://www.deezer.com/track/5"}}, ask_again=True)
+    catalog.save_listen_links(
+        ids["Heard"], {"deezer": "https://www.deezer.com/album/3", "spotify": "https://open.spotify.com/album/1"},
+        {"First": {"apple": "https://music.apple.com/us/album/a/8?i=9"}}, ask_again=True)
+    assert due() == set(), "one has its album, the other is asked about again in a week"
+    # Its songs are kept only while no service has the album itself; Spotify is named first.
+    assert catalog.listen_links(ids["Heard"]) == {"album": [
+        {"service": "spotify", "url": "https://open.spotify.com/album/1"},
+        {"service": "deezer", "url": "https://www.deezer.com/album/3"}], "songs": {}}
+    assert catalog.listen_links(ids["Unheard"]) == {
+        "album": [], "songs": {"First": [{"service": "deezer", "url": "https://www.deezer.com/track/5"}]}}
+
+    with isolatedPostgres._connect(runtime_url) as connection:
+        connection.execute(
+            "update integration.release_catalog set listen_again_at = now() - interval '1 minute'"
+            " where id = any(%s) and listen_again_at is not null",
+            (list(ids.values()),))
+    assert due() == {ids["Unheard"]}, "a week on: only the album no service had"
+    # The album came out at a service: its songs' links give way to it, and it is not asked about again.
+    catalog.save_listen_links(ids["Unheard"], {"apple": "https://music.apple.com/us/album/unheard/2"}, {}, ask_again=True)
+    assert catalog.listen_links(ids["Unheard"]) == {
+        "album": [{"service": "apple", "url": "https://music.apple.com/us/album/unheard/2"}], "songs": {}}
+    assert due() == set()

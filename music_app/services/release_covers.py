@@ -6,9 +6,12 @@ through the albums in small rounds, the listed ones first, and comes back at onc
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, timedelta
 
+from music_app.services import musicbrainz_http
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
 from music_app.services.cover_provider_runtime import http_get_json
 from music_app.services.cover_refresh_provider import AutomaticCoverSearchRun, search_primary_remote_cover
@@ -16,12 +19,19 @@ from music_app.services.release_album_facts import SEARCHED_COVER_EDGE, find_cov
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_cover_choice import loosely_found_cover
 from music_app.services.release_feeds import NO_CLAUDE_SOURCES
+from music_app.services.release_listen_links import album_links, song_links
 from music_app.services.release_met_albums import look_up_album
 from music_app.services.release_review_estimates import estimates_client
 
 _LOGGER = logging.getLogger(__name__)
 RELEASE_COVERS_JOB_KIND = "releases.covers"
 LOOKUPS_PER_ROUND = 24
+# "Listen on": a few albums a batch and a minute between batches, for Apple's search allows about twenty questions
+# a minute. An album no service has is asked about weekly until it is two months out.
+LISTEN_LINKS_PER_BATCH = 6
+LISTEN_BATCH_SECONDS = 60.0
+LISTEN_AGAIN_DAYS = 60
+_LISTEN_BATCH_AT = [float("-inf")]
 PICTURES_PER_ROUND = 48
 SOURCE_PICTURES_PER_ROUND = 96
 AT_ONCE = 12  # the Cover Art Archive answers slowly, so waiting, not work, fills a round
@@ -34,6 +44,7 @@ def store_release_covers(
 ) -> int:
     """One round; returns how many albums it worked on, 0 when nothing waits or no database answers."""
     user_agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
+    musicbrainz_base = str(config.get("MUSICBRAINZ_BASE_URL") or "https://musicbrainz.org/ws/2").rstrip("/")
     run = AutomaticCoverSearchRun()
     run.disable_spotify(quota_response=False)  # its quota belongs to the library's own covers
 
@@ -112,6 +123,35 @@ def store_release_covers(
     client = estimates_client(key) if key and any(album.get("needs_cover") for album in due) else None
     kept_from_claude = catalog.albums_reviewed_by(NO_CLAUDE_SOURCES, [album["id"] for album in due]) if client else set()
     work += [(look_up, album) for album in due]
+
+    def find_listen_links(album: Mapping[str, object]) -> Callable[[], bool]:
+        """Where the album can be listened to; its songs' pages while no service has the album itself."""
+        def read(url: str):
+            return http_get_json(url, user_agent, service="apple" if "itunes.apple.com" in url else "deezer", context="listen-links")
+
+        def musicbrainz(path: str):
+            return musicbrainz_http.get_json(f"{musicbrainz_base}/{path}", user_agent, context="release-catalog")[0]
+        try:
+            links = album_links(album, read=read, musicbrainz=musicbrainz)
+            tracks = album["tracks"] if isinstance(album.get("tracks"), list) else []
+            songs = {} if links else song_links(
+                str(album["artist"]), [str(track.get("title") or "") for track in tracks], read=read)
+        except Exception as error:  # a service that does not answer is asked again at the next batch
+            _LOGGER.warning("Listen links could not be found: %s", type(error).__name__)
+            return lambda: False
+        released = album.get("release_date")
+        # An album long out that no service has is not asked about again.
+        again = released is None or released > date.today() - timedelta(days=LISTEN_AGAIN_DAYS)
+
+        def save() -> bool:
+            catalog.save_listen_links(album["id"], links, songs, ask_again=again)
+            return False  # a batch of these never calls the next round at once: the services allow few questions
+        return save
+
+    # The services allow few questions a minute: one small batch, then a pause.
+    if time.monotonic() - _LISTEN_BATCH_AT[0] >= LISTEN_BATCH_SECONDS:
+        _LISTEN_BATCH_AT[0] = time.monotonic()
+        work += [(find_listen_links, album) for album in catalog.listen_links_due(LISTEN_LINKS_PER_BATCH)]
     work += [(store_shop_picture, link) for link in catalog.shop_pictures_to_store(PICTURES_PER_ROUND)]
     worked = 0
     with ThreadPoolExecutor(AT_ONCE, thread_name_prefix="release-cover") as pool:

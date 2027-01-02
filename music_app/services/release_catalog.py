@@ -14,6 +14,7 @@ from music_app.services.added_release_gallery import load_finished_wants, publis
 from music_app.services.postgres_connections import pooled_connection as _connect
 from music_app.services.release_near_artists import NearArtists
 from music_app.services.release_identity import release_identity_key
+from music_app.services.release_listen_links import LISTEN_SERVICES
 from music_app.services.release_met_albums import PostgresMetAlbums
 from music_app.services.release_reviews import SEVERAL_ALBUMS, names_several_albums
 
@@ -397,7 +398,55 @@ class PostgresReleaseCatalog:
                 ("discogs", "https://www.discogs.com/release", row["discogs_release_id"])) if known]
         if row["shop_picture"]:
             payload["cover_url"] = payload["cover_thumbnail_url"] = f"/home/shop-editions/{int(row['shop_picture'])}/image"
+        payload["listen_links"] = self.listen_links(release_id)
         return payload
+
+    # --- where an album can be listened to (release_listen_links.py) -------------------------------------------
+
+    def listen_links(self, release_id: int) -> dict[str, object]:
+        """The kept pages of one album: the album's own, or its songs' while no service has the album."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select service, track_title, url from integration.release_listen_links where release_id = %s",
+                (release_id,)).fetchall()
+        rows = sorted(rows, key=lambda row: LISTEN_SERVICES.index(row["service"]))
+        songs: dict[str, list[dict[str, str]]] = {}
+        for row in rows:
+            if row["track_title"]:
+                songs.setdefault(row["track_title"], []).append({"service": row["service"], "url": row["url"]})
+        return {"album": [{"service": row["service"], "url": row["url"]} for row in rows if not row["track_title"]],
+                "songs": songs}
+
+    def listen_links_due(self, limit: int) -> list[dict[str, object]]:
+        """Albums the services were never asked about, the newest first; then the ones to ask about again."""
+        columns = "id, artist, title, release_mbid, release_date, tracks"
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""select {columns} from integration.release_catalog where listen_checked_at is null
+                    order by release_date desc nulls last, id limit %s""", (limit,)).fetchall()
+            if len(rows) < limit:
+                rows += connection.execute(
+                    f"""select {columns} from integration.release_catalog where listen_again_at <= now()
+                        order by listen_again_at limit %s""", (limit - len(rows),)).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_listen_links(
+        self, release_id: int, album: Mapping[str, str], songs: Mapping[str, Mapping[str, str]], *, ask_again: bool,
+    ) -> None:
+        """Keeps what the services answered. Songs are kept only while no service has the album itself."""
+        kept = [(service, "", url) for service, url in album.items()] or [
+            (service, title, url) for title, links in songs.items() for service, url in links.items()]
+        with self._connection() as connection:
+            connection.execute("delete from integration.release_listen_links where release_id = %s", (release_id,))
+            if kept:
+                connection.execute(
+                    """insert into integration.release_listen_links (release_id, service, track_title, url)
+                       select %s, * from unnest(%s::text[], %s::text[], %s::text[])""",
+                    (release_id, *(list(column) for column in zip(*kept))))
+            connection.execute(
+                """update integration.release_catalog set listen_checked_at = now(),
+                     listen_again_at = case when %s then now() + interval '7 days' end where id = %s""",
+                (ask_again and not album, release_id))
 
     def cover_source(self, release_id: int, *, thumbnail: bool) -> str:
         column = "cover_thumbnail_url" if thumbnail else "cover_url"

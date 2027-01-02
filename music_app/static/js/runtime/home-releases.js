@@ -371,6 +371,7 @@ function homeReleaseDetailsAlbum(release) {
     remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
     remote_release: true, allowed_actions: {}, musicbrainz_genres: Array.isArray(release.genres) ? release.genres : [],
     external_links: Array.isArray(release.external_links) ? release.external_links : [],
+    listen_links: release.listen_links || null,
   };
 }
 // Album Details' own loader (track-modal-lightbox-helpers.js) reads a release here: it shares one request between

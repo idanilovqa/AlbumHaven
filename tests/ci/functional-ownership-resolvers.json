@@ -235,10 +235,16 @@
     "integration.release_review_archives": {
       "kind": "global"
     },
+    "integration.release_review_year_requests": {
+      "account": "account_id"
+    },
     "integration.release_reviews": {
       "kind": "global"
     },
     "integration.release_shop_links": {
+      "kind": "global"
+    },
+    "integration.release_listen_links": {
       "kind": "global"
     },
     "integration.release_member_genres": {

@@ -12,6 +12,7 @@ class _Catalog:
         self.pictures, self.shops, self.waiting = [{"others": [], "untried": True, **row} for row in pictures], list(shops), list(due)
         self.joined = 0
         self.asked, self.stored, self.shop_stored, self.found = [], [], [], []
+        self.listening, self.heard = [], []
 
     def pictures_to_store(self, limit): self.asked.append(limit); return self.pictures[:limit]
     def source_pictures_to_try(self, limit): return self.reviewed[:limit]
@@ -22,6 +23,8 @@ class _Catalog:
     def save_picture_stored(self, release_id, *, stored, other_url=""): self.stored.append((release_id, stored, other_url))
     def save_shop_picture_stored(self, link_id, *, stored): self.shop_stored.append((link_id, stored))
     def remember_lookup(self, release_id, lookup): self.found.append((release_id, lookup))
+    def listen_links_due(self, limit): return self.listening[:limit]
+    def save_listen_links(self, release_id, album, songs, *, ask_again): self.heard.append((release_id, album, songs, ask_again))
 
 
 def _run(catalog, *, answers, other="", lookup=Lookup(asked_facts=True)):
@@ -166,3 +169,41 @@ def test_an_album_reviewed_by_a_site_kept_from_claude_is_never_put_to_claude(mon
     release_covers.store_release_covers(
         {"MUSICBRAINZ_USER_AGENT": "AlbumHaven/test", "ALBUM_HAVEN_ANTHROPIC_API_KEY": "key"}, catalog, catalog)
     assert asked == {2: "claude", 3: None}
+
+
+def test_a_batch_finds_where_albums_can_be_listened_to_and_the_next_batch_waits(monkeypatch):
+    monkeypatch.setattr(release_covers, "_LISTEN_BATCH_AT", [float("-inf")])
+    monkeypatch.setattr(release_covers, "album_links", lambda album, *, read, musicbrainz: (
+        {"deezer": "https://www.deezer.com/album/3"} if album["id"] == 1 else {}))
+    monkeypatch.setattr(release_covers, "song_links", lambda artist, titles, *, read: (
+        {titles[0]: {"apple": "https://music.apple.com/us/album/a/8?i=9"}} if titles else {}))
+    today = release_covers.date.today()
+    catalog = _Catalog()
+    catalog.listening = [
+        {"id": 1, "artist": "Northlight", "title": "Low Water", "release_date": today, "tracks": [{"title": "First Light"}]},
+        {"id": 2, "artist": "Northlight", "title": "Next", "release_date": today + release_covers.timedelta(days=30), "tracks": [{"title": "Single"}]},
+        {"id": 3, "artist": "Northlight", "title": "Old", "release_date": today - release_covers.timedelta(days=400), "tracks": None},
+    ]
+    config = {"MUSICBRAINZ_USER_AGENT": "AlbumHaven/test"}
+    assert release_covers.store_release_covers(config, catalog, catalog) == 0, "a batch of these calls no next round at once"
+    assert sorted(catalog.heard, key=lambda row: row[0]) == [
+        (1, {"deezer": "https://www.deezer.com/album/3"}, {}, True),
+        (2, {}, {"Single": {"apple": "https://music.apple.com/us/album/a/8?i=9"}}, True),
+        (3, {}, {}, False),
+    ]
+    # Within the minute the services are left alone.
+    catalog.heard.clear()
+    release_covers.store_release_covers(config, catalog, catalog)
+    assert catalog.heard == []
+
+
+def test_a_service_that_does_not_answer_leaves_the_album_to_be_asked_about_again(monkeypatch):
+    monkeypatch.setattr(release_covers, "_LISTEN_BATCH_AT", [float("-inf")])
+
+    def busy(album, *, read, musicbrainz):
+        raise TimeoutError
+    monkeypatch.setattr(release_covers, "album_links", busy)
+    catalog = _Catalog()
+    catalog.listening = [{"id": 1, "artist": "Northlight", "title": "Low Water", "release_date": None, "tracks": []}]
+    assert release_covers.store_release_covers({"MUSICBRAINZ_USER_AGENT": "AlbumHaven/test"}, catalog, catalog) == 0
+    assert catalog.heard == []

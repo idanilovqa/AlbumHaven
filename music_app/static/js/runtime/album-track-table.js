@@ -180,9 +180,37 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       ...optionalCells,
       path: { content: `<span class="album-track-table__path" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath)}</span>` },
       problem: { content: problemHtml },
-      duration: { content: `<span class="track-duration" data-track-duration-path="${escapeHtml(trackIdentity)}" data-original-duration="${escapeHtml(track.originalDuration || track.duration || '')}">${escapeHtml(track.duration || '')}</span>` },
+      // A song that is out before its album: its signs sit left of the length.
+      duration: { content: `${track.listenLinks ? `<span class="album-track-table__listen-badges">${buildAlbumListenBadgesHtml(track.listenLinks, track.title || '')}</span>` : ''}<span class="track-duration" data-track-duration-path="${escapeHtml(trackIdentity)}" data-original-duration="${escapeHtml(track.originalDuration || track.duration || '')}">${escapeHtml(track.duration || '')}</span>` },
     },
   };
+}
+
+// "Listen on" (owner, 2027-01-01): where a release can be heard. Each service is its own sign, named on hover;
+// a link draws only when it is an HTTPS page on that service's own host.
+const ALBUM_LISTEN_SERVICES = Object.freeze({
+  spotify: Object.freeze({ label: 'Spotify', host: /^open\.spotify\.com$/, icon: 'spotify-icon-green.svg' }),
+  apple: Object.freeze({ label: 'Apple Music', host: /^music\.apple\.com$/, icon: 'applemusic-icon-color.png' }),
+  deezer: Object.freeze({ label: 'Deezer', host: /^(www\.)?deezer\.com$/, icon: 'deezer-icon-color-144.png' }),
+  bandcamp: Object.freeze({ label: 'Bandcamp', host: /\.bandcamp\.com$/, icon: 'bandcamp-button-circle-aqua-64.png' }),
+  youtube: Object.freeze({ label: 'YouTube Music', host: /^music\.youtube\.com$/, icon: 'youtubemusic-favicon-32.png' }),
+});
+
+function buildAlbumListenBadgesHtml(links, subject = '') {
+  return (Array.isArray(links) ? links : []).map((link) => {
+    const service = ALBUM_LISTEN_SERVICES[String(link?.service || '')];
+    let url = null;
+    try { url = new URL(String(link?.url || '')); } catch { url = null; }
+    if (!service || !url || url.protocol !== 'https:' || !service.host.test(url.hostname)) return '';
+    const label = `Listen ${subject ? `to ${subject} ` : ''}on ${service.label}`;
+    return `<a class="album-track-table__listen-badge" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(service.label)}" aria-label="${escapeHtml(label)}"><img src="/static/images/icons/${service.icon}" alt="" width="18" height="18" loading="lazy" decoding="async"></a>`;
+  }).join('');
+}
+
+// The row above the table: the services that have the whole album.
+function buildAlbumListenRowHtml(links) {
+  const badges = buildAlbumListenBadgesHtml(links);
+  return badges ? `<div class="album-track-table__listen" role="group" aria-label="Listen on"><span class="album-track-table__listen-title"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 9.5V8a5.5 5.5 0 0 1 11 0v1.5M2.5 9.5h2v4h-2zM11.5 9.5h2v4h-2z"/></svg>Listen on</span>${badges}</div>` : '';
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -387,7 +415,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${buildAlbumListenRowHtml(config.listenLinks)}${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at

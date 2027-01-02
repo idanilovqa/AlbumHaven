@@ -3346,6 +3346,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
+  // A release no service has yet: the links of its songs that are out, by the song's name.
+  const songListenLinks = album?.listen_links?.songs || {};
   const componentGroups = grouped.groups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
@@ -3404,6 +3406,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
         playable: album?.remote_release !== true,
+        listenLinks: Object.hasOwn(songListenLinks, String(track.title || '')) ? songListenLinks[String(track.title || '')] : null,
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
@@ -3438,6 +3441,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   return buildAlbumTrackTableHtml({
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
+    listenLinks: album?.listen_links?.album,
 
     multiDisc: grouped.multiDisc,
     perDiscLengths: hasNamedLaterDisc,

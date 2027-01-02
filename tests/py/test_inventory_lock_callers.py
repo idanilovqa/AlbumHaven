@@ -15,11 +15,22 @@ TAKES_THE_LOCK = {"inventory_publication_advisory_lock_sql", "_inventory_publica
 PASSES_A_CALLER = {"persist_targeted_inventory_mutation", "publish_folders", "publish"}
 
 
-@pytest.mark.parametrize("caller", relations.INVENTORY_LOCK_CALLERS)
+SCANS = {"scan_batch", "scan_cue", "quick_scan"}
+
+
+@pytest.mark.parametrize("caller", sorted(set(relations.INVENTORY_LOCK_CALLERS) - SCANS))
 def test_the_name_follows_the_unchanged_lock_call(caller):
     assert relations.inventory_publication_advisory_lock_sql(caller=caller) == f"{LOCK} /* {caller} */;"
     assert relations.inventory_publication_advisory_lock_sql(shared=True, caller=caller) == (
         f"{LOCK.replace('xact_lock', 'xact_lock_shared')} /* {caller} */;"
+    )
+
+
+@pytest.mark.parametrize("caller", sorted(SCANS))
+def test_a_scans_lock_also_keeps_the_search_lists_short_for_its_transaction(caller):
+    """In the same statement, so a scan asks the database nothing more, and only until its transaction ends."""
+    assert relations.inventory_publication_advisory_lock_sql(caller=caller) == (
+        f"{LOCK}, set_config('gin_pending_list_limit', '64', true) /* {caller} */;"
     )
 
 

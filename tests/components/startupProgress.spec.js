@@ -163,9 +163,10 @@ test('an unreachable server says it cannot connect, with Retry; Reload is only f
   const [icon, label, button] = await Promise.all([
     retry.locator('svg').boundingBox(), retry.getByText('Retry').boundingBox(), retry.boundingBox(),
   ]);
-  expect(icon.x + icon.width, 'the icon stands before the label').toBeLessThan(label.x);
-  expect(Math.abs((icon.y + icon.height / 2) - (button.y + button.height / 2)), 'the icon is centred').toBeLessThanOrEqual(1);
-  expect(button.height).toBe(34);
+  expect(icon.y + icon.height, 'the record stands above its word').toBeLessThanOrEqual(label.y);
+  for (const part of [icon, label]) {
+    expect(Math.abs((part.x + part.width / 2) - (button.x + button.width / 2)), 'centred in the button').toBeLessThanOrEqual(1);
+  }
   await expect(reload).toBeHidden();
   await expect(page.getByText('Unable to load the library')).toBeHidden();
 
@@ -176,36 +177,38 @@ test('an unreachable server says it cannot connect, with Retry; Reload is only f
 });
 
 for (const width of [390, 1280]) {
-  test(`a load that failed looks like the phone app's own black screen, in a light palette too, at ${width}px`, async ({ page }, testInfo) => {
+  test(`a load that failed stands centred on black, in a light palette too, at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     await loadProgress(page, 50);
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
     await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
     const overlay = page.locator('[data-startup-progress]');
     const logo = overlay.locator('.startup-progress-logo');
-    const card = overlay.locator('.startup-progress-card');
+    const info = overlay.locator('.startup-progress-info');
+    const title = page.getByRole('heading', { name: "Can't connect to the server" });
+    const message = overlay.locator('[data-startup-error-message]');
     const retry = page.getByRole('button', { name: 'Retry' });
 
     await expect(overlay).toHaveCSS('background-color', 'rgb(0, 0, 0)');
     await expect(logo).toBeVisible();
     expect(await logo.evaluate(image => image.complete && image.naturalWidth > 0), 'the logo is drawn').toBe(true);
-    await expect(card).toHaveCSS('background-color', 'rgb(8, 8, 8)');
-    await expect(card).toHaveCSS('border-top-width', '0px');
-    await expect(card).toHaveCSS('outline-style', 'none');
-    await expect(card).toHaveCSS('box-shadow', 'none');
-    await expect(retry).toHaveCSS('background-color', 'rgb(24, 24, 24)');
+    await expect(info).toHaveCSS('color', 'rgb(85, 199, 255)');
+    await expect(title).toHaveCSS('color', 'rgb(255, 255, 255)');
     await expect(retry).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(retry).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(retry).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
 
-    const [logoBox, cardBox, retryBox, titleBox] = await Promise.all([
-      logo.boundingBox(), card.boundingBox(), retry.boundingBox(),
-      page.getByRole('heading', { name: "Can't connect to the server" }).boundingBox(),
-    ]);
-    expect(logoBox.y + logoBox.height, 'the logo stands above the card').toBeLessThanOrEqual(cardBox.y);
-    for (const box of [logoBox, cardBox]) {
-      expect(Math.abs(box.x + box.width / 2 - width / 2), 'centred').toBeLessThanOrEqual(1);
-    }
-    expect(cardBox.width).toBe(width === 390 ? 342 : 480);
-    expect(Math.abs(retryBox.x - titleBox.x), 'Retry stands under the words').toBeLessThanOrEqual(1);
+    const boxes = [];
+    for (const part of [logo, info, title, message, retry]) boxes.push(await part.boundingBox());
+    boxes.forEach((box, index) => {
+      expect(Math.abs(box.x + box.width / 2 - width / 2), `part ${index} is centred`).toBeLessThanOrEqual(1);
+      expect(box.x, `part ${index} is on the screen`).toBeGreaterThanOrEqual(0);
+      if (index) expect(box.y, `part ${index} stands below the one before`).toBeGreaterThanOrEqual(boxes[index - 1].y + boxes[index - 1].height);
+    });
+    await retry.hover();
+    // The arrow's turn takes as long as a fill would need to appear.
+    await expect(retry.locator('.ui-icon__again')).toHaveCSS('transform', 'matrix(0.951057, 0.309017, -0.309017, 0.951057, 0, 0)');
+    await expect(retry, 'no default hover fill').toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await page.screenshot({ path: testInfo.outputPath(`startup-failure-${width}.png`) });
   });
 }

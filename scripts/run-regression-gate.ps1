@@ -103,6 +103,9 @@ if ($Gate -eq 'focused') {
     $pythonCases = @($focusedCases | Where-Object { $_.StartsWith('tests/py/', [StringComparison]::Ordinal) })
     $focusedCases = @($focusedCases | Where-Object { -not $_.StartsWith('tests/py/', [StringComparison]::Ordinal) })
     if ($pythonCases.Count) { $definition.Pytest = @(, $pythonCases) }
+    # Run-only, never merged: the component and JavaScript files of the change under test.
+    $definition.Node = @('tests/js/red-proof/notification-before.test.js', 'tests/js/runtime/notification-ui-helpers.test.js', 'tests/js/saved-notification-delivery.test.js', 'tests/js/path-input-suffix.test.js', 'tests/js/runtime/musicbrainz-corrections.test.js', 'tests/js/runtime/appearance-workspace.test.js')
+    $definition.Components = @('pathInputSuffix.spec.js', 'anchorJoinGeometry.spec.js', 'musicbrainzCorrections.spec.js')
     # The trusted copy of this script lists fixtures before the tested ref runs; it reads the tested ref's
     # registry as data from the working directory.
     $dataRoot = if (Test-Path -LiteralPath (Join-Path $repositoryRoot 'tests\ci\performance-targets.json')) {

@@ -14007,6 +14007,11 @@ def _artist_musicbrainz_projection_joins_sql(
                 select 1 from library.album_bonus_joins joins
                 where joins.library_id = identity_album.library_id and joins.bonus_album_key = identity_album.album_key
                   and joins.state = 'joined' and joins.applied_at is not null)
+              -- Nor an album kept, empty, for songs renamed onto another album's name (local_album_song_returns).
+              and not exists (
+                select 1 from library.local_album_song_returns awaited
+                where awaited.library_id = identity_album.library_id and awaited.album_key = identity_album.album_key
+                  and not exists (select 1 from library.local_tracks own where own.album_id = identity_album.id))
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true

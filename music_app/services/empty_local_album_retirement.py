@@ -15,8 +15,8 @@ successor already holds its own. A row that still
 holds a track, such as an album whose files are all missing ("Album not
 found"), is never touched here.
 
-One move carries nothing: every song of an album that holds something a person decided joins one album that
-already held songs of its own (a rename onto another album's name). That album's row is kept, empty, with all
+One move carries nothing: every song of an album joins one album that already held songs of its own (a rename
+onto another album's name). That album's row is kept, empty, with all
 it holds, and the album the songs joined gets nothing of it (library.local_album_song_returns, migration 0994).
 Renamed back, the songs are on their album as it was. The row goes, as any empty row does, with the first move
 out of the joined album after which none of those songs is on it any more.
@@ -230,8 +230,8 @@ def _keep_for_songs(
     moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None,
     moved_paths: Iterable[str] | None,
 ) -> set[int]:
-    """The emptied albums now kept for their songs: those of ``holding`` whose songs all joined one album that
-    held songs of its own. One statement, and none when no such album is named."""
+    """The emptied albums now kept for their songs: those of ``holding`` (the emptied ones) whose songs all joined
+    one album that held songs of its own. One statement, and none when no such album is named."""
     pairs = [(album_id, next(iter(targets))) for album_id, targets in sorted(successors.items())
              if album_id in holding and len(targets) == 1 and None not in targets]
     paths = sorted({str(path) for path in moved_paths or ()})
@@ -341,7 +341,7 @@ def retire_vacated_local_albums(
 
     A caller whose moves are a person's renames names the songs that moved: ``moved_tracks`` by their ids for
     each pair of albums, or ``moved_paths`` by their files. Only then an album is kept for its songs (above), at
-    the cost of one statement, and only when an emptied album holds something a person decided.
+    the cost of one statement for the emptied albums whose songs all joined one album.
 
     One statement when no album was emptied; two for emptied ones that hold nothing. Else one more for the delete and
     one for each kind of state held, with one for its ratings to be logged, one that finds the other choices dropped
@@ -367,17 +367,12 @@ def retire_vacated_local_albums(
         successors[album_id] = {None}
         parameters["album_ids"].append(album_id)
         parameters["successor_ids"].append(None)
-    bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
-    choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
-    if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):
-        return
     if moved_tracks or moved_paths:
-        decided = {int(row["id"]) for row in emptied if row["holds_album_rating"] or row["holds_disc_rating"]} | {
-            int(row["id"]) for row in choices if any(row[holds] for holds in _CHOICES_HELD)}
-        kept = _keep_for_songs(connection, successors, decided, moved_tracks, moved_paths)
+        # Before anything of an emptied album is read or deleted: the kept ones are no longer among them.
+        kept = _keep_for_songs(connection, successors, {int(row["id"]) for row in emptied if not row.get("waited")},
+                               moved_tracks, moved_paths)
         if kept:
             emptied = [row for row in emptied if int(row["id"]) not in kept]
-            choices = [row for row in choices if int(row["id"]) not in kept]
             successors = {album_id: targets for album_id, targets in successors.items() if album_id not in kept}
             left = [(album_id, target) for album_id, target in zip(parameters["album_ids"], parameters["successor_ids"])
                     if album_id not in kept]
@@ -385,6 +380,10 @@ def retire_vacated_local_albums(
             parameters["successor_ids"] = [target for _album_id, target in left]
             if not emptied:
                 return
+    bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
+    choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
+    if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):
+        return
     carry_choices(connection, choices)
     parameters["split_ids"] = [album_id for album_id, targets in sorted(successors.items())
                                if len(targets - {None}) > 1]

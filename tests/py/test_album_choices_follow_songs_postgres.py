@@ -667,11 +667,14 @@ def test_live_a_release_picked_by_hand_can_still_be_undone_after_the_album_is_re
 
 
 def _shown(fixture, album):
-    """Where an album shows: the gallery's entries of its key, and its Problematic Files items."""
+    """Where an album shows: the gallery's cards of its key (the entries the gallery and its counts are read
+    from), the album facts that search and the artist lists are built from, and its Problematic Files items."""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         return connection.execute(
-            """select (select count(*) from library.gallery_projection_occurrences
-                       where payload ->> 'album_key' = %(album_key)s) as gallery,
+            """select (select count(*) from library.gallery_membership_entries
+                       where album_key = %(album_key)s) as gallery,
+                      (select count(*) from library.local_relation_album_facts
+                       where album_id = %(album_id)s) as facts,
                       (select count(*) from library.problematic_index_items
                        where album_id = %(album_id)s) as problematic""",
             {"album_key": album["album_key"], "album_id": album["album_id"]}).fetchone()
@@ -720,7 +723,7 @@ def test_live_an_album_renamed_onto_another_albums_name_and_back_is_as_it_was(
         assert connection.execute(_VALUES.format(key=_BY_KEY), other).fetchone() == own, "the other album changed"
         assert connection.execute(_VALUES.format(key=_BY_KEY), album).fetchone() == mine
     assert _dropped(fixture) == [] and _dropped(fixture, "Lantern Fields") == []
-    assert dict(_shown(fixture, album)) == {"gallery": 0, "problematic": 0}, "an empty album shows"
+    assert dict(_shown(fixture, album)) == {"gallery": 0, "facts": 0, "problematic": 0}, "an empty album shows"
 
     rename(renamed, {"album": "Quiet Harbour"})
 

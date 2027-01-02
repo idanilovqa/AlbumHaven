@@ -685,8 +685,9 @@ test('another copy of an album shows what the album shows for the same song: a c
     buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
     document: { documentElement: null },
   });
-  const song = (folder, title, number, disc = 1) => ({ path: `Music/${folder}/${number}.flac`, title, track_number: number,
-    disc_number: disc, duration_seconds: 180 });
+  // Each file has a path of its own: two songs of one number on different discs are two files.
+  const song = (folder, title, number, disc = 1) => ({ path: `Music/${folder}/${disc}-${number}.flac`, title,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
   const own = [song('One', 'Steel Gate', 1), song('One', 'Own Song', 2), song('One', 'Untitled', 3)];
   const album = { tracks: own, track_rows: [
     { path: own[0].path, title: 'Steel Gate', cover_of_artist: 'Ironvale' },

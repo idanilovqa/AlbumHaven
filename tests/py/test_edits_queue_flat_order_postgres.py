@@ -53,6 +53,7 @@ def _loose(setup_url, *names):
                 (track["library_id"], track["id"]))
             keys.append(f"loose-track:{track['id']}")
         connection.execute(f"delete from {RUNS} where reason = 'flat-order'")
+        connection.execute("update library.musicbrainz_edits_queue_fills set flat_ready = false")
     return keys
 
 
@@ -214,6 +215,7 @@ def test_groups_stored_before_the_order_take_their_names_in_batches_with_progres
         albums = connection.execute(f"select count(distinct album_key) as n from {GROUPS}").fetchone()["n"]
         connection.execute(f"update {GROUPS} set flat_artist = null, flat_title = null")
         connection.execute(f"delete from {RUNS} where reason = 'flat-order'")
+        connection.execute("update library.musicbrainz_edits_queue_fills set flat_ready = false")
 
         # One album is stored again while the fill waits: it has its names, and the fill leaves them.
         connection.execute("update library.local_albums set title = 'Zenith' where album_key = 'scale::9'")
@@ -315,6 +317,7 @@ def test_the_fill_steps_aside_for_a_request_before_every_batch(monkeypatch):
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(f"update {GROUPS} set flat_artist = null, flat_title = null")
         connection.execute(f"delete from {RUNS} where reason = 'flat-order'")
+        connection.execute("update library.musicbrainz_edits_queue_fills set flat_ready = false")
     steps = []
 
     def step_aside():

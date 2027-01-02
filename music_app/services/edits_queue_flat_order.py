@@ -6,6 +6,8 @@ track's changes keep its artist and album, as its tags name them.
 """
 from __future__ import annotations
 
+from music_app.services.edits_queue_states import fill_done_sql, fill_ready_sql
+
 FLAT_NAME_LENGTH = 256
 # An album's names for the order: ``title`` and ``artist`` name the values. No artist sorts first.
 FLAT_NAMES_SQL = (f"left(coalesce({{title}}, ''), {FLAT_NAME_LENGTH}) as flat_title,"
@@ -110,10 +112,9 @@ _FILL_SQL = f"""
         completed_at = case when not exists (select 1 from batch) then now() end
     from run where moved.id = run.id;
 """
+_FILL_DONE_SQL = fill_done_sql("flat_ready", FILL_REASON)
 # Whether the active library's order is complete, so that Flat may read by it.
-FLAT_READY_SQL = f"""exists (select 1 from library.musicbrainz_correction_refresh_runs filled
-                    where filled.library_id = active_library.library_id and filled.reason = '{FILL_REASON}'
-                      and filled.completed_at is not null)"""
+FLAT_READY_SQL = fill_ready_sql("flat_ready")
 
 
 def unopened_fills(connection: object) -> list[dict]:
@@ -125,8 +126,11 @@ def fill_flat_order(connection: object, *, unopened: list[dict]) -> bool:
     """One batch of the fill, in the caller's transaction and under the corrections lock; whether to call again."""
     for library in unopened:
         connection.execute(_OPEN_FILL_SQL, library)
+    if unopened:
+        connection.execute(_FILL_DONE_SQL)
     if not connection.execute(_OPEN_RUN_SQL).fetchall():
         return False
     if not connection.execute(_FILL_LOOSE_SQL).fetchall():
         connection.execute(_FILL_SQL)
+        connection.execute(_FILL_DONE_SQL)
     return True

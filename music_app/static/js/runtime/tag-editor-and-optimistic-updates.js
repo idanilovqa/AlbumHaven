@@ -3556,10 +3556,14 @@ function shownAlbumTrackPlace(track) {
 // of the album's own song at its place with its title (the same song in another file), so a copy shows what the
 // album shows for it: a cover's original band, guests, a corrected title. One pass over the album's songs and one
 // over the copy's; a file whose song the album lacks stays without a row. Returns the corrected title of each such
-// file, by its path: that one the album's song carries itself, not its row.
+// file, by its path: that one the album's song carries itself, not its row. The album's own files are listed again
+// in their copy's tab, from the copy's list, which carries no corrected title: each takes its own by its path.
 function addCopyTrackRows(trackRowByPath, tracks, album) {
   const pathOf = (track) => String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
   const correctedTitles = new Map();
+  for (const own of Array.isArray(album?.tracks) ? album.tracks : []) {
+    if (own?.display_title && pathOf(own)) correctedTitles.set(pathOf(own), own.display_title);
+  }
   if (!trackRowByPath.size || tracks.every((track) => trackRowByPath.has(pathOf(track)))) return correctedTitles;
   const songOf = (track) => [getPositiveAlbumTrackSortNumber(track?.disc_number) || 1,
     getPositiveAlbumTrackSortNumber(track?.track_number) || 0, String(track?.title || '').trim().toLocaleLowerCase()].join('\u0000');

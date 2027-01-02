@@ -710,6 +710,9 @@ test('another copy of an album shows what the album shows for the same song: a c
   const ownShown = ['Lantern Quay|||', 'Own Song||feat. Solo Voice|Solo Voice', 'Steel Gate|Ironvale||'];
   assert.deepEqual(shown(own), ownShown);
   assert.deepEqual(shown(copy), ['Hidden Song|||', ...ownShown.slice(0, 1), 'Other Song|||', ...ownShown.slice(1)]);
+  // The album's own files as their copy's tab lists them: the same paths, from the copy's list, which carries no
+  // corrected title.
+  assert.deepEqual(shown(own.map(({ display_title: _shown, ...file }) => file)), ownShown);
   // A song of another title at the same place takes no row.
   assert.deepEqual(shown([song('Two', 'Another Gate', 1)]), ['Another Gate|||']);
   // The album's own rows are not changed by drawing a copy.

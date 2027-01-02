@@ -883,6 +883,8 @@ function openLooseTracksForLooseOnlySearch(matched = true) {
   const view = state.view || {};
   const query = String(view.query || '').trim();
   if (!query || state.ui?.looseOnlySearchSubmittedQuery !== query) return;
+  // A view the server did not answer holds no albums because none were read, not because none match.
+  if (state.ui?.galleryUnreachable) return;
   const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
   if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
     looseOnlySearchWithAlbums = search;

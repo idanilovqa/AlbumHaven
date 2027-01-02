@@ -17897,6 +17897,7 @@ async function syncCustomCollectionSearchIndicator() {
 
 
   const deciding = state.ui.customCollectionSearchAutoOpenQuery === query && !state.ui.pendingViewTransition
+    && !state.ui.galleryUnreachable
     && !(Array.isArray(state.view?.artists_sidebar) && state.view.artists_sidebar.length);
   if (deciding) setLibraryTreeSearchLoading(true);
   try {
@@ -17926,7 +17927,9 @@ function openBestCustomCollectionForSearch(query) {
   const pending = state.ui.customCollectionSearchAutoOpenQuery;
 
   if (pending && pending !== query && !state.ui.pendingViewTransition) state.ui.customCollectionSearchAutoOpenQuery = '';
-  if (pending !== query || state.ui.pendingViewTransition) return;
+
+
+  if (pending !== query || state.ui.pendingViewTransition || state.ui.galleryUnreachable) return;
   state.ui.customCollectionSearchAutoOpenQuery = '';
   openBestCustomCollection();
 
@@ -23115,6 +23118,8 @@ function openLooseTracksForLooseOnlySearch(matched = true) {
   const view = state.view || {};
   const query = String(view.query || '').trim();
   if (!query || state.ui?.looseOnlySearchSubmittedQuery !== query) return;
+
+  if (state.ui?.galleryUnreachable) return;
   const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
   if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
     looseOnlySearchWithAlbums = search;

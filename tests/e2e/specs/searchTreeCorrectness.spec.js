@@ -647,11 +647,13 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     await searchToolbarActions.waitForDefaultRootUrl();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     await navigationPanelActions.waitForSidebarArtistNames(rootSnapshot.names);
+    expect(searchToolbarActions.readLocation()).toEqual({ pathname: '/', search: '' });
+    // Home is the root page (owner, 2026-12-26): the gallery is read from All Artists.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
     await galleryActions.waitForGalleryScrollAtStart();
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe('');
     expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
-    expect(searchToolbarActions.readLocation()).toEqual({ pathname: '/', search: '' });
   });
 });
 

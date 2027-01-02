@@ -50,6 +50,8 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   expect(initial.initial_view_partial).toBe(false);
   const summary = `${initial.artist_count} artists · ${initial.album_count} albums`;
   expect(html).toContain(`data-gallery-context-summary>${summary}`);
+  // Home is the root page (owner, 2026-12-26): the gallery is read from All Artists.
+  await galleryActions.switchToAllArtistsFromHome();
   await galleryActions.waitForGalleryReady();
   await galleryActions.waitForInitialRefreshCompleted();
   await expect(ui.summary).toHaveText(summary);
@@ -414,6 +416,8 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
     ));
     await page.getByRole('button', { name: /sign in/i }).click();
     await navigation;
+    // Home is the root page (owner, 2026-12-26): the gallery is read from All Artists.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
     await galleryActions.waitForInitialRefreshCompleted();
 

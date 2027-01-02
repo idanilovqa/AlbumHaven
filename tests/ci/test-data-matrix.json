@@ -78939,7 +78939,7 @@
         "reason": "Writes the shared worker-account gallery view preference row (account-scoped, not case-owned) with no scoped restore; an existing scoped restore (layoutPreferenceIsolation) would make it owned-bounded-cleanup."
       },
       "evidence": [
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:350",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:356",
         "tests/e2e/poms/mobileLayoutPage.js:513",
         "music_app/static/js/runtime/gallery-main-interactions.js:1280",
         "music_app/static/js/runtime/client-preferences-helpers.js:180",
@@ -79104,10 +79104,10 @@
         "reason": "Writes owned inventory through the real watcher and restarts the app in cleanup; the scoped cleanup does not prove baseline (library revision, derived rows), and no whole restore follows this target today."
       },
       "evidence": [
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:481",
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:521",
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:552",
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:651",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:487",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:527",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:558",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:657",
         "tests/e2e/helpers/libraryFilesystemWatcherFixture.js:141",
         "tests/e2e/helpers/managedAppLifecycle.js:242",
         "scripts/run-playwright.cjs:1591",
@@ -79315,7 +79315,7 @@
         "reason": "Writes the shared worker-account gallery view preference row (account-scoped, not case-owned) with no scoped restore; an existing scoped restore (layoutPreferenceIsolation) would make it owned-bounded-cleanup."
       },
       "evidence": [
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:664",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:670",
         "tests/e2e/poms/mobileLayoutPage.js:513",
         "music_app/static/js/runtime/gallery-main-interactions.js:1280",
         "music_app/static/js/runtime/client-preferences-helpers.js:180",

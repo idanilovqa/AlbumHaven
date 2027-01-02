@@ -80,6 +80,12 @@ def _library(connection, *, pairs: int, others: int, other_artists: int = 0, own
     connection.execute("analyze library.local_albums")
     connection.execute("analyze library.local_tracks")
     connection.execute("analyze library.album_bonus_joins")
+    # The artists' stored tallies too (0369), as a bulk save analyzes them (0486). The rolled-back libraries before
+    # this one leave the table due for autovacuum's analyze; one that ran while the table was empty or half
+    # written left the tally's keyed reads planned as a read of every artist's row (run 53173856132: 401 rows a
+    # read, 1,606 in all). Analyzed here they are planned for the rows there are, and the analyze holds
+    # autovacuum off the table until the rollback.
+    connection.execute("analyze library.musicbrainz_artist_attention")
     return library_id, bonus_ids
 
 

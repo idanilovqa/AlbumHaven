@@ -220,13 +220,8 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
     input.value = event.target.value;
     changeValue(input.value);
   });
-  content.addEventListener('click', (event) => {
-    const link = event.target.closest?.('[data-open-musicbrainz-url]');
-    if (!link) return;
-    event.preventDefault();
-    const url = link.dataset.openMusicbrainzUrl;
-    if (url && /^https:\/\/musicbrainz\.org\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
-  });
+  // The field's open action is a [data-open-musicbrainz-url] control: the document's click handler opens its page
+  // (handleMusicBrainzArtistProblemEvent). A second handler here opened a second tab for the same click.
   wireAlbumRemoteResources(content, info, albumKey, { onChanged: settle, takeRelease: (value) => {
     input.value = value;
     input.closest('details').open = true;

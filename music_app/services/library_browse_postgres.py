@@ -3022,6 +3022,10 @@ class PostgresLibraryBrowseRepository:
             )
             stored = (results, settled) if results is not None else None
         self._attach_duplicate_sources([detail_album], connection=connection, stored=stored)
+        # "Ask again" is a gallery card's note, set while any album of the library waits for the background pass.
+        # Album Details never reads it, and its answer's ETag names the album's own content: with the note in it,
+        # another album's save made the next open of this one a whole new answer (FTC-ALBUM-DETAILS-045).
+        detail_album.pop("duplicate_state_pending", None)
         detail_album["album_id"] = first_row_payload.get("album_id")
         detail_album["cover_candidate_snapshot"] = _cover_candidate_snapshot_summary(
             first_row_payload.get("cover_candidate_snapshot")

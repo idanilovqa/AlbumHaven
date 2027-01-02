@@ -679,6 +679,7 @@ def test_signature_backfill_contract_works_in_fixed_batches_and_ends_at_its_mark
     """Owner 2026-12-08 (0363): the one-time pass over listings stored before picture signatures. However large the
     library, each batch reads, marks and lists at most one batch of folders; every folder is listed once; and a
     start after the completion marker reads that row and nothing else. Measured: the heaviest batch."""
+    from contextlib import contextmanager
     from dataclasses import asdict, fields
 
     from music_app.services import local_cover_inventory
@@ -692,6 +693,19 @@ def test_signature_backfill_contract_works_in_fixed_batches_and_ends_at_its_mark
         counts = OperationCounts()
         heaviest = OperationCounts()
         mark = {}
+        # The worker marks a folder finished inside its work slot and releases the slot's lock (one statement) after
+        # that, so the backfill can reach the end of its batch before the last folder's release ran. A batch is
+        # counted once the worker has left the slot: each batch then holds its own hundred releases, never the one
+        # before's as well (505 statements, run 53170625576).
+        slot = threading.Lock()
+        work_slot = repository.work_slot
+
+        @contextmanager
+        def whole_slot():
+            with slot, work_slot() as admitted:
+                yield admitted
+
+        monkeypatch.setattr(repository, "work_slot", whole_slot)
 
         def snapshot():
             return {**asdict(counts), "sql_statements": tables.statements, "affected_rows": tables.written,
@@ -699,8 +713,9 @@ def test_signature_backfill_contract_works_in_fixed_batches_and_ends_at_its_mark
 
         def measured(method):
             def call(*args):
-                result = method(*args)
-                now = snapshot()
+                with slot:
+                    result = method(*args)
+                    now = snapshot()
                 for field in fields(OperationCounts):
                     if isinstance(now.get(field.name), (int, float)):
                         delta = now[field.name] - mark.get(field.name, 0)

@@ -85,6 +85,11 @@ export class MusicBrainzInfoActions {
     return asked.url();
   }
 
+  // How many tabs the browser holds: the app's own, and any a click opened that nothing closed.
+  openTabs() {
+    return this.dialog.dialog.page().context().pages().length;
+  }
+
   async type(reference) {
     await this.dialog.reference.fill(reference);
   }

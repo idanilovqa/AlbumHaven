@@ -50,6 +50,8 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
     // The field holds a release's ID, so its link opens the release's page, never a release group's.
     expect(await musicBrainzInfoActions.openPageInNewTab()).toBe(`https://musicbrainz.org/release/${stored.release}`);
     await musicBrainzInfoActions.closeDialog();
+    // One click opens one tab: a second one would stay in front of the app for the rest of the session.
+    expect(musicBrainzInfoActions.openTabs(), 'the click opened no second tab').toBe(1);
   });
 
   await stepLogger.step('An album with no release says so and asks for one', async () => {

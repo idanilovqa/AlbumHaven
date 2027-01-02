@@ -1242,6 +1242,12 @@ def edition_rows(rows: list[dict[str, object]], *, title: object, proposed: obje
     return [*rows[:at], added, *rows[at:]]
 
 
+def renamed_by_hand(exceptions: Mapping[tuple, str], title: object) -> bool:
+    """Whether the album's title ``title`` is one the user typed and kept against the album's match."""
+    held = ("album", 0, 0, str(title or ""))
+    return any(origin == "confirmed_edit" and change[:4] == held for change, origin in exceptions.items())
+
+
 def _mark_shown(rows: list[dict[str, object]], album: Mapping[str, object]) -> None:
     """Mark (``pair_proven``) the waiting values that show although the match is not certain (shows_waiting), or whose
     name only completes a cut-off tag. Where more than half of the album's songs would take a name of something else,
@@ -1367,15 +1373,18 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 proposed = in_own_letters(current, str(proposed or "").strip())
                 change = (field, disc, track, str(current or ""), proposed)
         # Copies with different titles can still share an artist change: it is one change.
-        if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
+        # An album title the user typed and kept against the match is still suggested: it waits for approval whatever
+        # its kind, and is not shown in place of the tag meanwhile.
+        by_hand = field == "album" and renamed_by_hand(exceptions, current)
+        if (_differs(current, proposed) and (by_hand or exceptions.get(change) != "confirmed_edit")
                 and (shown_only or is_proposable(field, current, proposed) or change in exceptions or change in approved
                      or field == "album" and replaces_script(current, proposed))
                 and change not in seen_changes):
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
-                         "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
-                         "source": source, "extra": extra,
+                         "kind": kind or classify(field, current, proposed), "kept": by_hand or change in exceptions,
+                         "source": source, "extra": extra, **({"after_undo": True} if by_hand else {}),
                          "marker": field == "title" and kind is None and source == "musicbrainz"
                          and _only_adds_marker(
                              current, str(proposed).strip(), local, remote, listed),

@@ -128,10 +128,48 @@ STORE_WORK_ORIGINALS = """
     update integration.musicbrainz_work_originals originals
     set state = rows.state, original_recording_mbid = rows.original_recording_mbid,
         original_artist_credit = rows.original_artist_credit, undetermined_way = rows.undetermined_way,
+        recording_browse_ended_at = null,
         checked_at = %(observed_at)s, failed_at = null, updated_at = %(observed_at)s
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(work_mbid uuid, state text, original_recording_mbid uuid,
                                                      original_artist_credit text, undetermined_way text)
     where originals.work_mbid = rows.work_mbid
+"""
+
+# A work with more recordings than one look-up reads, read further on a mirror (0998): the next such work in key
+# order (0998's partial index holds only them), claimed by failed_at for a quarter of an hour, so another lane
+# skips it and a stopped or failed read goes on after that from the page stored. Only once the marker row of the
+# pass below exists, completed or not: without it nothing is claimed.
+CLAIM_WORK_RECORDING_BROWSE = """
+    update integration.musicbrainz_work_originals originals
+    set failed_at = %(now)s, updated_at = %(now)s
+    where originals.work_mbid = (
+      select work_mbid from integration.musicbrainz_work_originals
+      where state = 'undetermined' and undetermined_way = 'too_many_recordings'
+        and recording_browse_ended_at is null
+        and (failed_at is null or failed_at < %(now)s - interval '15 minutes')
+        and exists (select 1 from integration.musicbrainz_work_original_rereads)
+      order by work_mbid
+      limit 1
+      for update skip locked)
+    returning originals.work_mbid::text, originals.recording_browse as progress
+"""
+# The pages read so far; a read the mirror cut short keeps its claim, so it rests.
+STORE_WORK_RECORDING_BROWSE = """
+    update integration.musicbrainz_work_originals originals
+    set recording_browse = %(progress)s::jsonb,
+        failed_at = case when %(rests)s then originals.failed_at end, updated_at = %(observed_at)s
+    where originals.work_mbid = %(work_mbid)s
+      and originals.state = 'undetermined' and originals.undetermined_way = 'too_many_recordings'
+"""
+# The further read's end, with a band or with the reason none is named.
+END_WORK_RECORDING_BROWSE = """
+    update integration.musicbrainz_work_originals originals
+    set state = %(state)s, original_recording_mbid = %(original_recording_mbid)s,
+        original_artist_credit = %(original_artist_credit)s, undetermined_way = %(undetermined_way)s,
+        recording_browse = null, recording_browse_ended_at = %(observed_at)s,
+        checked_at = %(observed_at)s, failed_at = null, updated_at = %(observed_at)s
+    where originals.work_mbid = %(work_mbid)s
+      and originals.state = 'undetermined' and originals.undetermined_way = 'too_many_recordings'
 """
 
 # The one-time pass that reads the undetermined works again (0996), a keyed batch at a time: the next works after

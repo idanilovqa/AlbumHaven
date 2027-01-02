@@ -256,6 +256,109 @@ def test_a_work_with_more_recordings_than_the_pages_read_names_no_original_band(
     assert (found["state"], found["way"]) == ("undetermined", "too_many_recordings")
 
 
+# A work with more recordings than one look-up reads, read further on a configured mirror (0998).
+import json  # noqa: E402
+
+FIRST_RECORDING = "00000000-0000-4000-8000-0000000000e9"
+
+
+def _large_work(pages, special=None, count=None, fail_at=None):
+    """A work of ``pages`` full pages: later recordings by one band, and ``special`` recordings by page."""
+    def answer(url):
+        if "/recording?" not in url:
+            return {"relations": []}
+        page = int(parse_qs(urlparse(url).query)["offset"][0]) // 100
+        if page == fail_at:
+            return None
+        found = [] if page >= pages else [
+            _recording(f"00000000-0000-4000-8000-{page * 100 + index:012x}", (LATER_BAND, "Night Ferry"), "1990",
+                       _performance(WORK)) for index in range(100 - len((special or {}).get(page, [])))
+        ] + list((special or {}).get(page, []))
+        return {"recording-count": pages * 100 if count is None else count, "recordings": found}
+    return answer
+
+
+def _read_further(client, progress=None):
+    """Passes, each going on from the stored progress of the last, as the idle step stores it."""
+    answers = []
+    while not answers or answers[-1].get("state") == "reading":
+        answers.append(client.work_original_artist_further(WORK, progress))
+        progress = json.loads(json.dumps(answers[-1].get("progress")))
+    return answers
+
+
+def _pages_asked(asked):
+    return [int(parse_qs(urlparse(url).query)["offset"][0]) // 100 for url in asked if "/recording?" in url]
+
+
+def test_on_a_mirror_a_work_with_many_recordings_is_read_further_and_goes_on_from_its_stored_page():
+    special = {2: [_recording(COVER_RECORDING, (COVER_BAND, "Copper Choir"), "1950", _performance(WORK, "cover"))],
+               37: [_recording(FIRST_RECORDING, (ORIGINAL_BAND, "Ironvale"), "1962-03", _performance(WORK))]}
+    client, asked = _client(_large_work(50, special))
+    assert client.reads_mirror
+    assert client.work_original_artist(WORK)["way"] == "too_many_recordings", "one look-up still names none"
+    del asked[:]
+
+    answers = _read_further(client)
+
+    # 5,000 recordings: fifty pages, each asked once, twenty a pass.
+    assert _pages_asked(asked) == list(range(50))
+    assert [answer["progress"]["page"] for answer in answers[:-1]] == [20, 40]
+    # What is stored between passes does not grow with the work.
+    assert [len(answer["progress"]["earliest"]) for answer in answers[:-1]] == [1, 1]
+    assert answers[-1]["state"] == "found"
+    assert answers[-1]["original_recording_mbid"] == FIRST_RECORDING
+    assert [credit["name"] for credit in answers[-1]["original_artist_credit"]] == ["Ironvale"]
+
+
+def test_a_work_read_further_ties_when_another_band_has_the_earliest_date_pages_apart():
+    special = {3: [_recording(FIRST_RECORDING, (ORIGINAL_BAND, "Ironvale"), "1962-03", _performance(WORK))],
+               31: [_recording(COVER_RECORDING, (COVER_BAND, "Copper Choir"), "1962", _performance(WORK))]}
+    client, _asked = _client(_large_work(40, special))
+
+    last = _read_further(client)[-1]
+
+    assert (last["state"], last["way"]) == ("undetermined", "tie") and "tied" not in last
+
+
+def test_musicbrainz_org_is_never_read_further():
+    asked = []
+    client = api.MusicBrainzClient(base_url="https://musicbrainz.org/ws/2", user_agent="AlbumHaven/test",
+                                   get_json=lambda url, _agent, **_kwargs: asked.append(url))
+
+    found = client.work_original_artist_further(WORK, None)
+
+    assert not client.reads_mirror and asked == []
+    assert (found["state"], found["way"]) == ("undetermined", "too_many_recordings")
+
+
+def test_a_work_beyond_the_mirrors_pages_keeps_its_reason_and_is_read_no_further():
+    pages = api.MIRROR_WORK_RECORDING_PAGES
+    client, asked = _client(_large_work(pages + 1))
+
+    answers = _read_further(client)
+
+    assert _pages_asked(asked) == list(range(pages)), "the pages are bounded on a mirror too"
+    assert (answers[-1]["state"], answers[-1]["way"]) == ("undetermined", "too_many_recordings")
+    assert "progress" not in answers[-1]
+
+
+def test_a_read_the_mirror_cuts_short_keeps_the_pages_it_has_and_goes_on_from_them():
+    special = {30: [_recording(FIRST_RECORDING, (ORIGINAL_BAND, "Ironvale"), "1962-03", _performance(WORK))]}
+    client, asked = _client(_large_work(32, special, fail_at=25))
+    first = client.work_original_artist_further(WORK, None)
+    cut = client.work_original_artist_further(WORK, first["progress"])
+
+    assert cut["classification"] != "complete" and cut["progress"]["page"] == 25
+    assert _pages_asked(asked) == list(range(26))
+
+    healed, again = _client(_large_work(32, special))
+    last = _read_further(healed, json.loads(json.dumps(cut["progress"])))[-1]
+
+    assert _pages_asked(again) == list(range(25, 32)), "no page read before the cut is asked again"
+    assert last["original_recording_mbid"] == FIRST_RECORDING
+
+
 def test_a_work_the_mirror_does_not_answer_for_is_not_stored_as_undetermined():
     client, _asked = _client(lambda _url: None)
 
@@ -409,6 +512,89 @@ def test_with_nothing_else_waiting_a_running_pass_makes_undetermined_works_wait_
              "original_recording_mbid": None, "original_artist_credit": None}
     assert store_cover_credits(busy, Mirror(works={WORK: found}), observed_at=NOW)["cover_credits"] == {"works": 1}
     assert [(row["state"], row["undetermined_way"]) for row in busy.originals] == [("undetermined", "tie")]
+
+
+class LargeWorks(Repository):
+    """Works with too many recordings for one look-up, each claimed once a pass."""
+    def __init__(self, *claims):
+        super().__init__()
+        self.claims, self.progress, self.ended = list(claims), [], []
+
+    def claim_work_recording_browse(self, **_kwargs):
+        return self.claims.pop(0) if self.claims else None
+
+    def store_work_recording_browse(self, **kwargs):
+        self.progress.append(kwargs)
+
+    def end_work_recording_browse(self, *, work, observed_at):
+        self.ended.append(work)
+
+
+class ReadingMirror(Mirror):
+    reads_mirror = True
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    def work_original_artist_further(self, mbid, progress):
+        self.asked.append(("further", mbid, progress))
+        return self.answers.pop(0)
+
+
+def test_with_nothing_else_waiting_one_large_work_is_read_some_pages_further_and_its_progress_stored():
+    stored = {"page": 20, "seen": 2000, "uncovered": True, "earliest": []}
+    further = {"page": 40, "seen": 4000, "uncovered": True, "earliest": []}
+    repository = LargeWorks({"work_mbid": WORK, "progress": stored}, {"work_mbid": OTHER_WORK, "progress": None})
+    mirror = ReadingMirror({"classification": "complete", "state": "reading", "progress": further})
+
+    result = store_cover_credits(repository, mirror, observed_at=NOW)
+
+    assert mirror.asked == [("further", WORK, stored)], "one work a pass, from its stored page"
+    assert result == {"processed": True, "state": "succeeded", "cover_credits": {"work_pages": 40}}
+    assert repository.progress == [{"work_mbid": WORK, "progress": further, "rests": False, "observed_at": NOW}]
+    assert repository.ended == [] and repository.originals == []
+
+
+def test_a_large_work_read_to_its_end_is_stored_with_its_band_or_with_its_reason():
+    band = {"classification": "complete", "state": "found", "original_recording_mbid": PLAIN_RECORDING,
+            "original_artist_credit": [{"name": "Ironvale", "artist_mbid": ORIGINAL_BAND, "artist_name": "Ironvale",
+                                        "join_phrase": ""}]}
+    beyond = {"classification": "complete", "state": "undetermined", "way": "too_many_recordings",
+              "original_recording_mbid": None, "original_artist_credit": None}
+    repository = LargeWorks({"work_mbid": WORK, "progress": None}, {"work_mbid": OTHER_WORK, "progress": None})
+    mirror = ReadingMirror(band, beyond)
+
+    assert store_cover_credits(repository, mirror, observed_at=NOW)["cover_credits"] == {"works": 1}
+    assert store_cover_credits(repository, mirror, observed_at=NOW)["cover_credits"] == {"works": 1}
+
+    assert [(row["work_mbid"], row["state"], row["original_artist_credit"], row["undetermined_way"])
+            for row in repository.ended] == [(WORK, "found", "Ironvale", None),
+                                            (OTHER_WORK, "undetermined", None, "too_many_recordings")]
+    assert repository.progress == []
+
+
+def test_a_large_work_the_mirror_cuts_short_keeps_its_pages_and_rests():
+    read = {"page": 25, "seen": 2500, "uncovered": True, "earliest": []}
+    repository = LargeWorks({"work_mbid": WORK, "progress": None})
+    mirror = ReadingMirror({"classification": "transient_failure", "progress": read})
+
+    assert store_cover_credits(repository, mirror, observed_at=NOW) == {"processed": False, "state": "idle"}
+    assert repository.progress == [{"work_mbid": WORK, "progress": read, "rests": True, "observed_at": NOW}]
+    assert repository.ended == []
+
+
+def test_large_works_wait_while_the_source_is_musicbrainz_org_or_other_work_is_due():
+    public = LargeWorks({"work_mbid": WORK, "progress": None})
+    # Mirror, the stand-in of the other tests, names no mirror: as the client of musicbrainz.org.
+    assert store_cover_credits(public, Mirror(), observed_at=NOW) == {"processed": False, "state": "idle"}
+    assert len(public.claims) == 1, "nothing was claimed"
+
+    busy = LargeWorks({"work_mbid": WORK, "progress": None})
+    busy.reread = {"done": 500, "total": 1391, "completed": False}
+    mirror = ReadingMirror()
+    assert store_cover_credits(busy, mirror, observed_at=NOW)["cover_credits"] == {"reread": 500, "total": 1391}
+    assert mirror.asked == [] and len(busy.claims) == 1
 
 
 def test_album_details_names_each_covered_tracks_original_band_by_disc_and_track():

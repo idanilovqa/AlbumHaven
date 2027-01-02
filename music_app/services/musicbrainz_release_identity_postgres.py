@@ -35,13 +35,16 @@ from music_app.services.filename_evidence_postgres import refresh_artist_filenam
 from music_app.services.musicbrainz_cover_credits_postgres import (
     ADVANCE_BACKFILL,
     CLAIM_WORK_ORIGINALS,
+    CLAIM_WORK_RECORDING_BROWSE,
     END_BACKFILL,
+    END_WORK_RECORDING_BROWSE,
     READ_BACKFILL,
     REREAD_BATCH,
     REREAD_UNDETERMINED_WORKS,
     START_BACKFILL,
     STORE_TRACK_RECORDINGS,
     STORE_WORK_ORIGINALS,
+    STORE_WORK_RECORDING_BROWSE,
     TRACK_RECORDINGS_BATCH,
     TRACK_RECORDINGS_DUE,
     WORK_ORIGINALS_BATCH,
@@ -579,6 +582,29 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 row = connection.execute(REREAD_UNDETERMINED_WORKS, {
                     "now": _aware_utc(now), "limit": max(1, min(int(limit), 1000))}).fetchone()
         return _row_mapping(row) or None
+
+    def claim_work_recording_browse(self, *, now: datetime) -> dict[str, object] | None:
+        """The next work with too many recordings to be read further (0998), with the ``progress`` stored for
+        it; None when none is due or the marker row of the undetermined works' pass does not exist."""
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                row = connection.execute(CLAIM_WORK_RECORDING_BROWSE, {"now": _aware_utc(now)}).fetchone()
+        return _row_mapping(row) or None
+
+    def store_work_recording_browse(self, *, work_mbid: str, progress: dict[str, object], rests: bool,
+                                    observed_at: datetime) -> None:
+        """How far a work's further read has come; ``rests``: the mirror cut it short, so its claim stays."""
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(STORE_WORK_RECORDING_BROWSE, {
+                    "work_mbid": work_mbid, "progress": json.dumps(progress), "rests": bool(rests),
+                    "observed_at": _aware_utc(observed_at)})
+
+    def end_work_recording_browse(self, *, work: dict[str, object], observed_at: datetime) -> None:
+        """A further read's end: the work's band, or the reason none is named, and no progress kept."""
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(END_WORK_RECORDING_BROWSE, {**work, "observed_at": _aware_utc(observed_at)})
 
     def claim_section_retry(self, *, now: datetime) -> dict[str, object] | None:
         """The " / " album whose Discogs check is most overdue, held for 15 minutes so another

@@ -226,3 +226,69 @@ def test_a_covered_work_is_claimed_once_rests_a_day_after_a_failure_and_its_band
     rows = _apply_musicbrainz_track_covers({"musicbrainz_release": release,
                                             "track_rows": [dict(track) for track in tracks]})["track_rows"]
     assert [row.get("cover_of_artist") for row in rows] == ["Ironvale", None]
+
+
+def _browse_state(setup_url, work):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return tuple(connection.execute(
+            "select state, undetermined_way, recording_browse, recording_browse_ended_at is not null as ended"
+            " from integration.musicbrainz_work_originals where work_mbid = %s", (work,)).fetchone().values())
+
+
+def test_a_work_with_many_recordings_is_claimed_only_behind_the_marker_row_and_keeps_its_progress(monkeypatch):
+    setup_url, repository, _library, _ids = _seed(monkeypatch)
+    many, tied = (f"00000000-0000-4000-8000-00000000046{digit}" for digit in "12")
+    undetermined = {"state": "undetermined", "original_recording_mbid": None, "original_artist_credit": None}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_work_originals (work_mbid) values (%s), (%s)",
+                           (many, tied))
+    repository.store_work_originals(observed_at=NOW, works=[
+        {"work_mbid": many, **undetermined, "undetermined_way": "too_many_recordings"},
+        {"work_mbid": tied, **undetermined, "undetermined_way": "tie"}])
+
+    # No marker row: switched off, nothing is claimed.
+    assert repository.claim_work_recording_browse(now=NOW) is None
+
+    # The marker row, also a completed one, switches it on; only the work with too many recordings is taken.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_work_original_rereads (total, completed_at) values (0, now())")
+    assert repository.claim_work_recording_browse(now=NOW) == {"work_mbid": many, "progress": None}
+    assert repository.claim_work_recording_browse(now=NOW) is None, "held: another lane finds nothing"
+
+    # A stopped pass leaves the claim: the work is taken again a quarter of an hour later, not before.
+    assert repository.claim_work_recording_browse(now=NOW + timedelta(minutes=14)) is None
+    later = NOW + timedelta(minutes=16)
+    assert repository.claim_work_recording_browse(now=later) == {"work_mbid": many, "progress": None}
+
+    # Pages read: the next pass goes on from them at once.
+    read = {"page": 20, "seen": 2000, "uncovered": True, "earliest": [
+        {"id": ORIGINAL, "first-release-date": "1962-03", "artist-credit": [
+            {"name": "Ironvale", "joinphrase": "", "artist": {"id": BAND, "name": "Ironvale"}}]}]}
+    repository.store_work_recording_browse(work_mbid=many, progress=read, rests=False, observed_at=later)
+    assert repository.claim_work_recording_browse(now=later) == {"work_mbid": many, "progress": read}
+
+    # A read the mirror cut short keeps its pages and its claim.
+    cut = {**read, "page": 25, "seen": 2500}
+    repository.store_work_recording_browse(work_mbid=many, progress=cut, rests=True, observed_at=later)
+    assert repository.claim_work_recording_browse(now=later + timedelta(minutes=14)) is None
+    much_later = later + timedelta(minutes=16)
+    assert repository.claim_work_recording_browse(now=much_later) == {"work_mbid": many, "progress": cut}
+
+    # Beyond the pages read on a mirror: the stored reason stays, and the work is not begun again.
+    repository.end_work_recording_browse(observed_at=much_later, work={
+        "work_mbid": many, **undetermined, "undetermined_way": "too_many_recordings"})
+    assert _browse_state(setup_url, many) == ("undetermined", "too_many_recordings", None, True)
+    assert repository.claim_work_recording_browse(now=much_later + timedelta(days=30)) is None
+
+    # Looked up anew (the pass that reads undetermined works again), it may be read further once more, and a
+    # band found ends it for good.
+    repository.store_work_originals(observed_at=much_later, works=[
+        {"work_mbid": many, **undetermined, "undetermined_way": "too_many_recordings"}])
+    assert repository.claim_work_recording_browse(now=much_later) == {"work_mbid": many, "progress": None}
+    repository.end_work_recording_browse(observed_at=much_later, work={
+        "work_mbid": many, "state": "found", "original_recording_mbid": ORIGINAL,
+        "original_artist_credit": "Ironvale", "undetermined_way": None})
+    assert _browse_state(setup_url, many) == ("found", None, None, True)
+    assert repository.claim_work_recording_browse(now=much_later + timedelta(days=30)) is None
+    assert _browse_state(setup_url, tied) == ("undetermined", "tie", None, False)

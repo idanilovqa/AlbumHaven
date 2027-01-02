@@ -427,6 +427,11 @@ def _padded_date(date: str) -> str:
 
 # The most pages of a work's recordings read for its original band; a work with more names none.
 WORK_RECORDING_PAGES = 20
+# A configured mirror is read further for such a work, WORK_RECORDING_PAGES at a time (0998); beyond these it
+# names none either. musicbrainz.org keeps the bound above.
+MIRROR_WORK_RECORDING_PAGES = 300
+# The most recordings of a work's earliest year kept while its pages are read.
+_EARLIEST_RECORDINGS_KEPT = 100
 # The most tied artists whose members are read to find the one that wrote the work; more stay a tie.
 TIED_ARTISTS_READ = 5
 # MusicBrainz's artist-work relations that say the artist wrote the work, and its work-work relations that say one
@@ -450,6 +455,67 @@ def _named(recording: JsonDict) -> JsonDict | None:
 
 def _without_tied(found: JsonDict) -> JsonDict:
     return {key: value for key, value in found.items() if key != "tied"}
+
+
+def _undetermined(way: str) -> JsonDict:
+    """No band is named; ``way`` says why (stored with the work, 0996)."""
+    return {"classification": "complete", "state": "undetermined", "way": way,
+            "original_recording_mbid": None, "original_artist_credit": None}
+
+
+def _recordings_read(progress: object = None) -> JsonDict:
+    """What the pages of a work's recordings read so far hold, begun anew or from a stored ``progress``: the next
+    ``page``, how many recordings were ``seen``, whether any is no cover (``uncovered``), and the dated ones that
+    are no cover of the ``earliest`` year, one per lead artist and date."""
+    stored = progress if isinstance(progress, dict) else {}
+    earliest = [item for item in stored.get("earliest") or []
+                if isinstance(item, dict) and _text(item.get("first-release-date"))]
+    return {"page": max(0, _integer(stored.get("page"))), "seen": max(0, _integer(stored.get("seen"))),
+            "uncovered": bool(stored.get("uncovered")), "earliest": earliest[:_EARLIEST_RECORDINGS_KEPT]}
+
+
+def _add_recordings(read: JsonDict, recordings: list[JsonDict], work: str) -> None:
+    """One more page folded into ``read``, so a work's pages are never held together. Only the earliest year is
+    kept: the recordings that may tie with the earliest share its year."""
+    read["seen"] += len(recordings)
+    kept = read["earliest"]
+    for item in recordings:
+        if _performs_as_cover(item, work):
+            continue
+        read["uncovered"] = True
+        date = _text(item.get("first-release-date"))
+        if not date or (kept and date[:4] > kept[0]["first-release-date"][:4]):
+            continue
+        if kept and date[:4] < kept[0]["first-release-date"][:4]:
+            del kept[:]
+        lead = _lead_artist(item)
+        if any(other["first-release-date"] == date and _lead_artist(other) == lead for other in kept):
+            continue
+        kept.append({"id": item.get("id"), "first-release-date": date, "artist-credit": [
+            {"name": credit.get("name"), "joinphrase": credit.get("joinphrase"),
+             "artist": {"id": credit["artist"].get("id"), "name": credit["artist"].get("name")}}
+            for credit in item.get("artist-credit") or []
+            if isinstance(credit, dict) and isinstance(credit.get("artist"), dict)]})
+    if len(kept) > _EARLIEST_RECORDINGS_KEPT:
+        kept.sort(key=lambda item: _padded_date(item["first-release-date"]))
+        del kept[_EARLIEST_RECORDINGS_KEPT:]
+
+
+def _earliest_band(read: JsonDict) -> JsonDict:
+    """The band of the earliest recording that is no cover, once every page is read. A tie carries ``tied``: the
+    recordings that may be the earliest, in date order."""
+    dated = sorted(read["earliest"], key=lambda item: _padded_date(item["first-release-date"]))
+    if not dated:
+        return _undetermined("all_covers" if read["seen"] and not read["uncovered"] else "none_dated")
+    original = dated[0]
+    raw = original["first-release-date"]
+    # The same date at the precision either gives ("1983" and "1983-10") may be the earlier one.
+    tied = [item for item in dated[1:]
+            if (item["first-release-date"].startswith(raw) or raw.startswith(item["first-release-date"]))
+            and _lead_artist(item) != _lead_artist(original)]
+    if tied:
+        return {**_undetermined("tie"), "tied": [original, *tied]}
+    return _named(original) or _undetermined("no_credit")
 
 
 def _artist_credit(value: object) -> list[JsonDict]:
@@ -1155,7 +1221,39 @@ class MusicBrainzClient:
         normalized = _valid_mbid(work_mbid)
         if not normalized:
             return {"classification": "invalid_request"}
-        found = self._earliest_recording_band(normalized)
+        return self._settled(normalized, self._earliest_recording_band(normalized))
+
+    @property
+    def reads_mirror(self) -> bool:
+        """True when the configured source is a mirror, not musicbrainz.org itself."""
+        host = (urllib.parse.urlparse(self.base_url).hostname or "").casefold()
+        return bool(host) and host != "musicbrainz.org" and not host.endswith(".musicbrainz.org")
+
+    def work_original_artist_further(self, work_mbid: object, progress: object, *,
+                                     pages: int = WORK_RECORDING_PAGES) -> JsonDict:
+        """The next ``pages`` of a work with more recordings than ``work_original_artist`` reads, on a configured
+        mirror only. ``progress`` is what the last call answered, None at first, so a work is never begun twice.
+        While pages are left the answer's ``state`` is "reading" and it carries ``progress``, as does one the
+        mirror cut short. The last answer is ``work_original_artist``'s: every recording was read, or
+        MIRROR_WORK_RECORDING_PAGES were and the work still has too many."""
+        normalized = _valid_mbid(work_mbid)
+        if not normalized:
+            return {"classification": "invalid_request"}
+        if not self.reads_mirror:
+            return _undetermined("too_many_recordings")
+        read = _recordings_read(progress)
+        ended, failure = self._read_recording_pages(
+            normalized, read, min(read["page"] + max(1, int(pages)), MIRROR_WORK_RECORDING_PAGES))
+        if failure:
+            return {**failure, "progress": read}
+        if ended == "complete":
+            return self._settled(normalized, _earliest_band(read))
+        if ended == "short" or read["page"] >= MIRROR_WORK_RECORDING_PAGES:
+            return _undetermined("too_many_recordings")
+        return {"classification": "complete", "state": "reading", "progress": read}
+
+    def _settled(self, normalized: str, found: JsonDict) -> JsonDict:
+        """``found`` from the work's recordings, with the two reads that settle a tie or a version."""
         way = found.get("way")
         if found.get("classification") != "complete" or way not in {"tie", "all_covers", "none_dated"}:
             return _without_tied(found)
@@ -1172,42 +1270,31 @@ class MusicBrainzClient:
         return _without_tied(earlier) if earlier["state"] == "found" else found
 
     def _earliest_recording_band(self, work: str) -> JsonDict:
-        """``work_original_artist`` from the work's recordings alone. A tie carries ``tied``: the recordings that
-        may be the earliest, in date order."""
-        recordings, total = [], None
-        for page in range(WORK_RECORDING_PAGES):
+        """``work_original_artist`` from the work's recordings alone, WORK_RECORDING_PAGES at most."""
+        read = _recordings_read()
+        ended, failure = self._read_recording_pages(work, read, WORK_RECORDING_PAGES)
+        if failure:
+            return failure
+        return _earliest_band(read) if ended == "complete" else _undetermined("too_many_recordings")
+
+    def _read_recording_pages(self, work: str, read: JsonDict, last: int) -> tuple[str | None, JsonDict | None]:
+        """The work's recordings from ``read``'s page up to page ``last``, each page folded into ``read``. Ends
+        "complete" with every recording seen, "short" on an empty page before that, None with pages left; the
+        second value is a read the source did not answer."""
+        while read["page"] < last:
             query = urllib.parse.urlencode({"work": work, "inc": "artist-credits work-rels", "fmt": "json",
-                                            "limit": 100, "offset": page * 100})
+                                            "limit": 100, "offset": read["page"] * 100})
             payload, transport = self.get_json(f"{self.base_url}/recording?{query}", self.user_agent)
             if not isinstance(payload, dict):
-                return {"classification": _transport_classification(transport), "transport": transport}
+                return None, {"classification": _transport_classification(transport), "transport": transport}
             found = [item for item in payload.get("recordings") or [] if isinstance(item, dict)]
-            recordings += found
-            total = _integer(payload.get("recording-count"), len(recordings))
-            if not found or len(recordings) >= total:
-                break
-        # ``way``: why no band is named (stored with the work, 0996).
-        def undetermined(way: str) -> JsonDict:
-            return {"classification": "complete", "state": "undetermined", "way": way,
-                    "original_recording_mbid": None, "original_artist_credit": None}
-        if total is not None and len(recordings) < total:
-            return undetermined("too_many_recordings")
-        dated = sorted(((_padded_date(_text(item.get("first-release-date"))), item) for item in recordings
-                        if _text(item.get("first-release-date")) and not _performs_as_cover(item, work)),
-                       key=lambda pair: pair[0])
-        if not dated:
-            covers = recordings and all(_performs_as_cover(item, work) for item in recordings)
-            return undetermined("all_covers" if covers else "none_dated")
-        original = dated[0][1]
-        raw = _text(original.get("first-release-date"))
-        # The same date at the precision either gives ("1983" and "1983-10") may be the earlier one.
-        tied = [item for _date, item in dated[1:]
-                if (_text(item.get("first-release-date")).startswith(raw)
-                    or raw.startswith(_text(item.get("first-release-date"))))
-                and _lead_artist(item) != _lead_artist(original)]
-        if tied:
-            return {**undetermined("tie"), "tied": [original, *tied]}
-        return _named(original) or undetermined("no_credit")
+            _add_recordings(read, found, work)
+            read["page"] += 1
+            if read["seen"] >= _integer(payload.get("recording-count"), read["seen"]):
+                return "complete", None
+            if not found:
+                return "short", None
+        return None, None
 
     def _work_relations(self, work: str) -> JsonDict:
         """A work's writers (artists) and the works it is a version of, in one read."""

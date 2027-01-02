@@ -236,24 +236,38 @@ _KEEP_FOR_SONGS_SQL = f"""with moved as (
     join library.local_albums as album on album.library_id = kept.library_id and album.album_key = kept.album_key"""
 
 
-# Where the songs of a tag save came from, when they left an album that keeps songs for a name no album had: one
-# row for each, found by its file on the new album. A song of several files is one row.
+# Where the songs of a tag save came from, when they left an album that keeps songs: one row for each, found by
+# its file on the album it is on now. A song of several files is one row. A song that went to the album it once
+# came from, or to its own album that was kept for it, went home: that row is forgotten and none is written.
 _REMEMBER_ORIGIN_SQL = f"""
+    with moved as materialized (
+      select distinct home.library_id, home.album_key, taker.album_key as joined_album_key, song.id as track_id
+      from unnest(%(paths)s::text[], %(album_ids)s::bigint[], %(new_album_ids)s::bigint[])
+        as given(path, album_id, new_album_id)
+      join library.local_albums as home on home.id = given.album_id
+      join library.local_albums as taker on taker.id = given.new_album_id and taker.library_id = home.library_id
+      join library.local_track_files as file on file.private_path = given.path
+      join library.local_tracks as song on song.id = file.track_id and song.album_id = taker.id
+    ), went_home as (
+      delete from {_SONG_RETURNS} as origin using moved
+      where origin.library_id = moved.library_id and origin.album_key = moved.joined_album_key
+        and origin.local_track_id = moved.track_id
+    )
     insert into {_SONG_RETURNS} (library_id, album_key, joined_album_key, local_track_id, origin_only)
-    select distinct home.library_id, home.album_key, taker.album_key, song.id, true
-    from unnest(%(paths)s::text[], %(album_ids)s::bigint[], %(new_album_ids)s::bigint[])
-      as moved(path, album_id, new_album_id)
-    join library.local_albums as home on home.id = moved.album_id
-    join library.local_albums as taker on taker.id = moved.new_album_id and taker.library_id = home.library_id
-    join library.local_track_files as file on file.private_path = moved.path
-    join library.local_tracks as song on song.id = file.track_id and song.album_id = taker.id
+    select moved.library_id, moved.album_key, moved.joined_album_key, moved.track_id, true
+    from moved
+    -- Read as it was before ``went_home`` deleted it.
+    where not exists (
+      select 1 from {_SONG_RETURNS} as origin
+      where origin.library_id = moved.library_id and origin.album_key = moved.joined_album_key
+        and origin.local_track_id = moved.track_id)
     on conflict (library_id, album_key, local_track_id)
       do update set joined_album_key = excluded.joined_album_key, origin_only = true"""
 
 
 def remember_song_origins(connection: Any, moves: Iterable[tuple[str, int, int]]) -> None:
     """``moves``: (a song's file, the album it left, the album it is on now) for the songs a person's rename took
-    from an album that keeps songs to a name no album had. One statement, and none without such a song."""
+    from an album that keeps songs. One statement, and none without such a song."""
     rows = sorted({(str(path), int(album_id), int(new_album_id)) for path, album_id, new_album_id in moves})
     if rows:
         connection.execute(_REMEMBER_ORIGIN_SQL, {

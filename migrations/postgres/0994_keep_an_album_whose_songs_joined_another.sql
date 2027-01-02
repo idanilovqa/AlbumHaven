@@ -6,8 +6,8 @@
 -- other album was never given anything of it. One row per song, read by the album it waits for and by the album
 -- its song joined; a song's row goes with the song, an album's rows with either album.
 --
--- A song that leaves an album for a name no album had makes a new album, where it is no foreign song. Only where
--- it came from is kept then (origin_only): renamed back, it is its album's own again, and no row is kept for it.
+-- A song that leaves an album which keeps other songs is no foreign song where it goes. Only where it came from
+-- is kept then (origin_only): renamed back, it is its album's own again, and no row is kept for it.
 --
 -- The row is kept and read by empty_local_album_retirement. No stored row changes here: albums emptied before
 -- this migration were retired then and stay so.

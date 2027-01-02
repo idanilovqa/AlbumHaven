@@ -742,6 +742,29 @@ def test_live_songs_split_off_to_a_new_name_and_renamed_back_are_the_albums_own_
     assert _foreign_songs(fixture) == {"Quiet Harbour": []}
 
 
+def test_live_songs_moved_to_an_album_in_two_saves_and_all_renamed_back_leave_their_album_as_it_was(
+        watcher_repair_inventory):
+    """The second save's songs join an album that is there by then; they still came from their own album, and
+    going back they are its own again, with no row kept for the album they were on."""
+    fixture = watcher_repair_inventory
+    first, second = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    third = {**fixture.entry("Owner/Quiet Harbour/03.flac", album="Quiet Harbour"), "track_number": 3,
+             "title": "Quiet Harbour Song 3"}
+    fixture.seed(first, second, third)
+    _edit_album_tag(fixture, [second], "Paper Comet")
+    _edit_album_tag(fixture, [third], "Paper Comet")
+    assert _song_rows(fixture) == [("quiet harbour", "paper comet", True)] * 2
+
+    _edit_album_tag(fixture, [{**second, "album": "Paper Comet"}], "Quiet Harbour")
+    assert _song_rows(fixture) == [("quiet harbour", "paper comet", True)], "the song that went home is forgotten"
+    _edit_album_tag(fixture, [{**third, "album": "Paper Comet"}], "Quiet Harbour")
+
+    assert [(album["album_key"].split("::")[-1], album["track_count"]) for album in _albums(fixture)] == [
+        ("quiet harbour", 3)]
+    assert _song_rows(fixture) == []
+    assert _foreign_songs(fixture) == {"Quiet Harbour": []}
+
+
 def test_live_a_song_split_off_and_renamed_onto_another_album_than_its_own_is_foreign_there(watcher_repair_inventory):
     """Only the album a song came from takes it back as its own: on any other album that held songs it is a song
     of the album it was last on, whose row is kept for it."""

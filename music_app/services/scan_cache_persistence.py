@@ -3127,14 +3127,13 @@ class PostgresScanCacheAdapter:
                 for rebind in joined_rebinds:
                     if rebind["source_album_id"] not in kept_for_songs:
                         connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
-            # Songs that left an album which keeps songs, for a name no album had: where they came from is kept.
+            # Songs that left an album which keeps songs: where they came from is kept.
             emptied_keys = {key for result in results for key in result.get("retired_album_keys") or ()}
             remember_song_origins(connection, [
                 (path, int(result["source_album_id"]), int(result["destination_album_id"]))
                 for paths, result in zip(groups, results) for path in paths
                 if result.get("source_album_id") and result.get("destination_album_id")
                 and result["source_album_id"] != result["destination_album_id"]
-                and int(result["destination_album_id"]) in named_anew
                 and result.get("source_album_key") not in emptied_keys])
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
@@ -3669,7 +3668,8 @@ class PostgresScanCacheAdapter:
             })
             if source_album_id and source_album_id != destination_album_id:
                 # Tracks joined another album: the row they emptied goes; its ratings and artist identity move with
-                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs nothing.
+                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs one
+                # statement, for where its songs came from.
                 # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
                 # every destination is known (a split carries nothing).
                 if vacated_album_moves is not None:
@@ -3682,8 +3682,8 @@ class PostgresScanCacheAdapter:
                         # Not kept for its songs (they went home, or the other album held none): the album ended,
                         # and its notifications go with its songs, as for a new name.
                         connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), joined_rebind)
-                elif result.get("inserted_destination_album"):
-                    # The album keeps songs and these left it for a name no album had: where they came from is kept.
+                else:
+                    # The album keeps songs and these left it: where they came from is kept.
                     remember_song_origins(connection, [
                         (path, source_album_id, destination_album_id) for path in normalized_paths])
             elif source_album_id and source_album_key != destination_album_key:

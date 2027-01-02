@@ -116,6 +116,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.albumCombineKeepRings = page.locator(
       '#problematic-folder-combine .compact-data-table-choice:has([data-album-combine-keep]) .compact-data-table-check');
     this.albumCombineConfirmButton = page.locator('#utility-problematic-detail [data-album-combine-confirm]');
+    this.albumCombineCancelButton = page.locator('#utility-problematic-detail [data-album-combine-cancel]');
     this.albumCombineDialog = page.getByRole('dialog', { name: 'Combine album folders?' });
     this.albumCombineAcceptButton = this.albumCombineDialog.getByRole('button', { name: 'Combine', exact: true });
     this.albumFoldersCombinedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Album folders combined.' });

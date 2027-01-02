@@ -128,8 +128,16 @@ test('FTC-MBID-090 Combine of an album whose two folders are rated differently a
   await stepLogger.step('Cancel moves nothing: the album still lists two folders and every file is where it was', async () => {
     await question.cancel.click();
     await expect(question.dialog).toBeHidden();
-    await expect(tab.duplicateCopies).toHaveCount(2);
+    // Back at the choice of the folder to keep, as it was left: both folders, the first chosen.
+    await expect(tab.albumCombineKeepChoices).toHaveCount(2);
+    await expect(tab.albumCombineKeepChoices.first()).toBeChecked();
+    await expect(tab.albumCombineConfirmButton).toBeEnabled();
     await expect(tab.albumFoldersCombinedToast).toHaveCount(0);
+    expect(await filesPerFolder()).toEqual([3, 2]);
+    // Cancel of that choice too: the album lists its two folders again.
+    await tab.albumCombineCancelButton.click();
+    await expect(tab.albumCombineKeepChoices).toHaveCount(0);
+    await expect(tab.duplicateCopies, 'the album still lists its two folders').toHaveCount(2);
     expect(await filesPerFolder()).toEqual([3, 2]);
   });
 

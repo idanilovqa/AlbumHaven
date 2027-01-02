@@ -116,8 +116,11 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
                     "year": ("display_year", "display_year"), "edition": ("edition", "display_edition")}
     listed = [track for track in album.get("tracks") or [] if isinstance(track, MutableMapping)]
     untagged = untagged_disc(track.get("disc_number") for track in listed)
-    tracks = {(local_disc_number(track.get("disc_number"), untagged), _number(track.get("track_number"))): track
-              for track in listed}
+    # The files at each place, as listed. An album in two folders holds the same song there in a file of each.
+    placed: dict[tuple[int, int], list[MutableMapping[str, object]]] = {}
+    for track in listed:
+        placed.setdefault((local_disc_number(track.get("disc_number"), untagged),
+                           _number(track.get("track_number"))), []).append(track)
     # A row naming its track (two songs at one place) shows on that track alone.
     named = {str(track["key"]): track for track in listed if track.get("key")}
     # A change that names its track goes last: it shows there over one that names only the track's place.
@@ -131,17 +134,28 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             if str(album.get(tag_field) or "") != proposed:
                 album[display_field] = proposed
             continue
-        track = (named.get(str(correction["track_key"])) if correction.get("track_key")
-                 else tracks.get((_number(correction["disc_number"]), _number(correction["track_number"]))))
-        if track is None:
-            continue
-        if field == "file":  # A broken file proposed for deletion: listed apart until it is removed.
-            track["display_local_only"] = True
-        elif field in _TRACK_PLACES:
-            if _number(proposed) and _number(track.get(field)) != _number(proposed):
-                track[_TRACK_PLACES[field]] = _number(proposed)
-        elif field in _TRACK_FIELDS and track.get(field) != proposed:
-            track[_TRACK_FIELDS[field]] = proposed
+        if correction.get("track_key"):
+            track = named.get(str(correction["track_key"]))
+            changed = [track] if track is not None else []
+        else:
+            changed = _same_song(placed.get((_number(correction["disc_number"]), _number(correction["track_number"]))))
+        for track in changed:
+            if field == "file":  # A broken file proposed for deletion: listed apart until it is removed.
+                track["display_local_only"] = True
+            elif field in _TRACK_PLACES:
+                if _number(proposed) and _number(track.get(field)) != _number(proposed):
+                    track[_TRACK_PLACES[field]] = _number(proposed)
+            elif field in _TRACK_FIELDS and track.get(field) != proposed:
+                track[_TRACK_FIELDS[field]] = proposed
+
+
+def _same_song(at_place: list[MutableMapping[str, object]] | None) -> list[MutableMapping[str, object]]:
+    """The files a change that names only a place reaches: the last file listed there, and every other file there
+    with its title (the same song in another copy). Another song at that place keeps its own values."""
+    if not at_place:
+        return []
+    title = str(at_place[-1].get("title") or "").strip().casefold()
+    return [track for track in at_place if str(track.get("title") or "").strip().casefold() == title]
 
 
 # By the index on (library_id, album_key): named without its library, an album costs a read of every album (PG 17).

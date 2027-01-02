@@ -227,6 +227,8 @@ export class TagEditor extends BasePage {
     });
     this.musicbrainzConfirmDiffers = this.confirmOverlay.locator('#tag-edit-musicbrainz-differs');
     this.musicbrainzConfirmDiffersLines = this.musicbrainzConfirmDiffers.locator('li');
+    // The line that the typed album name is another album of the artist.
+    this.musicbrainzConfirmJoins = this.musicbrainzConfirmDiffers.locator('[data-musicbrainz-joins]');
     this.musicbrainzConfirmNo = this.confirmOverlay.getByRole('button', { name: 'Cancel', exact: true });
     this.musicbrainzConfirmContinue = this.confirmOverlay.getByRole('button', { name: 'Save, keep match', exact: true });
     this.musicbrainzConfirmUnlink = this.confirmOverlay.getByRole('button', { name: 'Save & unlink', exact: true });

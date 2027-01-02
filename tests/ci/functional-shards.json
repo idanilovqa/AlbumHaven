@@ -4376,6 +4376,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBID-088 a matched album renamed to a name of its own is listed as named apart from its release; one renamed onto another album says so first, and that album lists a mixed track list with the songs marked",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
       "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
       "area": "album-details",

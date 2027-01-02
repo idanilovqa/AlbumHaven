@@ -191,3 +191,42 @@ test('the combined answer saves at once; only a lone row 11 opens the confirm', 
     expect(await page.evaluate(() => window.calls)).toEqual(call ? [call] : []);
   }
 });
+
+// The question "This edit no longer matches MusicBrainz" says when the typed name is another album of the artist.
+const CONFIRM = read('music_app/templates/partials/confirm-modals.html')
+  .match(/<div class="confirm-modal" id="tag-edit-confirm-modal" hidden>[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/)[0]
+  .replace(/\{#[\s\S]*?#\}/g, '').replace(/\{\{[\s\S]*?\}\}/g, '');
+const JOINS = { new_album: false, joins_album: true, artist_name: 'Brackenfold Choir', title: 'Harbor Lights', suggestions: [] };
+
+async function question(page, options) {
+  await apply(page, { album: 'Harbor Lights', ...options });
+  expect(await page.evaluate(() => window.result)).toBe(true);
+  return page.evaluate((html) => {
+    document.body.insertAdjacentHTML('beforeend', html);
+    const modal = document.getElementById('tag-edit-confirm-modal');
+    modal.hidden = false;
+    window.syncTagEditConfirmMusicBrainz(window.buildChangedTagEditorUpdates(null, null, window.state.tagEditor.values));
+    return [...modal.querySelectorAll('#tag-edit-musicbrainz-differs > p.confirm-modal-text')].map((line) => line.textContent);
+  }, CONFIRM);
+}
+
+test('a rename onto another album of the artist says the songs will join it', async ({ page }) => {
+  expect(await question(page, { answer: JOINS })).toEqual([
+    '“Harbor Lights” is already an album of Brackenfold Choir. These songs will join it.']);
+  await expect(page.locator('#tag-edit-confirm-title')).toHaveText('This edit no longer matches MusicBrainz');
+  await expect(page.locator('#tag-edit-confirm-modal [data-musicbrainz-joins]')).toBeVisible();
+});
+
+test('a rename to a name no album of the artist has says nothing about joining', async ({ page }) => {
+  expect(await question(page, { answer: { ...JOINS, joins_album: false } })).toEqual([]);
+});
+
+test('the joining line goes when the name is typed over after the check', async ({ page }) => {
+  expect(await question(page, { answer: JOINS })).toHaveLength(1);
+  const lines = await page.evaluate((paths) => {
+    for (const path of paths) window.state.tagEditor.values[path].album = 'Harbor Nights';
+    window.syncTagEditConfirmMusicBrainz(window.buildChangedTagEditorUpdates(null, null, window.state.tagEditor.values));
+    return document.querySelectorAll('#tag-edit-confirm-modal [data-musicbrainz-joins]').length;
+  }, PATHS);
+  expect(lines).toBe(0);
+});

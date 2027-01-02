@@ -1854,7 +1854,8 @@ def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
     if not album_key and track_path and _is_postgres_utility_projection_request(request):
         payload = PostgresLibraryBrowseRepository(
             _app_config(request)
-        ).build_problematic_file_detail_payload_for_track_path(track_path)
+        ).build_problematic_file_detail_payload_for_track_path(
+            track_path, musicbrainz_owner=_is_current_library_owner(getattr(request.state, "current_actor", None)))
         if payload is None:
             return JSONResponse(
                 {"ok": False, "error": "Problematic album not found."},

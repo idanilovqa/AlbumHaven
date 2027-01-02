@@ -51,6 +51,16 @@ def test_a_mirror_that_is_down_or_times_out_falls_back_to_the_stored_answer():
         assert answer["checked"] == "stored", classification
 
 
+def test_a_title_that_is_another_album_of_the_band_says_the_songs_join_it():
+    mirror = _Mirror({"classification": "complete", "titles": []})
+    assert new_album_check(FACTS, "Harbor Lights", mirror)["joins_album"] is True
+    assert new_album_check(FACTS, "harbor lights", mirror)["joins_album"] is True, "however it is cased"
+    assert new_album_check(FACTS, "Signal Atlas", mirror)["joins_album"] is False, "its own title joins nothing"
+    assert new_album_check(FACTS, "Quiet Engines", mirror)["joins_album"] is False, "a release the library lacks"
+    assert new_album_check(FACTS, "Signal Atlas Demos", mirror)["joins_album"] is False, "a new album"
+    assert new_album_check(FACTS, "  ", mirror)["joins_album"] is False
+
+
 def test_no_check_without_a_match_an_unchanged_title_or_an_album_the_band_already_has():
     mirror = _Mirror({"classification": "complete", "titles": []})
     assert new_album_check({**FACTS, "matched": False}, "Signal Atlas Demos", mirror)["new_album"] is False

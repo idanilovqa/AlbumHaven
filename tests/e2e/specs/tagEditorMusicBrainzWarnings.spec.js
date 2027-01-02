@@ -384,3 +384,98 @@ test("FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's 
     });
   }
 });
+
+test('FTC-MBID-088 a matched album renamed to a name of its own is listed as named apart from its release; one renamed onto another album says so first, and that album lists a mixed track list with the songs marked', { tag: '@area:tag-edit' }, async ({
+  galleryActions,
+  settingsModalAppBarActions,
+  stepLogger,
+  tagEditorActions,
+  trackModalActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
+}) => {
+  test.setTimeout(420_000);
+  const actors = { galleryActions, tagEditorActions, trackModalActions };
+  const renamed = 'Quillmere Hall Rehearsals';
+  const detail = utilityProblematicFilesActions.utilityProblematicFilesTab.mainBody.detail;
+  const openListed = async (label, album) => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('problematic-files');
+    await utilityProblematicFilesActions.waitForReady();
+    await utilityProblematicFilesActions.applySingleProblemFilter(label);
+    await utilityProblematicFilesActions.selectAlbumByTitle(album);
+  };
+  const openDetails = async (album) => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.selectAlbumDetailsByIdentity({ artist: ARTIST, album, year: YEAR });
+    await trackModalActions.waitForTitle(`${ARTIST} • ${album} • ${YEAR}`);
+  };
+
+  await stepLogger.step('A rename to a name no album of the artist has says nothing about joining; Save anyway keeps the match', async () => {
+    const editor = await openEditor(actors, DIFFERING_ALBUM);
+    await tagEditorActions.setAlbumName(renamed);
+    await editor.applyButton.click();
+    await expect(editor.newAlbumDialog).toBeVisible();
+    await expect(editor.newAlbumDialog).not.toContainText('will join it');
+    await tagEditorActions.applyAndWaitForSavedFiles({
+      alreadyApplied: true,
+      confirmButton: editor.newAlbumOverlay.getByRole('button', { name: 'Save anyway', exact: true }),
+    });
+    everyFile(await fileTags(DIFFERING_ALBUM), { album: renamed, albumArtist: ARTIST });
+    await expect.poll(() => readMatchAndExceptions({ artist: ARTIST, album: renamed }), { timeout: 30_000 }).toEqual({
+      match: 'release', exceptions: [{ field: 'album', user_value: renamed, musicbrainz_value: DIFFERING_ALBUM }] });
+    await trackModalActions.close();
+  });
+
+  await stepLogger.step('Problematic Files lists it under "MBID: Album name differs" with both names', async () => {
+    await openListed('MBID: Album name differs', renamed);
+    await expect(detail).toContainText(`Named “${renamed}”; its MusicBrainz release is “${DIFFERING_ALBUM}”.`);
+  });
+
+  await stepLogger.step('Its Album Details still lead to its MusicBrainz release', async () => {
+    await openDetails(renamed);
+    await expect(trackModalActions.trackModal.releasePageLinks.filter({ hasText: 'MusicBrainz' })).toHaveCount(1);
+    await trackModalActions.close();
+  });
+
+  await stepLogger.step('A rename onto another album of the artist asks with the line that the songs will join it', async () => {
+    const editor = await openEditor(actors);
+    await tagEditorActions.setAlbumName(UNMATCHED_ALBUM);
+    await editor.applyButton.click();
+    await expect(editor.musicbrainzConfirmDialog).toBeVisible();
+    await expect(editor.musicbrainzConfirmDiffersLines).toHaveText([`Album: ${ALBUM}→${UNMATCHED_ALBUM}`]);
+    await expect(editor.musicbrainzConfirmJoins).toHaveText(
+      `“${UNMATCHED_ALBUM}” is already an album of ${ARTIST}. These songs will join it.`);
+    await expect(editor.musicbrainzConfirmNo).toBeVisible();
+    await expect(editor.musicbrainzConfirmUnlink).toBeVisible();
+    await tagEditorActions.applyAndWaitForSavedFiles({ alreadyApplied: true, confirmButton: editor.musicbrainzConfirmContinue });
+    everyFile(await fileTags(ALBUM), { album: UNMATCHED_ALBUM, albumArtist: ARTIST });
+  });
+
+  await stepLogger.step('Problematic Files lists the joined album under "Mixed track list", naming the album its songs belong to', async () => {
+    await openListed('Mixed track list', UNMATCHED_ALBUM);
+    await expect(detail).toContainText(
+      `This album holds songs of another album: ${ALBUM}. Move them back to it with Edit Tags.`);
+  });
+
+  await stepLogger.step('Its Album Details mark each joined song, and only those, as belonging to the other album', async () => {
+    await openDetails(UNMATCHED_ALBUM);
+    const reason = `Belongs to ${ALBUM}`;
+    await expect(trackModalActions.trackModal.problemButtonsReading('Belongs to ')).toHaveCount(TRACKS);
+    for (const number of [1, TRACKS]) {
+      await expect(trackModalActions.trackModal.problemButtonByTrackTitle(`${ALBUM} Track ${number}`))
+        .toHaveAttribute('title', new RegExp(`(^|, )${reason}\\. Open this track in Problematic Files$`, 'u'));
+    }
+  });
+
+  await stepLogger.step("A click on a joined song's icon opens that album's entry in Problematic Files", async () => {
+    await trackModalActions.trackModal.problemButtonByTrackTitle(`${ALBUM} Track 1`).click();
+    await expect(detail).toBeVisible({ timeout: 60_000 });
+    await expect(detail).toContainText(
+      `This album holds songs of another album: ${ALBUM}. Move them back to it with Edit Tags.`);
+    await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.listItemByTitle(UNMATCHED_ALBUM)).toBeVisible();
+  });
+});

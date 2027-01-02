@@ -3099,12 +3099,25 @@ class PostgresScanCacheAdapter:
                 results.append(result)
                 if result.get("cover_inherited_from_structural_edit") and result.get("inserted_destination_album"):
                     inherited_destination_ids.add(int(result["destination_album_id"]))
+            # An album this save makes or renames was not there under its name: it holds no songs of its own, so
+            # the albums emptied into it end, and their notifications and ratings go with their songs.
+            named_anew = {int(result["destination_album_id"]) for result in results if (
+                result.get("inserted_destination_album")
+                or result.get("source_album_id") == result.get("destination_album_id")
+                and result.get("source_album_key") != result.get("destination_album_key"))}
             for rebind in cover_lookup_rebinds:
-                connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+                joined_album_id = rebind.pop("joined_album_id")
+                if joined_album_id is None or joined_album_id in named_anew:
+                    connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
             # Every move is given, as an album's tracks may have gone to several; none is, where no group emptied an
             # album. A group whose tracks leave for Loose Tracks does not say whether it did.
             if any(result.get("retired_album_keys") or "retained_album_membership" in result for result in results):
-                retire_vacated_local_albums(connection, vacated_album_moves)
+                # The files are named only where an album that was there under its name took them; songs that stay
+                # in their album join none.
+                retire_vacated_local_albums(connection, vacated_album_moves, moved_paths=[
+                    path for paths, result in zip(groups, results) for path in paths
+                    if result.get("source_album_id") != result.get("destination_album_id")
+                    and int(result["destination_album_id"]) not in named_anew])
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -3549,8 +3562,14 @@ class PostgresScanCacheAdapter:
                 for row in destination_credits:
                     connection.execute(_upsert_local_album_featured_artist_sql(), row)
             rebind = None
+            # Not onto another album that was there before the save: the renamed album's row is kept for its
+            # songs, and its Cover Look Up notification stays with it, like its cover.
+            joins_a_stored_album = (
+                source_album_id != destination_album_id and not result.get("inserted_destination_album"))
             if (
                 rebind_cover_lookup_tasks and source_album_id
+                # A multi-group save knows only after its last group whether the album was there under its name.
+                and (not joins_a_stored_album or cover_lookup_rebinds is not None)
                 and source_album_track_file_count == input_path_count
             ):
                 rebind = {
@@ -3566,6 +3585,7 @@ class PostgresScanCacheAdapter:
                 if cover_lookup_rebinds is None:
                     connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
                 else:
+                    rebind["joined_album_id"] = destination_album_id if joins_a_stored_album else None
                     cover_lookup_rebinds.append(rebind)
             with persistence_stage("semantic_album_reconciliation"):
                 merged_albums = _execute_semantic_local_album_reconciliation(
@@ -3635,7 +3655,9 @@ class PostgresScanCacheAdapter:
                 if vacated_album_moves is not None:
                     vacated_album_moves.append((source_album_id, destination_album_id))
                 elif source_album_key in retired_album_keys:
-                    retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
+                    retire_vacated_local_albums(
+                        connection, [(source_album_id, destination_album_id)],
+                        moved_paths=() if result.get("inserted_destination_album") else normalized_paths)
             elif source_album_id and source_album_key != destination_album_key:
                 with persistence_stage("renamed_album_choices"):
                     follow_renamed_album(connection, source_album_id, source_album_key)
@@ -4915,14 +4937,23 @@ def _upsert_local_tracks_and_retire_vacated_albums(
     track_rows: list[dict[str, object]],
     after_first_batch: Callable[[], None] | None = None,
 ) -> None:
-    """Upsert scanned tracks, then retire album rows the moves emptied."""
-    retire_vacated_local_albums(connection, [
-        (move["vacated_album_id"], move["successor_album_id"])
-        for cursor in _execute_set_based_batches(
-            connection, _upsert_local_track_sql(), track_rows, after_first_batch
-        )
-        for move in map(_row_mapping, cursor.fetchall())
-    ])
+    """Upsert scanned tracks, then retire album rows the moves emptied. Where songs joined an album that held songs
+    before the first of them arrived, they are named, so an album whose songs all went there is kept for them
+    (empty_local_album_retirement). A rename to a new name names none and costs what it did."""
+    joined: dict[tuple[int, int], set[int] | None] = {}
+    moves = []
+    for cursor in _execute_set_based_batches(connection, _upsert_local_track_sql(), track_rows, after_first_batch):
+        for move in map(_row_mapping, cursor.fetchall()):
+            moves.append((move["vacated_album_id"], move["successor_album_id"]))
+            if move["successor_album_id"] is None:
+                continue
+            pair = (int(move["vacated_album_id"]), int(move["successor_album_id"]))
+            # The first batch that moves a pair's songs tells: a later one finds the earlier songs there.
+            songs = joined.setdefault(pair, set() if move.get("successor_held_songs") else None)
+            if songs is not None:
+                songs.update(int(track_id) for track_id in move.get("moved_track_ids") or ())
+    retire_vacated_local_albums(
+        connection, moves, moved_tracks={pair: songs for pair, songs in joined.items() if songs})
 
 
 def _jsonb_compatible(value: object) -> object:
@@ -10392,6 +10423,11 @@ def _persist_structural_album_tag_edit_sql(
                   and (select input_path_count from selection_scope) = (
                         select count(*) from source_album_track_files
                       )
+                  -- An album that holds songs of its own keeps its own ratings: the songs bring it none.
+                  and not exists (
+                        select 1 from library.local_tracks as own
+                        join existing_destination_album on existing_destination_album.id = own.album_id
+                      )
                 )
           on conflict (account_id, library_id, album_key) do nothing
           returning app.album_ratings.id
@@ -12832,14 +12868,19 @@ def _upsert_local_track_sql() -> str:
         """ + _cue_tracks_follow_image_disc_cte("upserted_tracks") + """
         -- The outer read shares the statement snapshot, so it sees each
         -- updated track's album before this upsert moved it.
-        select distinct
+        select
           previous_track.album_id as vacated_album_id,
-          upserted_tracks.album_id as successor_album_id
+          upserted_tracks.album_id as successor_album_id,
+          array_agg(distinct upserted_tracks.id) as moved_track_ids,
+          -- In the same snapshot: the songs the successor held before any of these arrived.
+          exists (select 1 from library.local_tracks as held
+                  where held.album_id = upserted_tracks.album_id) as successor_held_songs
         from upserted_tracks
         join library.local_tracks as previous_track
           on previous_track.id = upserted_tracks.id
         where previous_track.album_id is not null
-          and previous_track.album_id is distinct from upserted_tracks.album_id;
+          and previous_track.album_id is distinct from upserted_tracks.album_id
+        group by previous_track.album_id, upserted_tracks.album_id;
     """
 
 

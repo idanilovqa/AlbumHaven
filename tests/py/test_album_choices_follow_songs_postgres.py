@@ -332,7 +332,16 @@ def test_live_every_choice_goes_along_when_edit_tags_renames_the_album(
         changed_field_names={"album"}, rebuild_relation_projection=True,
     )
 
-    _assert_all_followed(fixture, songs, album, kinds)
+    if destination == "new":
+        _assert_all_followed(fixture, songs, album, kinds)
+        return
+    joined = _album_of(fixture, songs[0]["path"])
+    assert joined["album_id"] == _album_of(fixture, third["path"])["album_id"], "the songs joined the other album"
+    # One choice ends by a rule of its own: songs taken out of an album whose folders a person kept together
+    # were separated by that person, so that mark goes with the save (album_separation_postgres).
+    assert _lost(fixture, album, kinds) == [kind for kind in kinds if kind == "kept together"], (
+        "the album keeps every other choice while its songs are away")
+    assert _dropped(fixture) == []
 
 
 @sets
@@ -442,42 +451,31 @@ _VALUES = """select
     (select metadata ->> 'remote_cover_url' from library.local_albums where id = %(album_id)s) as cover"""
 
 
-def test_live_the_successors_own_choice_stays_and_log_history_names_the_one_dropped(
+def test_live_an_album_that_songs_join_keeps_what_it_held_and_gets_nothing_of_theirs(
         watcher_repair_inventory):  # noqa: F811
+    """The songs' album holds every kind of choice; the album they join holds its own of some, automatic results
+    of others and none of the rest. It is the same after the songs arrived, and no choice is named as dropped."""
     fixture = watcher_repair_inventory
-    songs, _album, _kinds, third, successor = _own(fixture, "matched")
+    songs, album, kinds, third, successor = _own(fixture, "matched")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
                            " values ('00000000-0000-4000-8000-0000000000a2', 'Own Artist', now())")
         for kind, change in _ONE_OF.items():
             connection.execute(_CHOICES[kind][0], successor)
             connection.execute(change.format(key=_BY_KEY), successor)
+        for table in ("local_album_artist_identities", "local_album_musicbrainz_releases"):
+            connection.execute(f"update library.{table} set decision_source = 'automatic' where {_BY_KEY}", successor)
         own = connection.execute(_VALUES.format(key=_BY_KEY), successor).fetchone()
+    held_before = [kind for kind in kinds if not _lost(fixture, successor, [kind])]
 
     fixture.seed(*_retagged(songs, TITLES["title"]), third)
 
     assert _album_of(fixture, songs[0]["path"])["album_id"] == successor["album_id"]
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert connection.execute(_VALUES.format(key=_BY_KEY), successor).fetchone() == own
-        logged = " ".join(row["message"] for row in connection.execute(
-            """select payload ->> 'message' as message from ops.log_history_events
-               where payload ->> 'album' = 'Quiet Harbour'""").fetchall()).casefold()
-    assert [word for word in ("rating 8", "disc 1 rating 6", "artist", "release", "artwork", "cover")
-            if word not in logged] == [], "choices dropped without a word"
-
-
-def test_live_an_automatic_result_gives_way_to_what_a_person_decided(watcher_repair_inventory):  # noqa: F811
-    fixture = watcher_repair_inventory
-    songs, _album, _kinds, third, successor = _own(fixture, "matched")
-    decided = ["artist picked by hand", "release picked by hand"]
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        for kind, table in zip(decided, ("local_album_artist_identities", "local_album_musicbrainz_releases")):
-            connection.execute(_CHOICES[kind][0], successor)
-            connection.execute(f"update library.{table} set decision_source = 'automatic' where {_BY_KEY}", successor)
-
-    fixture.seed(*_retagged(songs, TITLES["title"]), third)
-
-    assert _lost(fixture, successor, decided) == [], "an automatic result stood in the way"
+    assert [kind for kind in kinds if not _lost(fixture, successor, [kind])] == held_before
+    assert _lost(fixture, album, kinds) == [], "the songs' own album keeps every choice"
+    assert _dropped(fixture) == []
 
 
 def _dropped(fixture, title="Quiet Harbour"):
@@ -598,69 +596,6 @@ def test_live_what_no_album_gets_is_named_kind_by_kind(watcher_repair_inventory,
         assert connection.execute("select release_key from library.separate_releases").fetchall() == []
 
 
-def test_live_free_artwork_places_are_filled_and_only_what_is_left_over_is_named(
-        watcher_repair_inventory):  # noqa: F811
-    fixture = watcher_repair_inventory
-    songs = _songs(fixture)
-    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
-    pictures = """select position, remote_url from library.local_album_additional_artworks where album_id = %s
-                  order by position"""
-
-    def show(connection, album, *places):
-        for position, name in places:
-            connection.execute(
-                """insert into library.local_album_additional_artworks (album_id, slot, position, source_kind,
-                     remote_url) values (%s, 1, %s, 'remote', %s)""", (album["album_id"], position, name))
-
-    fixture.seed(*songs, third)
-    successor = _album_of(fixture, third["path"])
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        show(connection, successor, (1, "https://covers.example/own.jpg"))
-        show(connection, _album_of(fixture, songs[0]["path"]), (2, "https://covers.example/disc.jpg"),
-             (3, "https://covers.example/own.jpg"))
-    fixture.seed(*_retagged(songs, TITLES["title"]), third)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        held = [tuple(row.values()) for row in connection.execute(pictures, (successor["album_id"],)).fetchall()]
-    assert held == [(1, "https://covers.example/own.jpg"), (2, "https://covers.example/disc.jpg")]
-    assert _dropped(fixture) == [], "nothing is lost: one place was free, the other picture is there already"
-
-    fixture.seed(*_retagged(songs, {}), third)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        show(connection, _album_of(fixture, songs[0]["path"]), (1, "https://covers.example/other.jpg"),
-             (3, "https://covers.example/back.jpg"))
-    fixture.seed(*_retagged(songs, TITLES["title"]), third)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        held = [tuple(row.values()) for row in connection.execute(pictures, (successor["album_id"],)).fetchall()]
-    assert held == [(1, "https://covers.example/own.jpg"), (2, "https://covers.example/disc.jpg"),
-                    (3, "https://covers.example/back.jpg")]
-    assert _dropped(fixture) == ["Additional artwork dropped: the album its files joined has its own."]
-
-
-def test_live_a_tag_exception_is_not_put_on_an_album_of_another_release(watcher_repair_inventory):  # noqa: F811
-    """It was confirmed as a difference from its own release; beside another one it means nothing."""
-    fixture = watcher_repair_inventory
-    songs = _songs(fixture)
-    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
-    fixture.seed(*songs, third)
-    exceptions = ["tag exception on the album", "tag exception on a song"]
-    _store(fixture, _album_of(fixture, songs[0]["path"]), exceptions)
-    successor = _album_of(fixture, third["path"])
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("""insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
-            values ('00000000-0000-4000-8000-0000000000b2', 'Lantern Fields', now())""")
-        connection.execute(
-            """insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,
-                 decision_source, matcher_version, observed_at)
-               values (%(library_id)s, %(album_key)s, 'release_group', '00000000-0000-4000-8000-0000000000b2',
-                 'manual', 1, now())""", successor)
-
-    fixture.seed(*_retagged(songs, TITLES["title"]), third)
-
-    assert _album_of(fixture, songs[0]["path"])["album_id"] == successor["album_id"]
-    assert _lost(fixture, successor, exceptions) == exceptions
-    assert _dropped(fixture) == ["Tag exception dropped: the album its files joined has its own."]
-
-
 def test_live_of_two_albums_that_join_one_the_choice_left_over_is_named(watcher_repair_inventory):  # noqa: F811
     """Both albums' covers were chosen, and the album they become can show one."""
     fixture = watcher_repair_inventory
@@ -729,6 +664,107 @@ def test_live_a_release_picked_by_hand_can_still_be_undone_after_the_album_is_re
                               now=datetime.now(timezone.utc))
         assert refused is None, "Undo is refused after the rename"
     assert _lost(fixture, renamed, ["release picked by hand"]) == ["release picked by hand"], "the choice is undone"
+
+
+def _shown(fixture, album):
+    """Where an album shows: the gallery's cards of its key (the entries the gallery and its counts are read
+    from), the album facts that search and the artist lists are built from, and its Problematic Files items."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute(
+            """select (select count(*) from library.gallery_membership_entries
+                       where album_key = %(album_key)s) as gallery,
+                      (select count(*) from library.local_relation_album_facts
+                       where album_id = %(album_id)s) as facts,
+                      (select count(*) from library.problematic_index_items
+                       where album_id = %(album_id)s) as problematic""",
+            {"album_key": album["album_key"], "album_id": album["album_id"]}).fetchone()
+
+
+@pytest.mark.parametrize("by", ["full scan", "watcher", "Edit Tags"])
+def test_live_an_album_renamed_onto_another_albums_name_and_back_is_as_it_was(
+        watcher_repair_inventory, by):  # noqa: F811
+    """Every song of an album is given the name of an album that is there, then its own name again. In between the
+    other album is as it was and the first album shows nowhere; afterwards the first album has its rating, its
+    chosen cover, its hand-picked release and that release's Undo, and the other album still has only its own."""
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_release_choice import undo_choice
+
+    fixture = watcher_repair_inventory
+    songs, album, kinds, third, other = _own(fixture, "matched")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        choice_id = connection.execute(_UNDO_RECORD, album).fetchone()["id"]
+        for kind in ("album rating", "cover from the web"):
+            connection.execute(_CHOICES[kind][0], other)
+            connection.execute(_ONE_OF[kind].format(key=_BY_KEY), other)
+        own = connection.execute(_VALUES.format(key=_BY_KEY), other).fetchone()
+        mine = connection.execute(_VALUES.format(key=_BY_KEY), album).fetchone()
+    assert (mine["rating"], own["rating"]) == (8, 3), "each album has a rating of its own"
+
+    def rename(before, tags):
+        after = _retagged(before, tags) if by != "Edit Tags" else [{**song, **tags} for song in before]
+        if by == "full scan":
+            fixture.seed(*after, third)
+        elif by == "watcher":
+            _watch(fixture, after)
+        else:
+            fixture.adapter.persist_structural_tag_edit(
+                changed_paths={song["path"] for song in before},
+                previous_file_entries={song["path"]: dict(song) for song in before},
+                updated_file_entries={song["path"]: dict(song) for song in after},
+                changed_field_names={"album"}, rebuild_relation_projection=True)
+        return after
+
+    assert _shown(fixture, album)["gallery"] > 0, "the album is in the gallery before its songs leave"
+    renamed = rename(songs, TITLES["title"])
+
+    assert {_album_of(fixture, song["path"])["album_id"] for song in renamed} == {other["album_id"]}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(_VALUES.format(key=_BY_KEY), other).fetchone() == own, "the other album changed"
+        assert connection.execute(_VALUES.format(key=_BY_KEY), album).fetchone() == mine
+    assert _dropped(fixture) == [] and _dropped(fixture, "Lantern Fields") == []
+    assert dict(_shown(fixture, album)) == {"gallery": 0, "facts": 0, "problematic": 0}, "an empty album shows"
+
+    rename(renamed, {"album": "Quiet Harbour"})
+
+    assert {_album_of(fixture, song["path"])["album_id"] for song in songs} == {album["album_id"]}, (
+        "the songs are on the album they left")
+    assert _album_of(fixture, third["path"])["album_id"] == other["album_id"]
+    assert _shown(fixture, album)["gallery"] > 0, "the album is in the gallery again"
+    # Edit Tags ends a keep-together mark when it takes the songs out of the album, by a rule of its own.
+    assert _lost(fixture, album, kinds) == [
+        kind for kind in kinds if kind == "kept together" and by == "Edit Tags"], "a choice did not come back"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(_VALUES.format(key=_BY_KEY), album).fetchone() == mine
+        assert connection.execute(_VALUES.format(key=_BY_KEY), other).fetchone() == own, "the other album changed"
+        assert [row["album_key"] for row in connection.execute(
+            "select album_key from library.musicbrainz_release_choices where id = %s", (choice_id,)).fetchall()] == [
+                album["album_key"]]
+        assert undo_choice(connection, choice_id, actor_account_id=album["account_id"],
+                           now=datetime.now(timezone.utc)) is None, "Undo of the picked release is refused"
+    assert _dropped(fixture) == [] and _dropped(fixture, "Lantern Fields") == []
+
+
+def test_live_an_album_kept_for_its_songs_goes_when_they_leave_the_album_they_joined(
+        watcher_repair_inventory):  # noqa: F811
+    """The songs joined another album, then were given a third name: none of them is on the album they joined any
+    more, so the row kept for them goes, and what it held is named as dropped."""
+    fixture = watcher_repair_inventory
+    songs, album, _kinds, third, other = _own(fixture, "matched")
+    renamed = _retagged(songs, TITLES["title"])
+    fixture.seed(*renamed, third)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select 1 from library.local_albums where id = %s",
+                                  (album["album_id"],)).fetchone() is not None, "the album is kept while they are there"
+
+    fixture.seed(*_retagged(renamed, {"album": "Harbour Lights"}), third)
+
+    assert _album_of(fixture, songs[0]["path"])["album_id"] not in (album["album_id"], other["album_id"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select 1 from library.local_albums where id = %s",
+                                  (album["album_id"],)).fetchone() is None, "an empty album row stays for ever"
+        assert connection.execute("select count(*) as rows from library.local_album_song_returns").fetchone()["rows"] == 0
+    assert _dropped(fixture) != [], "what the album held went without a word"
 
 
 @pytest.mark.parametrize("by", ["another program", "Edit Tags"])
@@ -946,9 +982,9 @@ def test_live_a_rename_costs_two_statements_without_a_choice_and_is_timed(
             sent.append(args[0])
             return self.connection.execute(*args, **kwargs)
 
-    def timed(connection, moves):
+    def timed(connection, moves, **named):
         started = time.perf_counter()
-        real(Counting(connection), list(moves))
+        real(Counting(connection), list(moves), **named)
         spent.append((time.perf_counter() - started) * 1000)
 
     monkeypatch.setattr(persistence, "retire_vacated_local_albums", timed)

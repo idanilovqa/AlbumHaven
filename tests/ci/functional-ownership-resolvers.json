@@ -1126,6 +1126,9 @@
         ]
       ]
     },
+    "library.musicbrainz_edits_queue_fills": {
+      "kind": "aggregate"
+    },
     "library.musicbrainz_file_steps": {
       "owner": [
         [

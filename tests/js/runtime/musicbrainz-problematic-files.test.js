@@ -756,11 +756,11 @@ test('a partial album is listed as missing tracks: the partial-copy label is gon
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
   const { context } = loadContext();
   const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks',
-    'MBID: Edition missing on MusicBrainz', 'MBID: Album not found', 'File may be cut off'];
+    'MBID: Edition missing on MusicBrainz', 'MBID: Album not found', 'File may be cut off', 'Mixed track list'];
   const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MBID: Artist undecided',
     'MBID: Rare edition', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums',
-    'MBID: Lengths differ slightly'];
+    'MBID: Lengths differ slightly', 'MBID: Album name differs'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
   const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow],

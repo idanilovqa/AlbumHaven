@@ -1,19 +1,22 @@
 // One album in two folders (two copies) whose songs show what MusicBrainz knows of them, for FTC-MBID-087: a cover
 // of another band's song, a guest, and a song the release names where the tag says "Untitled". The files are written
 // under one uniquely owned folder of the run's own media copy and found by the normal full scan; the MusicBrainz rows
-// are seeded into the run's own isolated database, as a finished matching run leaves them. The app itself stores the
-// corrected title from them.
+// are seeded into the run's own isolated database, as a finished matching run leaves them, and the app's own
+// comparison of the album then stores the corrected title from them.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
+import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
 import { executeFixtureSql } from './seriesTreeFixture.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
 const execFileAsync = promisify(execFile);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 const OWNER_PREFIX = 'E2E Copy Shown Songs ';
 export const COPY_ALBUM = 'Twice Pressed';
@@ -56,6 +59,39 @@ for folder in json.loads(sys.argv[4]):
 print(json.dumps({"owner": str(owner)}))
 `;
 
+// The application's own comparison of the seeded album, as the worker that matched it would ask for: it stores the
+// release's title for the song the files call "Untitled". Prints how many albums it compared, each file's stored
+// corrected title by track number, and the rows the comparison stored (field, track, kind, mode).
+const COMPARE = `
+import json
+import sys
+import psycopg
+from psycopg.rows import dict_row
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+with psycopg.connect(sys.argv[1], row_factory=dict_row) as connection:
+    albums = [row["id"] for row in connection.execute(
+        "select albums.id from library.local_albums albums"
+        " join library.local_album_musicbrainz_releases decided"
+        "   on decided.library_id = albums.library_id and decided.album_key = albums.album_key"
+        " where decided.release_mbid = md5('copy-shown-songs-release-')::uuid").fetchall()]
+repository = MusicBrainzCorrectionsPostgresRepository(
+    {"ALBUM_HAVEN_APP_DATABASE_URL": sys.argv[1]},
+    connect=lambda url: psycopg.connect(url, row_factory=dict_row))
+compared = repository.refresh(album_ids=albums) if albums else 0
+with psycopg.connect(sys.argv[1], row_factory=dict_row) as connection:
+    titles = [[row["track_number"], row["corrected_title"]] for row in connection.execute(
+        "select track_number, corrected_title from library.local_tracks where album_id = any(%s)"
+        " order by track_number, id", (albums,)).fetchall()]
+    rows = [[row["field"], row["track_number"], row["kind"], row["mode"]] for row in connection.execute(
+        "select stored.field, stored.track_number, stored.kind, stored.mode"
+        " from library.local_album_musicbrainz_correction_rows stored"
+        " join library.local_albums albums"
+        "   on albums.library_id = stored.library_id and albums.album_key = stored.album_key"
+        " where albums.id = any(%s) order by stored.field, stored.track_number", (albums,)).fetchall()]
+print(json.dumps({"compared": compared, "titles": titles, "rows": rows}))
+`;
+
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
 const owned = (kind, n = "''") => `md5('copy-shown-songs-${kind}-' || ${n})::uuid`;
 const NUMBERS = SHOWN_SONGS.map((_song, index) => index + 1).join(', ');
@@ -78,7 +114,15 @@ export async function removeCopyShownSongsFiles(fixture) {
 }
 
 export async function removeCopyShownSongsRows() {
+  const ofSeededAlbum = (row) => `exists (
+    select 1 from library.local_album_musicbrainz_releases decided
+    where decided.release_mbid = ${owned('release')} and decided.library_id = ${row}.library_id
+      and decided.album_key = ${row}.album_key)`;
   await executeFixtureSql(`
+    delete from library.local_album_musicbrainz_correction_groups stored where ${ofSeededAlbum('stored')};
+    delete from library.local_album_musicbrainz_correction_rows stored where ${ofSeededAlbum('stored')};
+    delete from library.local_album_musicbrainz_correction_decisions stored where ${ofSeededAlbum('stored')};
+    delete from library.local_album_musicbrainz_corrections stored where ${ofSeededAlbum('stored')};
     delete from library.local_album_musicbrainz_releases where release_mbid = ${owned('release')};
     delete from integration.musicbrainz_releases where mbid = ${owned('release')};
     delete from integration.musicbrainz_release_groups where mbid = ${owned('group')};
@@ -152,5 +196,16 @@ export async function seedCopyShownSongsRows(fixture) {
   const expected = `${SHOWN_SONGS.length} songs, ${COPY_FOLDERS.length} guest files`;
   if (String(seeded || '').trim() !== expected) {
     throw new Error(`The scanned copies are not one album of ${expected}: seeded "${seeded}".`);
+  }
+  const databaseUrl = String(process.env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL || '').trim();
+  resolveIsolatedE2ESetupConnection(databaseUrl);
+  const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', COMPARE, databaseUrl],
+    { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  const stored = JSON.parse(stdout);
+  const corrected = SHOWN_SONGS.flatMap((song, index) => (song.tag === song.title ? [] : [[index + 1, song.title]]));
+  const wanted = corrected.flatMap((entry) => COPY_FOLDERS.map(() => entry));
+  const got = stored.titles.filter(([, title]) => title !== null);
+  if (stored.compared !== 1 || JSON.stringify(got) !== JSON.stringify(wanted)) {
+    throw new Error(`The comparison of the seeded album did not store the corrected title for each copy's file: ${stdout.trim()}`);
   }
 }

@@ -145,7 +145,8 @@ def test_the_page_statement_answers_as_the_one_before_it_for_every_kind_disc_and
         # Nor did it give the title by the tags beside the one the app shows: the same, with nothing corrected.
         assert all(album.pop("tag_title") == album["album_title"] for album in listed)
         # Nor what Write to files writes next: nothing here, waiting or applied where files are not written.
-        assert {row.pop(name) for name in ("held", "to_write", "shown_only") for album in listed
+        # Nor whether an album title was typed and kept against the match: none was here.
+        assert {row.pop(name) for name in ("held", "to_write", "shown_only", "by_hand") for album in listed
                 for row in album["rows"]} == {False}
         # Nor did it name its rows: a Shift-click covers no change stored after the list was read, told by their ids.
         with isolatedPostgres._connect(setup_url) as connection:

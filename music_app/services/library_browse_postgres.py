@@ -58,6 +58,7 @@ from music_app.services.gallery_scope import (
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
 from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
+from music_app.services import mixed_track_list
 from music_app.services.musicbrainz_cover_credits_postgres import TRACK_COVERS_SQL
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
@@ -3037,6 +3038,7 @@ class PostgresLibraryBrowseRepository:
         _annotate_album_payload_problematic_tracks(
             [detail_album], rows, duplicate_results=stored[0] if stored is not None else None,
         )
+        mixed_track_list.mark_foreign_songs(detail_album.get("tracks") or [], musicbrainz.get("foreign_songs"))
         _annotate_album_tracks_with_outside_copies(
             connection, detail_album, library_id=first_row_payload.get("album_library_id"),
             album_id=first_row_payload.get("album_id"))
@@ -4164,9 +4166,14 @@ class PostgresLibraryBrowseRepository:
     def build_problematic_file_detail_payload_for_track_path(
         self,
         track_path: object,
+        *,
+        musicbrainz_owner: bool = False,
     ) -> dict[str, object] | None:
         """Album Details opens a track's problem without waiting for the full
-        Problematic Files list, which can take tens of seconds on a large library."""
+        Problematic Files list, which can take tens of seconds on a large library.
+
+        A track of an album listed by its MusicBrainz labels alone (a song of another album in a mixed track
+        list) opens that entry, for the library owner (``musicbrainz_owner``), who alone sees those labels."""
         path = str(track_path or "").strip()
         if not path:
             return None
@@ -4224,7 +4231,12 @@ class PostgresLibraryBrowseRepository:
                 if musicbrainz_artist:
                     detail["musicbrainz_artist"] = musicbrainz_artist
                 return detail
-        return None
+        entry = (problematic_index.album_label_entry(self, album_ids[0])
+                 if musicbrainz_owner and len(album_ids) == 1 else None)
+        # The entry is its own detail; the client finds it again by the track it was asked for.
+        return None if entry is None else {
+            **entry, "detail_loaded": True, "tracks": [], "repair_preview_rows": [], "track_problem_rows": [],
+            "problematic_track_paths": [path]}
 
     def build_problematic_file_detail_payload(
         self, album_key: object, *, answer: dict[str, object] | None = None,
@@ -12081,6 +12093,8 @@ _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
       where discogs_release.id = {_album_discogs_release_id_sql("album", decisions="album_decision")})"""
+# The album's songs that belong to another album (mixed_track_list), by the album's key (0994).
+_ALBUM_FOREIGN_SONGS_COLUMN = mixed_track_list.foreign_songs_sql("album")
 _ALBUM_SERIES_COLUMN = """(
       select jsonb_agg(jsonb_build_object(
                'series_mbid', membership.series_mbid::text, 'series_name', membership.series_name,
@@ -12096,7 +12110,8 @@ _ALBUM_SERIES_COLUMN = """(
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                               credit_keys: Iterable[str] = ()) -> dict[str, object]:
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
-    {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
+    {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "foreign_songs"}, each None
+    when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
     release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
     Kept on one plan by the setting ``_load_album_detail_rows`` makes for the page's transaction."""
@@ -12114,12 +12129,12 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
                  {shown_rows_column_sql()} as shown, {_ALBUM_CREDIT_GALLERIES_COLUMN} as credit_galleries,
-                 {_ALBUM_DISCOGS_COLUMN} as discogs
+                 {_ALBUM_DISCOGS_COLUMN} as discogs, {_ALBUM_FOREIGN_SONGS_COLUMN} as foreign_songs
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
         where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown,
-                       detail.credit_galleries, detail.discogs) is not null
+                       detail.credit_galleries, detail.discogs, detail.foreign_songs) is not null
         """,
         {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""})},
         prepare=True,
@@ -14007,6 +14022,11 @@ def _artist_musicbrainz_projection_joins_sql(
                 select 1 from library.album_bonus_joins joins
                 where joins.library_id = identity_album.library_id and joins.bonus_album_key = identity_album.album_key
                   and joins.state = 'joined' and joins.applied_at is not null)
+              -- Nor an album kept, empty, for songs renamed onto another album's name (local_album_song_returns).
+              and not exists (
+                select 1 from library.local_album_song_returns awaited
+                where awaited.library_id = identity_album.library_id and awaited.album_key = identity_album.album_key
+                  and not exists (select 1 from library.local_tracks own where own.album_id = identity_album.id))
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true

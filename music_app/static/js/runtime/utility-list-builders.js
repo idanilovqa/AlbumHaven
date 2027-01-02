@@ -517,6 +517,12 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
   proposals.forEach(proposal => {
     if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getTrackFileName(proposal), reasons: [], ignorable_reasons: [] });
   });
+  // A mixed track list names each foreign song in its own row (the songs come with the entry's labels).
+  (Array.isArray(album?.mixed_track_list?.songs) ? album.mixed_track_list.songs : []).forEach(song => {
+    const row = rows.find(item => item.path === song.path);
+    if (row) row.reasons = [...(row.reasons || []), MIXED_TRACK_LIST_LABEL];
+    else rows.push({ path: song.path, filename: String(song.path || '').split(/[\\/]/).pop(), reasons: [MIXED_TRACK_LIST_LABEL], ignorable_reasons: [] });
+  });
   // A mixed folder lists its other albums' tracks after this entry's, each with its own problems and values.
   (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
     .forEach(row => rows.push({ ...row, folderNeighbor: true }));
@@ -4657,14 +4663,16 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // An album MusicBrainz has no release of (S5): its label and lookup. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
+const MIXED_TRACK_LIST_LABEL = 'Mixed track list';
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
-  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off', MIXED_TRACK_LIST_LABEL];
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
+  'MBID: Album name differs'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -4702,6 +4710,8 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
     album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
+    buildMixedTrackListHtml(album?.mixed_track_list),
+    buildMusicBrainzAlbumNameHtml(album?.musicbrainz_album_name),
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
@@ -4727,6 +4737,25 @@ function buildMusicBrainzBonusDiscHtml(bonus) {
   const discTitle = String(bonus.disc_title || '').trim();
   const link = `<button type="button" class="ui-text-link" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
   return `<p class="utility-detail-meta">Bonus disc of ${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}</p>`;
+}
+
+// "Mixed track list": the albums this album's foreign songs belong to, by name (each holds no song while its
+// songs are here, so there is nothing to open).
+function buildMixedTrackListHtml(mixed) {
+  const titles = (Array.isArray(mixed?.albums) ? mixed.albums : [])
+    .map((album) => String(album?.title || '').trim()).filter(Boolean);
+  if (!titles.length) return '';
+  return `<p class="utility-detail-meta">${escapeHtml(titles.length === 1
+    ? `This album holds songs of another album: ${titles[0]}. Move them back to it with Edit Tags.`
+    : `This album holds songs of other albums: ${titles.join(', ')}. Move them back with Edit Tags.`)}</p>`;
+}
+
+// "MBID: Album name differs": the album's own name beside its matched release's.
+function buildMusicBrainzAlbumNameHtml(name) {
+  const local = String(name?.local || '').trim();
+  const release = String(name?.release || '').trim();
+  if (!local || !release) return '';
+  return `<p class="utility-detail-meta">${escapeHtml(`Named “${local}”; its MusicBrainz release is “${release}”.`)}</p>`;
 }
 
 // An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file

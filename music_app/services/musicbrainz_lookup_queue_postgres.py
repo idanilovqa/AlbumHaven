@@ -52,7 +52,8 @@ class MusicBrainzLookupQueuePostgresRepository:
     def request(self, *, target_kind: str, actor_account_id: int | None, observed_at: datetime,
                 local_artist_id: int | None = None, album_key: str | None = None) -> dict[str, object] | None:
         """Start one lookup. An artist is named by its id or by one of its albums; an album by its key.
-        Asking again for a running lookup returns it. None: no such artist or album."""
+        Asking again for a running lookup returns it. None: no such artist or album, or an album that holds no
+        song."""
         if target_kind not in TARGET_KINDS:
             raise ValueError("MusicBrainz lookup request is invalid.")
         if (local_artist_id is None) == (album_key is None) or (target_kind == "album" and album_key is None):
@@ -136,8 +137,12 @@ _REQUEST_SQL = _active_library_cte() + """
       select active_library.library_id, artists.id as local_artist_id,
              case when %(target_kind)s = 'album' then named_album.album_key end as album_key
       from active_library
+      -- Not an album that holds no song (one kept, empty, for songs renamed onto another album): it has
+      -- nothing to look up and is no album to the person asking.
       left join library.local_albums named_album
         on named_album.library_id = active_library.library_id and named_album.album_key = %(album_key)s
+       and exists (select 1 from library.local_tracks held
+                   where held.library_id = named_album.library_id and held.album_id = named_album.id)
       join library.local_artists artists
         on artists.library_id = active_library.library_id
        and artists.id = coalesce(%(local_artist_id)s::bigint, named_album.artist_id)

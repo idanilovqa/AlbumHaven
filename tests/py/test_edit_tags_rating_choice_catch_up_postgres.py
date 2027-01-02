@@ -1,8 +1,9 @@
-"""An Edit Tags join whose database step fails after its files are written, on the real route.
+"""Songs renamed in Edit Tags onto an album that holds songs, on the real route, with a database step that fails
+after the files are written.
 
-The files keep the new tags and the catch-up finishes the join from them. The choice is not part of the catch-up,
-so none is written: the destination keeps its own rating, and the emptied album's row goes with it (logged as
-dropped once the retirement's hook is merged). Files and library agree afterwards.
+The save asks no rating question: the album keeps its own rating. The files keep the new tags and the catch-up
+finishes the move from them; the renamed album's row is kept for its songs, with its own rating. Files and library
+agree afterwards.
 """
 from __future__ import annotations
 
@@ -94,7 +95,7 @@ def _ratings(route):
         (route.account_id,))}
 
 
-def test_live_a_join_whose_db_step_fails_after_its_files_are_written_catches_up_with_no_choice(
+def test_live_songs_renamed_onto_an_album_with_songs_save_unasked_and_catch_up_with_both_ratings_kept(
         two_albums, monkeypatch):
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -103,15 +104,12 @@ def test_live_a_join_whose_db_step_fails_after_its_files_are_written_catches_up_
         _rows(route.setup_url, """insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
             values (%s, %s, %s, %s, 'file_tag_scan') returning id""",
               (route.account_id, album["library_id"], album["album_key"], rating))
-    status, refusal = _post_join(route)
-    assert (status, refusal.get("error")) == (409, "rating_choice_required"), refusal
-    assert _file_album(route.joining) == OTHER, "the save wrote a file before asking"
-
     injected = _fail_first(monkeypatch, PostgresScanCacheAdapter, "persist_structural_tag_edit", 1,
                            RuntimeError("the database connection was lost"))
-    status, payload = _post_join(route, {"copy_ref": route.other["album_key"], "ratings_ref": refusal["ratings_ref"]})
+    status, payload = _post_join(route)
 
     assert injected, "The injected DB-step failure never ran; this check would prove nothing."
+    assert payload.get("error") != "rating_choice_required", "the save asked which rating to keep"
     assert status in (200, 202) and payload.get("ok") is True, payload
     assert _file_album(route.joining) == ALBUM, "the files' new tags were put back"
 
@@ -123,7 +121,7 @@ def test_live_a_join_whose_db_step_fails_after_its_files_are_written_catches_up_
 
     assert _until(caught_up) is not None, "the library never caught up with the files"
     assert _until(lambda: _intent_statuses(route) <= {"completed", "reconciled_external"}) is not None
-    assert not _rows(route.setup_url, "select 1 from library.local_albums where title = %s", (OTHER,))
-    assert _ratings(route) == {route.kept["album_key"]: (6, "file_tag_scan")}, "the catch-up wrote a choice"
+    assert _ratings(route) == {route.kept["album_key"]: (6, "file_tag_scan"),
+                               route.other["album_key"]: (8, "file_tag_scan")}, "a rating was changed or dropped"
     assert not _rows(route.setup_url, "select 1 from ops.log_history_events"
                                       " where payload ->> 'event_type' = 'album_rating_chosen'")

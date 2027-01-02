@@ -4,10 +4,12 @@ work's original recording after its title, "(Ironvale cover)".
 As an idle step of the album-release worker: a keyed batch of decisions waiting for their track recordings
 (decisions made before 0762, or whose release or pairing changed since), one read per release of its recordings
 and the works they cover, logging how many still wait; then a batch of covered works whose original band is
-unknown, one bounded browse per work. Nothing here reads the whole library."""
+unknown, one bounded browse per work; last, on a mirror, some more pages of one work that has too many
+recordings for that browse. Nothing here reads the whole library."""
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 
 from music_app.services.musicbrainz_release_identity import credit_text, display_track_recordings
@@ -22,7 +24,9 @@ def store_cover_credits(repository, client, *, observed_at: datetime) -> dict[st
         return _store_track_recordings(repository, client, batch, observed_at)
     _PROGRESS.pop(getattr(repository, "database_url", ""), None)
     result = _store_work_originals(repository, client, observed_at)
-    return result if result["processed"] else _read_undetermined_works_again(repository, observed_at)
+    if not result["processed"]:
+        result = _read_undetermined_works_again(repository, observed_at)
+    return result if result["processed"] else _read_a_large_work_further(repository, client, observed_at)
 
 
 # The first pass's last batch in this process, by library database; gone once a batch finds no album.
@@ -87,17 +91,53 @@ def _store_work_originals(repository, client, observed_at: datetime) -> dict[str
         if found.get("classification") != "complete":
             # The claimed works left rest a day; this pass ends.
             break
-        credit = credit_text(found.get("original_artist_credit") or []) if found["state"] == "found" else ""
-        works.append({"work_mbid": work, "state": "found" if credit else "undetermined",
-                      "original_recording_mbid": found.get("original_recording_mbid") if credit else None,
-                      "original_artist_credit": credit[:1024] or None,
-                      # A band whose credit reads as nothing is no band either.
-                      "undetermined_way": None if credit else found.get("way") or "no_credit"})
+        works.append(_work_row(work, found))
     if not works:
         return {"processed": False, "state": "idle"}
     repository.store_work_originals(works=works, observed_at=observed_at)
     _LOG.info("Cover credits: original bands looked up for %d covered works.", len(works))
     return {"processed": True, "state": "succeeded", "cover_credits": {"works": len(works)}}
+
+
+def _work_row(work: str, found: dict[str, object]) -> dict[str, object]:
+    credit = credit_text(found.get("original_artist_credit") or []) if found["state"] == "found" else ""
+    return {"work_mbid": work, "state": "found" if credit else "undetermined",
+            "original_recording_mbid": found.get("original_recording_mbid") if credit else None,
+            "original_artist_credit": credit[:1024] or None,
+            # A band whose credit reads as nothing is no band either.
+            "undetermined_way": None if credit else found.get("way") or "no_credit"}
+
+
+def _read_a_large_work_further(repository, client, observed_at: datetime) -> dict[str, object]:
+    """With nothing else waiting, on a configured mirror: the next pages of one work that has too many recordings
+    for one look-up (0998). Its progress is stored with it, so the next pass goes on from its page; it ends with
+    its band, or with the reason none is named. musicbrainz.org is never read further."""
+    if not getattr(client, "reads_mirror", False):
+        return {"processed": False, "state": "idle"}
+    claimed = repository.claim_work_recording_browse(now=observed_at)
+    if not claimed:
+        return {"processed": False, "state": "idle"}
+    work = claimed["work_mbid"]
+    started = time.monotonic()
+    found = client.work_original_artist_further(work, claimed.get("progress"))
+    seconds = time.monotonic() - started
+    answered = found.get("classification") == "complete"
+    if answered and found["state"] != "reading":
+        repository.end_work_recording_browse(work=_work_row(work, found), observed_at=observed_at)
+        _LOG.info("Cover credits: a covered work with many recordings was read to its end, the last pages in"
+                  " %.1f s.", seconds)
+        return {"processed": True, "state": "succeeded", "cover_credits": {"works": 1}}
+    if found.get("progress"):
+        repository.store_work_recording_browse(work_mbid=work, progress=found["progress"], rests=not answered,
+                                               observed_at=observed_at)
+    if not answered:
+        # The mirror did not answer: the work keeps its claim and the pages it has.
+        return {"processed": False, "state": "idle"}
+    pages = int(found["progress"]["page"])
+    # How long a pass of pages takes the mirror, for whoever times it.
+    _LOG.info("Cover credits: a covered work with many recordings is read to page %d (%d recordings), this pass"
+              " in %.1f s.", pages, int(found["progress"].get("seen") or 0), seconds)
+    return {"processed": True, "state": "succeeded", "cover_credits": {"work_pages": pages}}
 
 
 def _read_undetermined_works_again(repository, observed_at: datetime) -> dict[str, object]:

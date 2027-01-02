@@ -29,6 +29,9 @@ export const BONUS_JOIN_EP = { title: 'Bonus EP', songs: ['Idle Song 1', 'Idle S
 // One song of the album has no artist tag.
 export const BONUS_JOIN_UNTAGGED = { title: 'Glass Harbor', songs: ['Harbor Song 1', 'Harbor Song 2', 'Harbor Song 3'], noArtist: [2] };
 export const BONUS_JOIN_NAMED = { title: 'Night Ferry Tapes', songs: ['Ferry Song 1', 'Ferry Song 2'], long: true };
+// One album in two folders, each folder's files tagged with an album rating of its own (tagRating).
+export const TWO_FOLDERS_EARLY = { title: 'Glass Harbor', folder: 'Glass Harbor early', songs: ['Harbor Song 1', 'Harbor Song 2', 'Harbor Song 3'], tagRating: 4 };
+export const TWO_FOLDERS_LATE = { title: 'Glass Harbor', folder: 'Glass Harbor late', songs: ['Harbor Song 4', 'Harbor Song 5'], firstNumber: 4, tagRating: 9 };
 export const BONUS_JOIN_CONTINUED = { title: 'Quiet Engines Extras', songs: ['Late Song 1', 'Late Song 2', 'Late Song 3', 'Late Song 4'], firstNumber: 12 };
 
 // Two folders tagged as the parts of one album under a cut title, each a whole disc of one release: the release's
@@ -40,12 +43,20 @@ export const WHOLE_DISC_RELEASE = {
   title: 'Copper Lanterns and the Quiet Shore',
   discs: [{ title: 'Morning Shift', songs: WHOLE_DISC_ONE.songs }, { title: 'Night Shift', songs: ['Dusk Song', 'Lamplight Song'] }],
 };
+// Two folders, each a whole disc of one release: the first album is titled as the release, the second by a name of
+// its own. The release names its first disc and gives the second no name.
+export const OWN_NAME_ONE = { title: 'Salt Lantern Ledger', folder: 'Salt Lantern Studio', songs: ['Quay Song', 'Ledger Song', 'Tallow Song'] };
+export const OWN_NAME_TWO = { title: 'An Evening at Tern Hall', folder: 'Tern Hall Evening', songs: ['Gull Song', 'Lamp Song'] };
+export const OWN_NAME_RELEASE = {
+  title: OWN_NAME_ONE.title,
+  discs: [{ title: 'Studio Sides', songs: OWN_NAME_ONE.songs }, { title: '', songs: OWN_NAME_TWO.songs }],
+};
 
 const GENERATE = `
 import json, shutil, sys
 from pathlib import Path
 from mutagen.mp3 import MP3
-from mutagen.id3 import ID3, TALB, TPE1, TPE2, TIT2, TRCK, TDRC
+from mutagen.id3 import ID3, TALB, TPE1, TPE2, TIT2, TRCK, TDRC, TXXX
 from PIL import Image
 root = Path(sys.argv[1]).resolve(strict=True)
 owner = root / sys.argv[2]
@@ -57,7 +68,7 @@ long_source = next((path for path in sorted((root / "Album Haven Last.fm Fixture
 if source is None or (long_source is None and any(album[5] for album in json.loads(sys.argv[3]))):
     raise RuntimeError("The bonus join fixture requires one generated MP3 source")
 owner.mkdir()
-for album, folder_name, songs, first, color, long, no_artist in json.loads(sys.argv[3]):
+for album, folder_name, songs, first, color, long, no_artist, rating in json.loads(sys.argv[3]):
     folder = owner / folder_name
     folder.mkdir()
     for number, title in enumerate(songs, start=first):
@@ -69,6 +80,8 @@ for album, folder_name, songs, first, color, long, no_artist in json.loads(sys.a
                       TIT2(encoding=3,text=[title]),TRCK(encoding=3,text=[str(number)]),TDRC(encoding=3,text=["2026"])]:
             if number not in no_artist or not isinstance(frame, (TPE1, TPE2)):
                 tags.add(frame)
+        if rating:
+            tags.add(TXXX(encoding=3, desc="Album Rating", text=[str(rating)]))
         tags.save(destination)
     Image.new("RGB",(1600,1600),color).save(folder/"cover.png")
 print(json.dumps({"owner": str(owner)}))
@@ -78,7 +91,8 @@ export async function createBonusJoinFixture(artist, { main = BONUS_JOIN_MAIN, b
   if (!OWNER_NAME.test(artist)) throw new Error('Invalid fixture ownership name');
   const mediaRoot = resolveWritableFixtureMediaRoot();
   const albums = [[main, 'teal'], [bonus, 'navy']].map(([album, color]) => (
-    [album.title, album.folder || album.title, album.songs, album.firstNumber || 1, color, Boolean(album.long), album.noArtist || []]));
+    [album.title, album.folder || album.title, album.songs, album.firstNumber || 1, color, Boolean(album.long), album.noArtist || [],
+      album.tagRating || 0]));
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env),
     ['-c', GENERATE, mediaRoot, artist, JSON.stringify(albums)], { encoding: 'utf8', windowsHide: true });
   return { ...JSON.parse(stdout), artist, mediaRoot, main, bonus };
@@ -167,7 +181,8 @@ listed = json.loads(sys.argv[5])
 group, now = str(uuid.uuid4()), datetime.now(timezone.utc)
 release = {"id": str(uuid.uuid4()), "title": listed["title"], "media": []}
 credit = json.dumps([{"name": owner.name, "artist_name": owner.name, "join_phrase": ""}])
-names = json.dumps([{"position": place, "name": disc["title"]} for place, disc in enumerate(listed["discs"], start=1)])
+names = json.dumps([{"position": place, "name": disc["title"]} for place, disc in enumerate(listed["discs"], start=1)
+                    if disc["title"]])
 with connect() as connection:
     grouped, results, matches = [], [], []
     for place, title in enumerate(sys.argv[3:5], start=1):
@@ -176,7 +191,7 @@ with connect() as connection:
         released = listed["discs"][place - 1]
         if len(songs) != len(released["songs"]):
             raise RuntimeError("The scanned fixture album does not hold its own songs")
-        release["media"].append({"position": place, "title": released["title"], "tracks": [
+        release["media"].append({"position": place, "title": released["title"] or None, "tracks": [
             {"position": number, "title": name, "length": int(1000 * song["duration_seconds"]),
              "artist_credit": json.loads(credit)}
             for number, (name, song) in enumerate(zip(released["songs"], songs), start=1)]})

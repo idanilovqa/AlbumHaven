@@ -176,10 +176,32 @@ _MOVE_ON_SQL = """
         completed_at = case when %(cursor)s::text is null then now() end
     where run.id = %(id)s;
 """
+# A library's fills that are complete, one row a library (0995): the queue's reads ask it by the library's key, and
+# never look through the runs, which grow with every refresh.
+FILLS = "library.musicbrainz_edits_queue_fills"
+
+
+def fill_done_sql(column: str, reason: str) -> str:
+    """Marks ``column`` for each library whose run of ``reason`` is complete and not marked yet: run in the
+    transaction that opened or moved on a run, so a fill and its answer are one change."""
+    return f"""
+    insert into {FILLS} (library_id, {column})
+    select run.library_id, true from library.musicbrainz_correction_refresh_runs run
+    where run.reason = '{reason}' and run.completed_at is not null
+      and not exists (select 1 from {FILLS} done where done.library_id = run.library_id and done.{column})
+    on conflict (library_id) do update set {column} = true;
+"""
+
+
+def fill_ready_sql(column: str) -> str:
+    """Whether the active library's fill is complete: one row by its key."""
+    return f"""coalesce((select done.{column} from {FILLS} done
+                        where done.library_id = active_library.library_id), false)"""
+
+
+_FILL_DONE_SQL = fill_done_sql("states_ready", FILL_REASON)
 # Whether the active library's states are complete, so that the queue may be counted and read by them.
-READY_SQL = f"""exists (select 1 from library.musicbrainz_correction_refresh_runs filled
-                    where filled.library_id = active_library.library_id and filled.reason = '{FILL_REASON}'
-                      and filled.completed_at is not null)"""
+READY_SQL = fill_ready_sql("states_ready")
 
 
 # A title and the edition changing with it, compared before they were one change of the queue: told and found as the
@@ -208,6 +230,8 @@ def next_fill_batch(connection: object, *, unopened: list[Mapping[str, object]],
     """The open run and its next albums, none past the last one; None when no fill is open."""
     for library in unopened:
         connection.execute(_OPEN_FILL_SQL, library)
+    if unopened:
+        connection.execute(_FILL_DONE_SQL)
     rows = [dict(row) for row in connection.execute(active_library + _BATCH_SQL).fetchall()]
     return (int(rows[0]["id"]), [str(row["album_key"]) for row in rows if row["album_key"] is not None]) if rows else None
 
@@ -221,3 +245,5 @@ def move_fill_on(connection: object, run_id: int, album_keys: list[str]) -> None
     """The run past ``album_keys``, or complete without any."""
     connection.execute(_MOVE_ON_SQL, {"id": run_id, "albums": len(album_keys),
                                       "cursor": album_keys[-1] if album_keys else None})
+    if not album_keys:
+        connection.execute(_FILL_DONE_SQL)

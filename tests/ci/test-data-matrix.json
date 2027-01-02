@@ -88466,6 +88466,31 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzEditionLabels.spec.js",
+    "case": "FTC-MBID-028 Problematic Files lists an album under each of the five edition labels, and the opened album says what is missing or different",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edition-labels"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-missing-tracks-names-the-track",
+      "mbid-missing-cd-names-the-disc",
+      "mbid-edition-missing-lists-the-longer-track",
+      "mbid-rare-edition-says-why",
+      "mbid-tracks-need-combining-lists-the-parts"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-edition-labels"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
     "case": "FTC-MBID-079 an album without a certain match lists its suggested releases with both services' pages, whole at PC and phone width, and one with only a release titled like it lists none",
     "profile": "functional-core",
@@ -88656,6 +88681,28 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:musicbrainz-album-info-edits"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+    "case": "FTC-MBID-089 a pasted link to a release of the album's own band names the release and the band before saving, and closing then keeps nothing",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:album-info-own-band-release"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-album-info-own-band-link-names-release-and-band",
+      "mbid-album-info-close-with-checked-release-saves-nothing"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-album-info-own-band"
     },
     "ownerApproval": "approved"
   },
@@ -118977,8 +119024,8 @@
           "account appearance palette solid-black, not restored"
         ],
         "sessions": [
-          "worker-level only: workerAuthentication logs in once per worker (tests/e2e/support/baseFixtures.js:381-387), not per case",
-          "no playback; playbackClaimRelease auto fixture pauses the default page and DELETEs /playback/state if it holds a claim (tests/e2e/support/baseFixtures.js:550-553; tests/e2e/actions/globalPlayerActions.js:398-407); no-op when nothing plays"
+          "worker-level only: workerAuthentication logs in once per worker, not per case",
+          "no playback"
         ],
         "providers": [],
         "background": [
@@ -118988,7 +119035,7 @@
       },
       "ownedResources": [
         "media folder E2E Copy Shown Songs <random uuid> (artist of the same name)",
-        "MusicBrainz rows with md5('copy-shown-songs-…') identifiers"
+        "MusicBrainz rows with md5('copy-shown-songs-*') identifiers"
       ],
       "cleanup": {
         "owner": "tests/e2e/specs/copyShownSongs.functional.spec.js (afterEach)",
@@ -119000,7 +119047,7 @@
       "processGroup": "own-app: stops/restarts the managed app and runs whole-library Full Rescans",
       "boundary": {
         "kind": "global-isolated",
-        "reason": "Managed app process restart twice and two Full Rescans of the whole library (scan of every album, cover refresh)."
+        "reason": "Managed app process restart three times and two Full Rescans of the whole library (scan of every album, cover refresh)."
       },
       "evidence": [
         "tests/e2e/specs/copyShownSongs.functional.spec.js",
@@ -119009,13 +119056,13 @@
       "classification": "verified",
       "unverifiedReason": null,
       "matchesCurrentMatrix": false,
-      "proposedChange": "Change stateMode owned-mutation -> global-mutation with globalMutationReason \"Restarts the managed app twice and runs two Full Rescans of the functional fixture (install and uninstall of the owned media folder)\", matching the matrix convention for full-rescan cases (e.g. FTC-SEARCH-NAV-035).",
+      "proposedChange": "Change stateMode owned-mutation -> global-mutation with globalMutationReason \"Restarts the managed app three times and runs two Full Rescans of the functional fixture (install and uninstall of the owned media folder)\", matching the matrix convention for full-rescan cases (e.g. FTC-SEARCH-NAV-035).",
       "owns": {
         "tables": [
           {
             "table": "library.local_albums",
             "key": {
-              "album_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "album_key": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119029,7 +119076,7 @@
           {
             "table": "library.local_tracks",
             "key": {
-              "track_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "track_key": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119043,7 +119090,7 @@
           {
             "table": "library.local_track_files",
             "key": {
-              "private_path": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "private_path": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119057,7 +119104,7 @@
           {
             "table": "library.local_artists",
             "key": {
-              "artist_key": "<resolved by path media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "artist_key": "<resolved by path media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119070,7 +119117,7 @@
           {
             "table": "library.local_album_featured_artists",
             "key": {
-              "album_id": "<albums under media/** (whole library; adds then removes media/E2E Album Source Ownership <uuid>/**)>"
+              "album_id": "<albums under media/** (whole library; adds then removes media/E2E Copy Shown Songs <uuid>/**)>"
             },
             "keyNote": "whole library: Full Rescan republishes every album",
             "ops": [
@@ -119106,6 +119153,71 @@
             ],
             "shared": true,
             "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "mbid": "md5('copy-shown-songs-group-')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "mbid": "md5('copy-shown-songs-release-')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_mbid": "md5('copy-shown-songs-release-')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_recording_covers",
+            "key": {
+              "recording_mbid": "md5('copy-shown-songs-recording-<1..3>')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_work_originals",
+            "key": {
+              "work_mbid": "md5('copy-shown-songs-work-1')"
+            },
+            "keyNote": "md5('copy-shown-songs-*') identifiers of this case only",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
           }
         ],
         "reads": {
@@ -119114,7 +119226,7 @@
         "files": [
           {
             "root": "media",
-            "path": "E2E Album Source Ownership */**",
+            "path": "E2E Copy Shown Songs */**",
             "ops": [
               "write",
               "delete"
@@ -119124,8 +119236,8 @@
         "users": [],
         "settings": [
           {
-            "key": "shellLayoutPreferences.artistTreeFolded (web_desktop)",
-            "table": "app.user_client_layout_preferences",
+            "key": "appearance palette (solid-black)",
+            "table": "app.user_appearance_preferences",
             "scope": "account:worker",
             "ops": [
               "update"
@@ -127781,6 +127893,124 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js",
+    "case": "FTC-MBID-090 Combine of an album whose two folders are rated differently asks which rating stays: both folders shown with cover, name and rating, none chosen, Cancel moves nothing, and the chosen rating is the combined album's",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "rating-choice-on-combine",
+    "databaseScenarios": [
+      "problematic-files:owned-album-in-two-rated-folders"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-two-rated-folders"
+    ],
+    "expectedContracts": [
+      "rating-choice-shows-both-folders-with-cover-name-rating",
+      "rating-choice-nothing-preselected",
+      "rating-choice-cancel-moves-nothing",
+      "rating-choice-kept-on-combined-album"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-090",
+      "filesystemCopy": "media/cases/ftc-mbid-090"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2027-01-01",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group rating-choice-on-combine): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "library inventory/albums/tracks for the owned folder written by a Full Rescan and removed by the cleanup rescan",
+          "app.album_ratings: the album's rating seeded from its files' tags, then the chosen rating (provenance rating_choice) and one Rating chosen log entry",
+          "Combine's recorded relocation of two files, its journal marks and projections"
+        ],
+        "filesystem": [
+          "writable media root: new folder \"E2E Bonus Join <uuid>\" (Glass Harbor early 3 MP3s, Glass Harbor late 2 MP3s, cover.png each, an Album Rating tag per folder) tests/e2e/helpers/bonusJoinFixture.js createBonusJoinFixture",
+          "Combine moves the two Glass Harbor late MP3s into Glass Harbor early"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "managedAppLifecycle stop/restart in beforeEach and afterEach drops all in-process app state",
+          "worker storageState login reused"
+        ],
+        "providers": [
+          "post-rescan automatic cover lookup queries the loopback cover provider for the owned albums only"
+        ],
+        "background": [
+          "the album separation pass queued by each scan (music_app/services/album_separation_drain.py queue_drain)",
+          "the post-scan cover lookup, awaited by waitForScanAndCoverRefreshIdle"
+        ]
+      },
+      "ownedResources": [
+        "artist E2E Bonus Join <uuid> (Glass Harbor in two folders)",
+        "media dir media/E2E Bonus Join <uuid>"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js (afterEach)",
+        "mechanism": "stop app, rm owned media dir, restart app, Full Rescan + wait idle, then restore the remembered cover-miss rows",
+        "provesConsistency": false,
+        "evidence": "the rescan removes the owned albums and the join row goes with its bonus album; nothing checks ids, sequences, History events or projections return to their start, so the harness whole restore is the boundary"
+      },
+      "integrity": "Test asserts the question's two rows (cover, name, rating, track count), no choice in advance, both folders and every file in place after Cancel, and one folder with the chosen rating on the card after the answered Combine and a reload; no post-cleanup verification beyond the harness restore report.",
+      "processGroup": "own-app: managedAppLifecycle stops/restarts the app twice and Full Rescans the whole library",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "restarts the app process and runs whole-library Full Rescans with a background cover lookup in beforeEach/afterEach"
+      },
+      "evidence": [
+        "tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js",
+        "tests/e2e/helpers/bonusJoinFixture.js",
+        "tests/e2e/poms/ratingChoiceDialog.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the rows Combine, the rating question and the scan write are not traced statement by statement here",
+      "matchesCurrentMatrix": false,
+      "proposedChange": "test-data-matrix row FTC-MBID-090: stateMode owned-mutation -> global-mutation with globalMutationReason \"stops/restarts the app and runs whole-library Full Rescans (beforeEach/afterEach) around its owned media\"; keep setupScope isolated, appProcessScope isolated, setupGroup rating-choice-on-combine",
+      "owns": {
+        "tables": [
+          {
+            "table": "app.album_ratings",
+            "key": {
+              "album": "<the owned album>"
+            },
+            "keyNote": "seeded by the scan and written by the rating question; removed with the owned album by the cleanup rescan and the harness restore",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "artist": "E2E Bonus Join <uuid>"
+            },
+            "keyNote": "scanned from the owned media folder and removed by the cleanup rescan",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
     "case": "FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good",
     "profile": "functional-core",
@@ -128095,6 +128325,37 @@
     "mutationOwnership": {
       "databaseIdentity": "case:ftc-mbid-070",
       "filesystemCopy": "media/cases/ftc-mbid-070"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-091 an album titled by its own name joins the album titled as their release as its second disc, headed by that name, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-two-discs-of-one-release"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "an-album-under-its-own-name-joins-the-album-titled-as-the-release",
+      "second-disc-headed-by-its-albums-own-name",
+      "second-disc-songs-numbered-from-one",
+      "rescan-brings-no-second-card",
+      "log-history-names-the-joined-disc",
+      "pictures-in-solid-black-at-both-widths"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-091",
+      "filesystemCopy": "media/cases/ftc-mbid-091"
     },
     "ownerApproval": "approved"
   },

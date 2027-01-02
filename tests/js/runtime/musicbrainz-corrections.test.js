@@ -668,6 +668,23 @@ test('a broken file is listed under Broken files as "track will be deleted", wai
   assert.match(row, /data-edits-queue-row-action="approve"/);
 });
 
+test('an album title typed and kept says on its waiting row that only an approval applies it', async () => {
+  const typed = { field: 'album', disc_number: 0, track_number: 0, current_value: 'lumor ivel typed', proposed_value: 'Lumor Ïvel',
+    kind: 'case', mode: 'review', state: 'pending', by_hand: true };
+  const plain = { ...typed, current_value: 'lumor ivel other', by_hand: false };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'case', albums: 2, rows: 2 }],
+    pages: { ...FIRST_PAGES.review, case: { albums: [{ ...ALBUM, rows: [typed] },
+      { ...ALBUM, album_key: 'lumor-other', rows: [plain] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const row = shownRow(detail.innerHTML, 'lumor ivel typed');
+
+  assert.match(text(row), /lumor ivel typed.*Renamed by hand: applied only when approved/);
+  assert.match(row, /class="small-alert small-alert--info[^"]*"[^>]*aria-label="Renamed by hand: applied only when approved/);
+  assert.match(row, /data-edits-queue-row-action="approve"/);
+  assert.doesNotMatch(shownRow(detail.innerHTML, 'lumor ivel other'), /Renamed by hand/, 'no other row says so');
+});
+
 test('a broken file that stayed shows why on its waiting row, as a warning', async () => {
   const broken = { field: 'file', disc_number: 1, track_number: 8, current_value: 'Prelude Fragment', proposed_value: 'delete',
     kind: 'broken_file', mode: 'review', state: 'pending', track_title: 'Prelude Fragment',

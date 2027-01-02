@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from music_app.services import edits_queue_flat_order as flat_order
 from music_app.services import edits_queue_states as states
 from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
@@ -372,6 +373,7 @@ def _before_the_fill(setup_url):
         wanted = _stored(connection)
         connection.execute(f"delete from {GROUPS} where left(section, 6) = 'state_'")
         connection.execute(f"delete from {RUNS} where reason = '{states.FILL_REASON}'")
+        connection.execute("update library.musicbrainz_edits_queue_fills set states_ready = false")
     return wanted
 
 
@@ -422,6 +424,21 @@ def test_the_filter_gives_no_number_until_every_album_is_stored_by_state(monkeyp
         assert len(ready) > 2 and ready == [False] * (len(ready) - 1) + [True]
         assert _stored(connection) == wanted, "the fill stores what a comparison stores"
     assert _grouped(service, None) == listed
+
+
+def test_whether_the_states_are_filled_is_read_by_the_librarys_key_and_not_from_the_runs(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    _before_the_fill(setup_url)
+    assert service.queue_filter_counts()["ready"] is False
+    service._repository.refresh(observed_at=NOW)
+    assert service.queue_filter_counts()["ready"] is True
+    # The runs grow with every refresh of all albums: the answer does not look through them.
+    assert "refresh_runs" not in states.READY_SQL and "refresh_runs" not in flat_order.FLAT_READY_SQL
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(f"delete from {RUNS}")
+        assert [tuple(row.values()) for row in connection.execute(
+            "select states_ready from library.musicbrainz_edits_queue_fills").fetchall()] == [(True,)]
+    assert service.queue_filter_counts()["ready"] is True
 
 
 def test_the_fill_steps_aside_and_a_second_refresh_fills_nothing(monkeypatch):

@@ -109,6 +109,13 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.musicBrainzAssignAlbumArtistButton = this.mainBody.detail.getByRole('button', { name: 'Assign artist', exact: true });
     this.musicBrainzAlbumArtistAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Artist assigned.' });
     this.duplicateCopies = page.locator('.duplicate-copy-review__copy');
+    // Combine: an album's folders, the choice of the folder to keep, and its confirmation.
+    this.albumCombineStartButton = page.locator('#utility-problematic-detail [data-album-combine-start]');
+    this.albumCombineKeepChoices = page.locator('#problematic-folder-combine [data-album-combine-keep]');
+    this.albumCombineConfirmButton = page.locator('#utility-problematic-detail [data-album-combine-confirm]');
+    this.albumCombineDialog = page.getByRole('dialog', { name: 'Combine album folders?' });
+    this.albumCombineAcceptButton = this.albumCombineDialog.getByRole('button', { name: 'Combine', exact: true });
+    this.albumFoldersCombinedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Album folders combined.' });
     this.deleteDuplicateCopyDialog = page.getByRole('dialog', { name: 'Delete duplicate copy?' });
     this.deleteDuplicateCopyConfirmButton = this.deleteDuplicateCopyDialog.getByRole('button', { name: 'Delete copy' });
     this.duplicateCopyDeletedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Duplicate copy deleted.' });
@@ -260,6 +267,14 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   // Every label the opened album's details carry.
   get detailAlertLabels() { return this.page.locator('#utility-problematic-detail .alert-label'); }
+
+  // The rows of one table under an edition's label: the tracks its files lack on a disc, the tracks the files add
+  // up to, or the tracks several files hold as parts.
+  missingTrackRows(disc) { return this.page.locator(`#problematic-musicbrainz-missing-tracks-${Number(disc)} .compact-data-table-row`); }
+
+  get editionMappingRows() { return this.page.locator('#problematic-musicbrainz-edition-mapping .compact-data-table-row'); }
+
+  get tracksToCombineRows() { return this.page.locator('#problematic-musicbrainz-tracks-to-combine .compact-data-table-row'); }
 
   // The releases suggested for an album unlinked by hand, each with its choice.
   get unlinkedSuggestionRows() {

@@ -25,7 +25,8 @@ import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
   BONUS_JOIN_BONUS, BONUS_JOIN_CONTINUED, BONUS_JOIN_DISC, BONUS_JOIN_ELEVEN, BONUS_JOIN_EP, BONUS_JOIN_MAIN,
-  BONUS_JOIN_NAMED, BONUS_JOIN_UNTAGGED, WHOLE_DISC_ONE, WHOLE_DISC_RELEASE, WHOLE_DISC_TWO, correctJoinedAlbum,
+  BONUS_JOIN_NAMED, BONUS_JOIN_UNTAGGED, OWN_NAME_ONE, OWN_NAME_RELEASE, OWN_NAME_TWO, WHOLE_DISC_ONE,
+  WHOLE_DISC_RELEASE, WHOLE_DISC_TWO, correctJoinedAlbum,
   createBonusJoinFixture, recordBonusJoin, recordWholeDiscs, removeBonusJoinFixture,
 } from '../helpers/bonusJoinFixture.js';
 import { disconnectLastfmAfterTest, readLastfmProviderRequests } from '../helpers/lastfmProviderHelpers.js';
@@ -42,6 +43,7 @@ const FIXTURE_ALBUMS = [
   ['FTC-MBID-064', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
   ['FTC-MBID-070', { main: WHOLE_DISC_ONE, bonus: WHOLE_DISC_TWO }],
   ['FTC-MBID-054', { main: BONUS_JOIN_UNTAGGED, bonus: BONUS_JOIN_NAMED }],
+  ['FTC-MBID-091', { main: OWN_NAME_ONE, bonus: OWN_NAME_TWO }],
 ];
 
 async function rescan(galleryActions, appBarActions) {
@@ -112,8 +114,9 @@ function artistAlbums({ page, galleryActions }) {
 }
 
 // Opens the joined album's Album Details at PC width and at 390 px and gives each width's track list, once it holds
-// the given heading: the gallery's copy, which the page opens with, does not know the songs' places.
-async function trackListsAtBothWidths({ page, galleryActions }, title, heading = null) {
+// the given heading: the gallery's copy, which the page opens with, does not know the songs' places. `picture` names
+// a picture of the open Album Details kept for each width.
+async function trackListsAtBothWidths({ page, galleryActions }, title, heading = null, picture = null) {
   const mobile = new MobileLayoutPage(page);
   const desktop = page.viewportSize();
   const lists = {};
@@ -126,6 +129,7 @@ async function trackListsAtBothWidths({ page, galleryActions }, title, heading =
     await expect(mobile.albumRows).toHaveCount(fixture.main.songs.length + fixture.bonus.songs.length, { timeout: 60000 });
     if (heading) await expect.poll(() => mobile.albumTrackList(), { message: name, timeout: 30000 }).toContain(heading);
     lists[name] = await mobile.albumTrackList();
+    if (picture) await page.screenshot({ path: test.info().outputPath(`${picture}-${name}.png`) });
     // On a phone Album Details is a page of its own: its Back button leads back to the artist's albums.
     if (name === 'phone') await mobile.backButton.click();
     else await page.keyboard.press('Escape');
@@ -401,6 +405,60 @@ test('FTC-MBID-070 two folders that are the two discs of one release are one alb
       await utilityEditsQueueActions.undoChange('album_title', fixture.artist, WHOLE_DISC_RELEASE.title);
       await settingsModalAppBarActions.closeSettings();
       await albums.expectAlbums([{ title: fixture.main.title, songs }], { timeout: 60000 });
+    });
+  });
+
+test('FTC-MBID-091 an album titled by its own name joins the album titled as their release as its second disc, headed by that name, at PC width and at 390 px', tag,
+  async ({ page, galleryActions, appBarActions, settingsModalAppBarActions, utilityAppearanceActions, utilityLogHistoryActions,
+    utilityTabBarActions, stepLogger }) => {
+    test.setTimeout(600000);
+    const albums = artistAlbums({ page, galleryActions });
+    const { main, bonus } = fixture;
+    const songs = [...main.songs, ...bonus.songs];
+    // The first disc by the release's name for it; the second, which the release does not name, by its album's own.
+    const headings = [`disc: CD 1 • ${OWN_NAME_RELEASE.discs[0].title}`, `disc: CD 2 • ${bonus.title}`];
+    await stepLogger.step('Before the match the artist has two cards, each under its own title', () => (
+      albums.expectAlbums([main, bonus])));
+    await stepLogger.step('Both are matched to the two discs of one release titled as the first: one card is left, under that title', async () => {
+      expect(await recordWholeDiscs(fixture, OWN_NAME_RELEASE)).toEqual({ joins: [['joined', 2]] });
+      await rescan(galleryActions, appBarActions);
+      await expect.poll(async () => (await correctJoinedAlbum(fixture)).songs, { timeout: 180000 }).toBe(songs.length);
+      await albums.expectAlbums([{ title: main.title, songs }], { timeout: 180000 });
+    });
+    await stepLogger.step('The app is shown in Solid Black for the pictures', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('appearance');
+      await utilityAppearanceActions.choosePalette('black');
+      await utilityAppearanceActions.save();
+      await settingsModalAppBarActions.closeSettings();
+    });
+    const lists = await stepLogger.step('Album Details is read and pictured at both widths', () => (
+      trackListsAtBothWidths({ page, galleryActions }, main.title, headings[1], 'two-discs-one-album')));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: the album's songs as CD 1, then "${headings[1].slice(6)}" with the second album's songs numbered from 1`, async () => {
+        const shown = `${width}: ${JSON.stringify(list)}`;
+        expect(list.filter(item => item.startsWith('disc: ')), shown).toEqual(headings);
+        const at = list.indexOf(headings[1]);
+        expect(list[0], shown).toBe(headings[0]);
+        expect(songsOf(list.slice(0, at)), shown).toEqual(numbered(main.songs));
+        expect(songsOf(list.slice(at)), shown).toEqual(numbered(bonus.songs));
+        expect(list.filter(item => /bonus/iu.test(item)), shown).toEqual([]);
+      });
+    }
+    await stepLogger.step('A full rescan brings no second card back', async () => {
+      await rescan(galleryActions, appBarActions);
+      await albums.expectAlbums([{ title: main.title, songs }]);
+    });
+    await stepLogger.step('Log History calls it a joined disc and names the second album', async () => {
+      const history = utilityLogHistoryActions.utilityLogHistoryTab;
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('log-history');
+      await utilityLogHistoryActions.waitForReady();
+      await utilityLogHistoryActions.selectEntryByAction('Disc joined to album', { timeout: 60000 });
+      await expect(history.activeListItem).toHaveCount(1);
+      await expect(history.detail).toContainText(`${bonus.songs.length} songs of ${bonus.title} joined`);
+      await expect(history.detail).not.toContainText('bonus songs');
+      await settingsModalAppBarActions.closeSettings();
     });
   });
 

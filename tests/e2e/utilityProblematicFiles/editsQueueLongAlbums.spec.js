@@ -1,4 +1,4 @@
-import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
+import { relationJournalAlbumsLeft, seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
@@ -117,6 +117,14 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         return quiet;
       }, { message: 'the pages read by scrolling have arrived', intervals: [300], timeout: 30000 }).toBe(true);
     };
+    // Storing the fixture marks its albums for the server's relation replay, which holds the server for a while: the
+    // timed presses below are a user's on a server that is not working through a freshly stored library.
+    await stepLogger.step('Wait until the server has replayed the stored albums\' relations', async () => {
+      const startedAt = Date.now();
+      const first = await relationJournalAlbumsLeft();
+      await expect.poll(relationJournalAlbumsLeft, { message: 'the relation journal is replayed', intervals: [500], timeout: 180000 }).toBe(0);
+      console.log(`[relation-journal] ${first} albums left to replay before the timed presses, waited ${Date.now() - startedAt} ms`);
+    });
     // Redo, from the click to the row's new state; the counts read after it still counts against the freeze guard.
     const redo = async (kind, id) => stepLogger.step(`Redo a change under ${kind}`, async () => {
       await tab.kindSummary(kind).scrollIntoViewIfNeeded();
@@ -149,16 +157,15 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         return quiet;
       }, { message: 'the queue reads nothing more', intervals: [300], timeout: 30000 }).toBe(true);
     };
+    // How often the loading text is put on the page from here on.
     const watchBuilt = async () => {
       // parity-check: allow-read-only-measurement-evaluate -- count what an opening puts on the page
       const held = await page.evaluateHandle(() => {
-        const counted = { rows: 0, loading: 0 };
+        const counted = { loading: 0 };
         const observer = new MutationObserver((records) => {
           for (const record of records) {
             for (const node of record.addedNodes) {
               if (/Loading the Edits Queue/u.test(node.textContent || '')) counted.loading += 1;
-              if (node.nodeType !== 1) continue;
-              counted.rows += (node.matches('[data-edits-queue-row]') ? 1 : 0) + node.querySelectorAll('[data-edits-queue-row]').length;
             }
           }
         });
@@ -168,7 +175,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       // parity-check: allow-read-only-measurement-evaluate -- give what the count above holds
       return () => held.evaluate(({ counted, observer }) => {
         observer.disconnect();
-        return { ...counted, mounted: document.querySelectorAll('[data-edits-queue-row]').length };
+        return { ...counted };
       });
     };
 
@@ -192,7 +199,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await readsEnded();
       // The rows on the page now, kept by the page: a row put back is the same row, a row built again is another.
       // parity-check: allow-read-only-measurement-evaluate -- hold the rows drawn before the tab is left
-      const stood = await page.evaluateHandle(() => new Set(document.querySelectorAll('[data-edits-queue-row]')));
+      const stood = await page.evaluateHandle((rowsSelector) => new Set(document.querySelectorAll(rowsSelector)), tab.selectors.row);
       const built = await watchBuilt();
       await utilityTabBarActions.openTab('log-history');
       await utilityTabBarActions.openTab('edits-queue');
@@ -200,10 +207,10 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await readsEnded();
       const counts = await built();
       // parity-check: allow-read-only-measurement-evaluate -- count the rows that were not there before
-      const rows = await stood.evaluate((before) => {
-        const now = [...document.querySelectorAll('[data-edits-queue-row]')];
+      const rows = await stood.evaluate((before, rowsSelector) => {
+        const now = [...document.querySelectorAll(rowsSelector)];
         return { before: before.size, now: now.length, other: now.filter((row) => !before.has(row)).length };
-      });
+      }, tab.selectors.row);
       console.log(`[tab-switch] ${rows.other} rows built again of ${rows.now} on the page (${rows.before} before), the loading text ${counts.loading} times`);
       expect(counts.loading, 'the loading text never shows').toBe(0);
       expect(rows.other, 'no row is built again: the rows on the page are the rows that stood there').toBe(0);

@@ -64,7 +64,7 @@ async function chooseSolidBlack({ galleryActions, page, settingsModalAppBarActio
   await utilityTabBarActions.openTab('appearance');
   await utilityAppearanceActions.waitForReady();
   await utilityAppearanceActions.openSection('backgrounds');
-  await utilityAppearanceActions.choosePalette('solid-black');
+  await utilityAppearanceActions.choosePalette('black');
   await utilityAppearanceActions.save();
   await settingsModalAppBarActions.closeSettings();
 }

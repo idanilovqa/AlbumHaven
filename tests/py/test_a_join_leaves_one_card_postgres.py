@@ -178,4 +178,108 @@ def test_live_a_save_whose_album_is_merged_into_one_kept_without_songs_shows_tha
         where albums.title = %s group by albums.id""", (ALBUM,))
     assert [(row["id"], row["album_key"], row["songs"]) for row in albums] == [(kept["id"], kept["album_key"], 1)], (
         "the two rows of one identity were merged into the older one, which was kept without songs")
+
+
+_ALBUM_FILES_SQL = """
+    select albums.library_id, albums.album_key, files.private_path as path, tracks.id as track_id, tracks.title,
+           tracks.track_number, tracks.disc_number
+    from library.local_albums albums
+    join library.local_tracks tracks on tracks.library_id = albums.library_id and tracks.album_id = albums.id
+    join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+    where albums.title = %s
+    order by files.private_path"""
+
+
+def _songs_by_album(fixture):
+    return {row["title"]: row["songs"] for row in _rows(fixture, """
+        select albums.title, count(*) as songs from library.local_tracks tracks
+        join library.local_albums albums on albums.id = tracks.album_id group by albums.title""")}
+
+
+def _combine_into_the_joined_albums_folder(fixture, target, *, reread_album):
+    """Problematic Files' Combine on the joined album, which now lies in its own folder and in the folder of the
+    album kept without songs: the real recorded relocation on the real files, Combine's own publication and the
+    drain it queues. ``reread_album``: the album name the reread of the moved files finds in their tags."""
+    from functools import partial
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from music_app.services.album_folder_combine import AlbumFolderCombineService, folder_sources
+    from music_app.services.musicbrainz_file_steps import FileStepsPostgres, follow_file_step
+
+    stored = {entry["path"]: entry for entry in fixture.tracks}
+    listed = _rows(fixture, _ALBUM_FILES_SQL, (TARGET,))
+    [(library_id, album_key)] = {(row["library_id"], row["album_key"]) for row in listed}
+    kept_folder = str(Path(target["path"]).parent)
+
+    def sources():
+        return folder_sources([dict(row) for row in _rows(fixture, _ALBUM_FILES_SQL, (TARGET,))])
+
+    def reread(moves):
+        entries = {}
+        for source, destination in moves.items():
+            file = Path(destination).stat()
+            entries[destination] = {**stored[source], "path": destination, "mtime": file.st_mtime,
+                                    "size": file.st_size, "album": reread_album}
+        return entries
+
+    def paths_of(source):
+        return sorted(str(track["path"]) for track in source["tracks"])
+
+    folders = sources()
+    assert sorted(len(source["tracks"]) for source in folders) == [1, 3], "the joined album lies in two folders"
+    [keep] = [source for source in folders if str(source["folder_path"]) == kept_folder]
+    service = AlbumFolderCombineService(
+        fixture.config,
+        load_detail=lambda _key: {"folder_sources": sources()},
+        references=SimpleNamespace(matches=lambda token, *, library_id, album_key, paths: (
+            sorted(str(path) for path in paths) == token)),
+        publish=lambda **values: fixture.adapter.persist_moved_album_inventory(**values),
+        refresh_entries=reread,
+        root_for_path=lambda _path: "repair-main",
+        relocate=partial(FileStepsPostgres(fixture.config, roots=fixture.roots).relocate_many, publish=False),
+        track_ids=lambda paths: {str(row["path"]): int(row["track_id"]) for row in listed
+                                 if str(row["path"]) in set(paths)},
+        queue_drain=partial(follow_file_step, fixture.config),
+    )
+
+    result = service.combine(library_id=library_id, album_key=album_key, keep_ref=paths_of(keep))
+
+    assert result["moved"] == 3 and result["kept_folders"] == [], result
+    assert len(list(Path(kept_folder).glob("*.flac"))) == 4, "every file of the album is in the kept folder"
+
+
+def test_live_combining_the_joined_albums_folders_moves_files_and_gives_the_kept_album_no_song(
+        library, monkeypatch):
+    """Combine moves files, never songs between albums: the moved files keep the joined album's name, so the
+    album kept without songs stays kept and no page shows its card."""
+    from tests.py.test_isolated_postgres_live import _finish_live_reconciliation
+
+    fixture = library
+    target, owners = _joined(fixture, monkeypatch)
+
+    _combine_into_the_joined_albums_folder(fixture, target, reread_album=TARGET)
+    owners.run_owners()
+    _finish_live_reconciliation(fixture.config)
+
+    assert _songs_by_album(fixture) == {TARGET: 4}
+    assert _kept_without_songs(fixture) == [ALBUM]
+    shown = _shown(fixture)
+    assert shown["gallery"] == shown["artist"] == [TARGET], shown
+
+
+def test_live_a_combine_whose_reread_finds_the_kept_albums_name_shows_the_album_again(library, monkeypatch):
+    """The one way Combine gives an album songs: its publication rereads the moved files' tags. Files whose tags
+    were changed back outside the app, unseen until then, are reread under the kept album's name: the album
+    holds songs again, and the publication Combine queues shows its card."""
+    from tests.py.test_isolated_postgres_live import _finish_live_reconciliation
+
+    fixture = library
+    target, owners = _joined(fixture, monkeypatch)
+
+    _combine_into_the_joined_albums_folder(fixture, target, reread_album=ALBUM)
+    owners.run_owners()
+    _finish_live_reconciliation(fixture.config)
+
+    assert _songs_by_album(fixture) == {ALBUM: 3, TARGET: 1}
     _assert_shown_again(fixture)

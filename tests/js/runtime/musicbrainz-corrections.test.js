@@ -4229,7 +4229,11 @@ test('where moving files is not allowed (a phone), a row that moves files is rea
     assert.match(text(detail.innerHTML), /Album in multiple folders 1 album, 1 change/);
     assert.match(text(detail.innerHTML), new RegExp(row.current_value));
     assert.doesNotMatch(detail.innerHTML, /Move to|compact-data-table-row--attached/);
-    assert.doesNotMatch(detail.innerHTML, /data-edits-queue-row-action="approve"/);
+    // The queue's other rows keep their Approve: only the row that moves files has none.
+    const shown = shownRow(detail.innerHTML, row.current_value);
+    assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
+    assert.doesNotMatch(shown, /data-edits-queue-row-action="approve"/);
+    assert.match(detail.innerHTML, /data-edits-queue-row-action="approve"/, 'a row that moves no file is still approved here');
     const listed = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder');
     assert.equal(vm.runInContext('editsQueueApprovable', context)(listed), false, 'nor with the rows picked above the list');
   }

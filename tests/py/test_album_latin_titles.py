@@ -258,6 +258,9 @@ class _Repository:
     def claim_work_originals(self, **_kwargs):
         return []
 
+    def reread_undetermined_works(self, **_kwargs):
+        return None  # No pass over the undetermined works runs.
+
     def store_transliteration(self, **kwargs):
         self.stored.append(kwargs)
 

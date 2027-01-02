@@ -7,7 +7,7 @@ const { measureInteractionContract } = require('../helpers/request-capture');
 const root = path.resolve(__dirname, '../../..');
 function load(overrides = {}) {
   const context = { state: { utility: { integrationDrafts: {lastfm:{}}, librarySettings: {
-    loaded:true, settings:{}, draft:{main_library_roots:[{id:'own',path:'/approved/music',layout_mode:'artist'}],hoarding_library_roots:[{id:'hoarding_library_roots-1',path:''}],new_arrivals_roots:[{id:'new_arrivals_roots-1',path:''}],move_policy:{}},
+    loaded:true, settings:{}, draft:{main_library_roots:[{id:'own',path:'/approved/music',layout_mode:'artist'}],hoarding_library_roots:[{id:'hoarding_library_roots-1',path:''}],new_arrivals_roots:[{id:'new_arrivals_roots-1',path:''}],folders_left_out:[{id:'folders_left_out-1',path:''}],move_policy:{}},
     allowedActions:{'library.settings.manage':true,'library.filesystem.browse':true,'library.paths.read':true}
   }, lastfmScrobbles: { summary: null, loading: false, submitting: false } } }, escapeHtml: value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
     cloneRuntimeJson: value => JSON.parse(JSON.stringify(value)), renderUtilityModalContent(){},

@@ -514,8 +514,9 @@
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
     const schedule = (event) => {
       if (event?.type === 'scroll') scrolledSincePass = true;
-      // Off the page (its Settings tab was left) a list has nothing to draw: it keeps its rows for its return.
-      if (disposed || frame || list.isConnected === false) return;
+      // Off the page (its Settings tab was left) or not shown (Settings is closed) a list has nothing to draw: it
+      // keeps its rows for its return, and the resize that shows it again brings its next pass.
+      if (disposed || frame || list.isConnected === false || list.getClientRects?.().length === 0) return;
       frame = global.requestAnimationFrame(() => renderNow());
     };
 

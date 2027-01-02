@@ -685,13 +685,16 @@ test('another copy of an album shows what the album shows for the same song: a c
     buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
     document: { documentElement: null },
   });
-  const song = (folder, title, number, disc = 1) => ({ path: `Music/${folder}/${number}.flac`, title, track_number: number,
-    disc_number: disc, duration_seconds: 180 });
-  const own = [song('One', 'Steel Gate', 1), song('One', 'Own Song', 2), song('One', 'Untitled', 3)];
+  // Each file has a path of its own: two songs of one number on different discs are two files.
+  const song = (folder, title, number, disc = 1) => ({ path: `Music/${folder}/${disc}-${number}.flac`, title,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
+  // A corrected title is on the album's own song; its row keeps the tag's.
+  const own = [song('One', 'Steel Gate', 1), song('One', 'Own Song', 2),
+    { ...song('One', 'Untitled', 3), display_title: 'Lantern Quay' }];
   const album = { tracks: own, track_rows: [
     { path: own[0].path, title: 'Steel Gate', cover_of_artist: 'Ironvale' },
     { path: own[1].path, title: 'Own Song', secondary_artist: 'feat. Solo Voice', secondary_credit: [{ name: 'Solo Voice' }] },
-    { path: own[2].path, title: 'Lantern Quay' },
+    { path: own[2].path, title: 'Untitled' },
   ] };
   // The copy's files: the same three songs (one with no disc tag, one typed in capitals), a song of another title
   // at a place the album has, and a song the album lacks.
@@ -699,7 +702,7 @@ test('another copy of an album shows what the album shows for the same song: a c
     song('Two', 'Other Song', 1, 2), song('Two', 'Hidden Song', 4)];
   const shown = (tracks) => {
     context.buildTrackListHtml(tracks, album);
-    return tableConfig.groups.flatMap((group) => [...group.tracks])
+    return Array.from(tableConfig.groups).flatMap((group) => [...group.tracks])
       .map((item) => [item.title, item.coverOfArtist, item.secondaryArtist, item.secondaryCredit?.[0]?.name || ''].join('|')).sort();
   };
 

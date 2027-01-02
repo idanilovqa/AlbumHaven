@@ -427,6 +427,29 @@ def _padded_date(date: str) -> str:
 
 # The most pages of a work's recordings read for its original band; a work with more names none.
 WORK_RECORDING_PAGES = 20
+# The most tied artists whose members are read to find the one that wrote the work; more stay a tie.
+TIED_ARTISTS_READ = 5
+# MusicBrainz's artist-work relations that say the artist wrote the work, and its work-work relations that say one
+# work is a later form of another.
+_WRITER_RELATIONS = frozenset({"writer", "composer", "lyricist", "librettist"})
+_VERSION_RELATIONS = frozenset({"other version", "arrangement", "orchestration", "based on", "revision of",
+                                "adaptation"})
+
+
+def _lead_artist(recording: JsonDict) -> str | None:
+    credit = _artist_credit(recording.get("artist-credit"))
+    return credit[0]["artist_mbid"] if credit else None
+
+
+def _named(recording: JsonDict) -> JsonDict | None:
+    """A recording as a work's original, with its band as credited; None without a credit."""
+    credit = _artist_credit(recording.get("artist-credit"))
+    return {"classification": "complete", "state": "found", "original_recording_mbid": _valid_mbid(recording.get("id")),
+            "original_artist_credit": credit} if credit else None
+
+
+def _without_tied(found: JsonDict) -> JsonDict:
+    return {key: value for key, value in found.items() if key != "tied"}
 
 
 def _artist_credit(value: object) -> list[JsonDict]:
@@ -1121,13 +1144,39 @@ class MusicBrainzClient:
     def work_original_artist(self, work_mbid: object) -> JsonDict:
         """The band of a work's original recording: the earliest released recording of it that is no cover.
         Undetermined when none is dated, when another artist's recording may be as early (the same date at
-        the precision given), or when the work has more recordings than WORK_RECORDING_PAGES pages."""
+        the precision given), or when the work has more recordings than WORK_RECORDING_PAGES pages. A credit
+        led by the same artist ("Ironvale feat. Ada North" beside "Ironvale") is the same band, not another.
+
+        Two more reads settle what the recordings alone cannot, each bounded:
+        - a tie is the band that wrote the work: the one tied artist among its writers, or the one tied band with
+          a writer among its members (one read of the work, one per tied artist, at most TIED_ARTISTS_READ);
+        - a work with no original recording of its own (a translated or arranged version is its own work) takes
+          the band of the one work it is a version of (one read of the work, then that work's recordings)."""
         normalized = _valid_mbid(work_mbid)
         if not normalized:
             return {"classification": "invalid_request"}
+        found = self._earliest_recording_band(normalized)
+        way = found.get("way")
+        if found.get("classification") != "complete" or way not in {"tie", "all_covers", "none_dated"}:
+            return _without_tied(found)
+        relations = self._work_relations(normalized)
+        if relations.get("classification") != "complete":
+            return relations
+        if way == "tie":
+            return self._tie_settled_by_writers(found, relations["writers"])
+        if len(relations["version_of"]) != 1:
+            return found
+        earlier = self._earliest_recording_band(relations["version_of"][0])
+        if earlier.get("classification") != "complete":
+            return earlier
+        return _without_tied(earlier) if earlier["state"] == "found" else found
+
+    def _earliest_recording_band(self, work: str) -> JsonDict:
+        """``work_original_artist`` from the work's recordings alone. A tie carries ``tied``: the recordings that
+        may be the earliest, in date order."""
         recordings, total = [], None
         for page in range(WORK_RECORDING_PAGES):
-            query = urllib.parse.urlencode({"work": normalized, "inc": "artist-credits work-rels", "fmt": "json",
+            query = urllib.parse.urlencode({"work": work, "inc": "artist-credits work-rels", "fmt": "json",
                                             "limit": 100, "offset": page * 100})
             payload, transport = self.get_json(f"{self.base_url}/recording?{query}", self.user_agent)
             if not isinstance(payload, dict):
@@ -1137,28 +1186,63 @@ class MusicBrainzClient:
             total = _integer(payload.get("recording-count"), len(recordings))
             if not found or len(recordings) >= total:
                 break
-        undetermined = {"classification": "complete", "state": "undetermined",
-                        "original_recording_mbid": None, "original_artist_credit": None}
+        # ``way``: why no band is named (stored with the work, 0996).
+        def undetermined(way: str) -> JsonDict:
+            return {"classification": "complete", "state": "undetermined", "way": way,
+                    "original_recording_mbid": None, "original_artist_credit": None}
         if total is not None and len(recordings) < total:
-            return undetermined
+            return undetermined("too_many_recordings")
         dated = sorted(((_padded_date(_text(item.get("first-release-date"))), item) for item in recordings
-                        if _text(item.get("first-release-date")) and not _performs_as_cover(item, normalized)),
+                        if _text(item.get("first-release-date")) and not _performs_as_cover(item, work)),
                        key=lambda pair: pair[0])
         if not dated:
-            return undetermined
+            covers = recordings and all(_performs_as_cover(item, work) for item in recordings)
+            return undetermined("all_covers" if covers else "none_dated")
         original = dated[0][1]
-        credit = _artist_credit(original.get("artist-credit"))
-        artists = [part["artist_mbid"] for part in credit]
         raw = _text(original.get("first-release-date"))
-        for _date, item in dated[1:]:
-            other = _text(item.get("first-release-date"))
-            # The same date at the precision either gives ("1983" and "1983-10") may be the earlier one.
-            if (other.startswith(raw) or raw.startswith(other)) and [part["artist_mbid"] for part in _artist_credit(item.get("artist-credit"))] != artists:
-                return undetermined
-        if not credit:
+        # The same date at the precision either gives ("1983" and "1983-10") may be the earlier one.
+        tied = [item for _date, item in dated[1:]
+                if (_text(item.get("first-release-date")).startswith(raw)
+                    or raw.startswith(_text(item.get("first-release-date"))))
+                and _lead_artist(item) != _lead_artist(original)]
+        if tied:
+            return {**undetermined("tie"), "tied": [original, *tied]}
+        return _named(original) or undetermined("no_credit")
+
+    def _work_relations(self, work: str) -> JsonDict:
+        """A work's writers (artists) and the works it is a version of, in one read."""
+        query = urllib.parse.urlencode({"inc": "artist-rels work-rels", "fmt": "json"})
+        payload, transport = self.get_json(f"{self.base_url}/work/{work}?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "transport": transport}
+        relations = [relation for relation in payload.get("relations") or [] if isinstance(relation, dict)]
+        writers = {_valid_mbid(relation["artist"].get("id")) for relation in relations
+                   if relation.get("type") in _WRITER_RELATIONS and isinstance(relation.get("artist"), dict)}
+        # "backward": this work is the later one of the two (MusicBrainz names the earlier work first).
+        earlier = {_valid_mbid(relation["work"].get("id")) for relation in relations
+                   if relation.get("type") in _VERSION_RELATIONS and relation.get("direction") == "backward"
+                   and isinstance(relation.get("work"), dict)}
+        return {"classification": "complete", "writers": writers - {None},
+                "version_of": sorted(earlier - {None, work})}
+
+    def _tie_settled_by_writers(self, tie: JsonDict, writers: set[str]) -> JsonDict:
+        undetermined = _without_tied(tie)
+        leads = list(dict.fromkeys(filter(None, map(_lead_artist, tie["tied"]))))
+        wrote = [artist for artist in leads if artist in writers]
+        if writers and not wrote and len(leads) <= TIED_ARTISTS_READ:
+            for artist in leads:
+                query = urllib.parse.urlencode({"inc": "artist-rels", "fmt": "json"})
+                payload, transport = self.get_json(f"{self.base_url}/artist/{artist}?{query}", self.user_agent)
+                if not isinstance(payload, dict):
+                    return {"classification": _transport_classification(transport), "transport": transport}
+                members = {_valid_mbid(relation["artist"].get("id")) for relation in payload.get("relations") or []
+                           if isinstance(relation, dict) and relation.get("type") == "member of band"
+                           and isinstance(relation.get("artist"), dict)}
+                if members & writers:
+                    wrote.append(artist)
+        if len(wrote) != 1:
             return undetermined
-        return {"classification": "complete", "state": "found", "original_recording_mbid": _valid_mbid(original.get("id")),
-                "original_artist_credit": credit}
+        return _named(next(item for item in tie["tied"] if _lead_artist(item) == wrote[0])) or undetermined
 
     def lookup_disc_toc(self, track_seconds: list[float]) -> JsonDict:
         """Releases with a CD whose disc TOC is near one built from a disc's track lengths, in order

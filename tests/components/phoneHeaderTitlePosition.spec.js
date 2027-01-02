@@ -63,8 +63,8 @@ const UTILITIES = [...runtime('mobile-navigation.js').match(/MOBILE_UTILITY_SECT
 const REFERENCE = 'album';
 const SCREENS = {
   album: { lead: 1, html: mobilePage('album', ALBUM) },
-  'album, scrolled past its cover': { lead: 1, art: true, html: mobilePage('album', { ...ALBUM, cover: true }) },
-  'album, Compact and Centered pinned bar': { lead: 1, art: true, html: mobilePage('album', { ...ALBUM, cover: true, attributes: 'data-inline-album-layout="true" data-album-identity-in-body="false"' }) },
+  'album, scrolled past its cover': { lead: 1, art: 52, html: mobilePage('album', { ...ALBUM, cover: true }) },
+  'album, Compact and Centered pinned bar': { lead: 1, art: 52, html: mobilePage('album', { ...ALBUM, cover: true, attributes: 'data-inline-album-layout="true" data-album-identity-in-body="false"' }) },
   'album, long title': { lead: 1, html: mobilePage('album', { ...ALBUM, title: LONG, summary: `${LONG} · 2004` }) },
   'album of an artist with a romanized name': { lead: 1, html: mobilePage('album', { ...ALBUM, summary: `${ALBUM.summary}<span class="mobile-page-romanized">(Gipsovyy Prichal)</span>` }) },
   'artist with a romanized name': { lead: 1, html: gallery(galleryBar({ kind: 'artist', title: 'Gypsum Quay', info: true, summary: '10 albums', mobileSummary: LABELS }).replace('</span><button class="gallery-info-button"', '</span><span class="gallery-artist-romanized" data-gallery-context-romanized>Gipsovyy Prichal</span><button class="gallery-info-button"')) },
@@ -95,7 +95,7 @@ const SCREENS = {
   'Loose Tracks from the side bar': { lead: 1, page: 'non-album', html: mobilePage('non-album', { menu: 'mobile-page-library-button', title: 'Loose Tracks', summary: '18 tracks' }) },
   'Loose Tracks of an artist': { lead: 1, html: mobilePage('non-album', { back: true, title: 'Loose Tracks', summary: 'Gypsum Quay' }) },
   'collection or playlist': { lead: 1, art: true, html: mobilePage('non-album', { menu: 'mobile-page-library-button', art: ART, title: 'Evening List', summary: '18 tracks' }) },
-  'collection or playlist, scrolled past its cover': { lead: 1, art: true, html: mobilePage('non-album', { menu: 'mobile-page-library-button', cover: true, title: 'Evening List', summary: '18 tracks' }) },
+  'collection or playlist, scrolled past its cover': { lead: 1, art: 52, html: mobilePage('non-album', { menu: 'mobile-page-library-button', cover: true, title: 'Evening List', summary: '18 tracks' }) },
   'Cover Art Look Up': { lead: 1, page: 'cover-lookup', html: mobilePage('cover-lookup', { back: true, title: 'Cover Art Look Up', summary: 'Gypsum Evenings · Gypsum Quay' }) },
   ...Object.fromEntries(UTILITIES.map(([, tab, label]) => [`Settings, ${tab}`, { lead: 2, page: 'utilities', html: mobilePage('utilities', { menu: 'mobile-settings-button', back: true, title: label, summary: tab === 'android' ? '' : '18 entries', settings: SECTION_PICKER_TABS.includes(tab) }) }])),
   'Settings, one song in Loops': { lead: 1, art: true, html: mobilePage('utilities', { back: true, art: LOOP_ART, title: 'Quartz Song', summary: 'Gypsum Quay · Gypsum Evenings · 2004 · 3 saved loops', attributes: 'data-loop-song="true"' }) },
@@ -205,8 +205,9 @@ for (const width of [360, 390, 412, 768]) {
     const moved = {};
     for (const [name, screen] of Object.entries(SCREENS)) {
       const { title, summary, bottom } = table[name];
-      // 46px for each button before the title and 48px for a cover; Album Details has one button.
-      const left = reference.title.left + 46 * (screen.lead - 1) + (screen.art ? 48 : 0);
+      // 46px for each button before the title, 48px for a page's own art and 52px for the small cover that comes in
+      // on scrolling; Album Details has one button.
+      const left = reference.title.left + 46 * (screen.lead - 1) + (screen.art === true ? 48 : screen.art || 0);
       const expected = { title: { ...reference.title, left }, summary: summary && { ...reference.summary, left }, bottom: reference.bottom };
       if (screen.taller) expected.bottom = bottom;
       if (screen.wraps) expected.summary = summary;
@@ -214,6 +215,25 @@ for (const width of [360, 390, 412, 768]) {
       if (screen.taller) expect(bottom, name).toBeGreaterThan(reference.bottom);
     }
     expect(moved).toEqual({});
+  });
+}
+
+for (const width of [360, 390, 412]) {
+  test(`the small cover of a scrolled page is as tall as the two lines, and the second line ends level with it at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, 'index.html');
+    const read = (html) => page.evaluate((markup) => {
+      document.getElementById('host').innerHTML = markup;
+      const box = (selector) => { const own = document.querySelector(selector)?.getBoundingClientRect(); return own ? { top: own.top, bottom: own.bottom, height: own.height } : null; };
+      return { header: box('#mobile-page-header'), title: box('#mobile-page-header .gallery-bar__title'), line: box('#mobile-page-header .gallery-bar__summary'), cover: box('#mobile-page-cover') };
+    }, html);
+    const plain = await read(SCREENS.album.html);
+    for (const name of ['album, scrolled past its cover', 'collection or playlist, scrolled past its cover']) {
+      const scrolled = await read(SCREENS[name].html);
+      expect(scrolled.cover.top, `${name}: the cover starts with the title line`).toBe(scrolled.title.top);
+      expect(scrolled.cover.bottom, `${name}: the second line ends level with the cover`).toBe(scrolled.line.bottom);
+      expect({ header: scrolled.header, title: scrolled.title, line: scrolled.line }, `${name}: nothing moves when the cover comes in`).toEqual({ header: plain.header, title: plain.title, line: plain.line });
+    }
   });
 }
 

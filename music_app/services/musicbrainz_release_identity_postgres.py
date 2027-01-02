@@ -37,6 +37,8 @@ from music_app.services.musicbrainz_cover_credits_postgres import (
     CLAIM_WORK_ORIGINALS,
     END_BACKFILL,
     READ_BACKFILL,
+    REREAD_BATCH,
+    REREAD_UNDETERMINED_WORKS,
     START_BACKFILL,
     STORE_TRACK_RECORDINGS,
     STORE_WORK_ORIGINALS,
@@ -568,6 +570,15 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             with _transaction(connection):
                 connection.execute(STORE_WORK_ORIGINALS, {"rows": json.dumps(works),
                                                           "observed_at": _aware_utc(observed_at)})
+
+    def reread_undetermined_works(self, *, now: datetime, limit: int = REREAD_BATCH) -> dict[str, object] | None:
+        """The next undetermined works of the one-time pass made to wait again (0996), with the pass's ``done``,
+        ``total`` and ``completed``; None when no pass runs."""
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                row = connection.execute(REREAD_UNDETERMINED_WORKS, {
+                    "now": _aware_utc(now), "limit": max(1, min(int(limit), 1000))}).fetchone()
+        return _row_mapping(row) or None
 
     def claim_section_retry(self, *, now: datetime) -> dict[str, object] | None:
         """The " / " album whose Discogs check is most overdue, held for 15 minutes so another

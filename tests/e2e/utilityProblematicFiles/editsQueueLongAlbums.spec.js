@@ -134,13 +134,80 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     });
     const redone = [['a change applied by itself', await redo('case', applied)], ['a change that needed approval', await redo('track_title', waiting)]];
 
+    // Every page of a kind asked for from here on: its kind, section and the place it follows.
+    const pagesAsked = [];
+    page.on('request', (request) => {
+      const { pathname, searchParams } = new URL(request.url());
+      if (!pathname.startsWith(`${QUEUE_PATHNAME}/`) || pathname.endsWith('/filter')) return;
+      pagesAsked.push(`${pathname.slice(QUEUE_PATHNAME.length + 1)} ${searchParams.get('section')} after ${searchParams.get('after') || 'nothing'}`);
+    });
+    const readsEnded = async () => {
+      let known = -1;
+      await expect.poll(() => {
+        const quiet = !reads.open.size && reads.started === known;
+        known = reads.started;
+        return quiet;
+      }, { message: 'the queue reads nothing more', intervals: [300], timeout: 30000 }).toBe(true);
+    };
+    const watchBuilt = async () => {
+      // parity-check: allow-read-only-measurement-evaluate -- count what an opening puts on the page
+      const held = await page.evaluateHandle(() => {
+        const counted = { rows: 0, loading: 0 };
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (/Loading the Edits Queue/u.test(node.textContent || '')) counted.loading += 1;
+              if (node.nodeType !== 1) continue;
+              counted.rows += (node.matches('[data-edits-queue-row]') ? 1 : 0) + node.querySelectorAll('[data-edits-queue-row]').length;
+            }
+          }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        return { counted, observer };
+      });
+      // parity-check: allow-read-only-measurement-evaluate -- give what the count above holds
+      return () => held.evaluate(({ counted, observer }) => {
+        observer.disconnect();
+        return { ...counted, mounted: document.querySelectorAll('[data-edits-queue-row]').length };
+      });
+    };
+
     const reopened = await stepLogger.step('Close Settings and open it on the Edits Queue again', async () => {
+      await readsEnded();
+      pagesAsked.splice(0);
       const listed = queueRead();
-      return measureInteractionToPaint(page, async () => {
+      const measured = await measureInteractionToPaint(page, async () => {
         await settingsModalAppBarActions.closeSettings();
         await settingsModalAppBarActions.openSettings();
         await utilityTabBarActions.openTab('edits-queue');
       }, () => utilityEditsQueueActions.waitForFirstChanges(), { settle: async () => { await (await listed).finished(); } });
+      await readsEnded();
+      const asked = pagesAsked.splice(0);
+      console.log(`[settings-reopened] ${asked.length} pages asked for: ${asked.join(' | ') || 'none'}`);
+      expect(asked.filter((read, index) => asked.indexOf(read) !== index), 'no page is asked for twice').toEqual([]);
+      return measured;
+    });
+
+    await stepLogger.step('Leave the Edits Queue for another Settings tab and come back: the queue stands as it was', async () => {
+      await readsEnded();
+      // The rows on the page now, kept by the page: a row put back is the same row, a row built again is another.
+      // parity-check: allow-read-only-measurement-evaluate -- hold the rows drawn before the tab is left
+      const stood = await page.evaluateHandle(() => new Set(document.querySelectorAll('[data-edits-queue-row]')));
+      const built = await watchBuilt();
+      await utilityTabBarActions.openTab('log-history');
+      await utilityTabBarActions.openTab('edits-queue');
+      await utilityEditsQueueActions.waitForFirstChanges();
+      await readsEnded();
+      const counts = await built();
+      // parity-check: allow-read-only-measurement-evaluate -- count the rows that were not there before
+      const rows = await stood.evaluate((before) => {
+        const now = [...document.querySelectorAll('[data-edits-queue-row]')];
+        return { before: before.size, now: now.length, other: now.filter((row) => !before.has(row)).length };
+      });
+      console.log(`[tab-switch] ${rows.other} rows built again of ${rows.now} on the page (${rows.before} before), the loading text ${counts.loading} times`);
+      expect(counts.loading, 'the loading text never shows').toBe(0);
+      expect(rows.other, 'no row is built again: the rows on the page are the rows that stood there').toBe(0);
+      expect(rows.now, 'as many rows are on the page').toBe(rows.before);
     });
 
     const timings = [['cold', cold], ['warm', warm]]

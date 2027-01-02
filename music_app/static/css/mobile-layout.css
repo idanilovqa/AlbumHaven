@@ -16,7 +16,9 @@
 .player-track-meta { display: contents; }
 .player-empty-message { display: none; }
 .mobile-page-header h1, .mobile-page-header p { margin: 0; }
-.mobile-page-cover { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 6px; object-fit: var(--album-art-fit); }
+/* As tall as a phone header's two lines (a 22px title line, 2px, a 20px second line), so the second line ends level
+   with the picture's end and no text moves when the picture comes in. */
+.mobile-page-cover { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 6px; object-fit: var(--album-art-fit); }
 .mobile-page-outlet { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; }
 .shell-main-surface.has-mobile-page > :not(.mobile-page-header):not(.mobile-page-outlet) { display: none !important; }
 .mobile-page-outlet > .is-mobile-page {

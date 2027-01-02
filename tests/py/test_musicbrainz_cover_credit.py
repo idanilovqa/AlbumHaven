@@ -93,6 +93,143 @@ def test_the_original_band_is_the_earliest_released_recording_that_is_no_cover()
                                                  "artist_name": "Ironvale", "join_phrase": ""}]}
 
 
+def test_a_recording_as_early_under_a_credit_led_by_the_same_band_is_no_other_artist():
+    guest = {"name": "Ada North", "joinphrase": "", "artist": {"id": LATER_BAND, "name": "Ada North"}}
+    with_guest = _recording("00000000-0000-4000-8000-0000000000e4", (ORIGINAL_BAND, "Ironvale"), "1983-10",
+                            _performance(WORK))
+    with_guest["artist-credit"] = [{**with_guest["artist-credit"][0], "joinphrase": " feat. "}, guest]
+    alone = _recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1983", _performance(WORK))
+    client, _asked = _client(_browse([with_guest, alone]))
+
+    found = client.work_original_artist(WORK)
+
+    # The earliest of them is named, as it is credited.
+    assert (found["state"], found["original_recording_mbid"]) == ("found", "00000000-0000-4000-8000-0000000000e5")
+    assert [part["name"] for part in found["original_artist_credit"]] == ["Ironvale"]
+
+    # A credit the band only guests on is another artist's: it leads with somebody else.
+    led_by_the_guest = _recording("00000000-0000-4000-8000-0000000000e6", (LATER_BAND, "Ada North"), "1983",
+                                  _performance(WORK))
+    led_by_the_guest["artist-credit"] = [
+        {**led_by_the_guest["artist-credit"][0], "joinphrase": " feat. "},
+        {"name": "Ironvale", "joinphrase": "", "artist": {"id": ORIGINAL_BAND, "name": "Ironvale"}}]
+    client, _asked = _client(_browse([alone, led_by_the_guest]))
+    assert client.work_original_artist(WORK)["state"] == "undetermined"
+
+
+def _mirror_of(recordings, works=None, artists=None):
+    """A mirror answering a work's recordings, a work's relations and an artist's relations, each by id."""
+    def answer(url):
+        parsed = urlparse(url)
+        if parsed.path.endswith("/recording"):
+            page = recordings.get(parse_qs(parsed.query)["work"][0], [])
+            return {"recording-count": len(page), "recordings": page}
+        kind, mbid = parsed.path.rsplit("/", 2)[-2:]
+        known = (works if kind == "work" else artists) or {}
+        return {"id": mbid, "relations": known[mbid]} if mbid in known else None
+    return answer
+
+
+def _wrote(artist, kind="composer"):
+    return {"type": kind, "target-type": "artist", "direction": "backward", "artist": {"id": artist, "name": "Writer"}}
+
+
+def _member(artist):
+    return {"type": "member of band", "target-type": "artist", "direction": "backward",
+            "artist": {"id": artist, "name": "Member"}}
+
+
+def _version(work, direction="backward", kind="other version"):
+    return {"type": kind, "target-type": "work", "direction": direction, "work": {"id": work, "title": "Earlier"}}
+
+
+PERSON = "00000000-0000-4000-8000-0000000000f7"
+TIE = [_recording("00000000-0000-4000-8000-0000000000e4", (LATER_BAND, "Night Ferry"), "1983", _performance(WORK)),
+       _recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1983-10", _performance(WORK)),
+       _recording("00000000-0000-4000-8000-0000000000e6", (ORIGINAL_BAND, "Ironvale"), "1991", _performance(WORK))]
+
+
+def test_a_tie_is_the_band_that_wrote_the_work():
+    client, asked = _client(_mirror_of({WORK: TIE}, works={WORK: [_wrote(ORIGINAL_BAND, "lyricist")]}))
+
+    found = client.work_original_artist(WORK)
+
+    assert (found["state"], found["original_recording_mbid"]) == ("found", "00000000-0000-4000-8000-0000000000e5")
+    assert [part["name"] for part in found["original_artist_credit"]] == ["Ironvale"] and "tied" not in found
+    assert [urlparse(url).path.split("/")[3] for url in asked] == ["recording", "work"], "one read more, of the work"
+
+
+def test_a_tie_is_the_band_one_of_whose_members_wrote_the_work():
+    client, asked = _client(_mirror_of({WORK: TIE}, works={WORK: [_wrote(PERSON)]},
+                                       artists={LATER_BAND: [], ORIGINAL_BAND: [_member(PERSON)]}))
+
+    found = client.work_original_artist(WORK)
+
+    assert (found["state"], found["original_recording_mbid"]) == ("found", "00000000-0000-4000-8000-0000000000e5")
+    assert len(asked) == 4, "the recordings, the work, and each of the two tied artists once"
+
+
+def test_a_tie_no_writer_settles_stays_a_tie():
+    undetermined = {"classification": "complete", "state": "undetermined", "way": "tie",
+                    "original_recording_mbid": None, "original_artist_credit": None}
+    for works, artists in (
+            # Nobody is named as its writer.
+            ({WORK: []}, {}),
+            # Both tied bands wrote it.
+            ({WORK: [_wrote(ORIGINAL_BAND), _wrote(LATER_BAND)]}, {}),
+            # Its writer is a member of both, or of neither.
+            ({WORK: [_wrote(PERSON)]}, {LATER_BAND: [_member(PERSON)], ORIGINAL_BAND: [_member(PERSON)]}),
+            ({WORK: [_wrote(PERSON)]}, {LATER_BAND: [], ORIGINAL_BAND: []}),
+            # An arranger or a translator wrote nothing.
+            ({WORK: [_wrote(ORIGINAL_BAND, "arranger"), _wrote(ORIGINAL_BAND, "translator")]}, {})):
+        client, _asked = _client(_mirror_of({WORK: TIE}, works=works, artists=artists))
+        assert client.work_original_artist(WORK) == undetermined
+
+    # More tied artists than are read stay a tie, and none of them is read.
+    many = [_recording(f"00000000-0000-4000-8000-0000000001{index:02d}",
+                       (f"00000000-0000-4000-8000-0000000002{index:02d}", f"Band {index}"), "1983", _performance(WORK))
+            for index in range(api.TIED_ARTISTS_READ + 1)]
+    client, asked = _client(_mirror_of({WORK: many}, works={WORK: [_wrote(PERSON)]}))
+    assert client.work_original_artist(WORK) == undetermined and len(asked) == 2
+
+
+def test_a_work_with_no_original_of_its_own_takes_the_band_of_the_work_it_is_a_version_of():
+    covers_only = [_recording(COVER_RECORDING, (COVER_BAND, "Copper Choir"), "1995", _performance(WORK, "cover"))]
+    earlier = [_recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1979",
+                          _performance(OTHER_WORK))]
+    recordings = {WORK: covers_only, OTHER_WORK: earlier}
+    client, asked = _client(_mirror_of(recordings, works={WORK: [_version(OTHER_WORK, kind="based on")]}))
+
+    found = client.work_original_artist(WORK)
+
+    assert (found["state"], found["original_recording_mbid"]) == ("found", "00000000-0000-4000-8000-0000000000e5")
+    assert [part["name"] for part in found["original_artist_credit"]] == ["Ironvale"]
+    assert len(asked) == 3, "its recordings, the work, the earlier work's recordings"
+
+    unchanged = {"classification": "complete", "state": "undetermined", "way": "all_covers",
+                 "original_recording_mbid": None, "original_artist_credit": None}
+    third = "00000000-0000-4000-8000-0000000000d9"
+    for relations in (
+            # A later version of this work is no original of it.
+            [_version(OTHER_WORK, direction="forward")],
+            # Two earlier works name no single original; a medley or a part is no version.
+            [_version(OTHER_WORK), _version(third)],
+            [_version(OTHER_WORK, kind="medley")], [_version(OTHER_WORK, kind="parts")],
+            []):
+        client, _asked = _client(_mirror_of({**recordings, third: earlier}, works={WORK: relations}))
+        assert client.work_original_artist(WORK) == unchanged
+    # The earlier work has no original either: nothing is named, and it is followed no further.
+    client, asked = _client(_mirror_of({WORK: covers_only, OTHER_WORK: []},
+                                       works={WORK: [_version(OTHER_WORK)], OTHER_WORK: [_version(third)]}))
+    assert client.work_original_artist(WORK) == unchanged and len(asked) == 3
+
+
+def test_a_work_whose_relations_the_mirror_does_not_answer_for_is_not_stored_as_undetermined():
+    client, _asked = _client(_mirror_of({WORK: TIE}))
+
+    assert client.work_original_artist(WORK)["classification"] != "complete"
+
+
 def test_no_original_band_is_named_when_it_cannot_be_told():
     tie = [_recording("00000000-0000-4000-8000-0000000000e4", (LATER_BAND, "Night Ferry"), "1983", _performance(WORK)),
            _recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1983-10",
@@ -100,10 +237,11 @@ def test_no_original_band_is_named_when_it_cannot_be_told():
     undated = [_recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "", _performance(WORK))]
     covers_only = [_recording(COVER_RECORDING, (COVER_BAND, "Copper Choir"), "1979", _performance(WORK, "cover"))]
 
-    for pages in ([tie], [undated], [covers_only]):
+    # Each names the way it ended, which is stored with the work.
+    for pages, way in (([tie], "tie"), ([undated], "none_dated"), ([covers_only], "all_covers"), ([[]], "none_dated")):
         client, _asked = _client(_browse(*pages))
         assert client.work_original_artist(WORK) == {
-            "classification": "complete", "state": "undetermined",
+            "classification": "complete", "state": "undetermined", "way": way,
             "original_recording_mbid": None, "original_artist_credit": None}
 
 
@@ -115,7 +253,7 @@ def test_a_work_with_more_recordings_than_the_pages_read_names_no_original_band(
     found = client.work_original_artist(WORK)
 
     assert len(asked) == api.WORK_RECORDING_PAGES, "the pages are bounded"
-    assert found["state"] == "undetermined"
+    assert (found["state"], found["way"]) == ("undetermined", "too_many_recordings")
 
 
 def test_a_work_the_mirror_does_not_answer_for_is_not_stored_as_undetermined():
@@ -159,6 +297,9 @@ class Repository:
 
     def store_work_originals(self, *, works, observed_at):
         self.originals.extend(works)
+
+    def reread_undetermined_works(self, **_kwargs):
+        return getattr(self, "reread", None)
 
 
 class Mirror:
@@ -248,6 +389,26 @@ def test_with_no_album_waiting_each_claimed_work_is_looked_up_once():
 
 def test_with_nothing_waiting_the_step_does_nothing():
     assert store_cover_credits(Repository(), Mirror(), observed_at=NOW) == {"processed": False, "state": "idle"}
+
+
+def test_with_nothing_else_waiting_a_running_pass_makes_undetermined_works_wait_again():
+    repository = Repository()
+    repository.reread = {"done": 500, "total": 1391, "completed": False}
+
+    result = store_cover_credits(repository, Mirror(), observed_at=NOW)
+
+    assert result == {"processed": True, "state": "succeeded", "cover_credits": {"reread": 500, "total": 1391}}
+    # The batch that finds no work ends the pass: the step is idle again.
+    repository.reread = {"done": 1391, "total": 1391, "completed": True}
+    assert store_cover_credits(repository, Mirror(), observed_at=NOW) == {"processed": False, "state": "idle"}
+
+    # Works waiting for their band come first: the pass takes no batch beside them.
+    busy = Repository(works=[WORK])
+    busy.reread = {"done": 500, "total": 1391, "completed": False}
+    found = {"classification": "complete", "state": "undetermined", "way": "tie",
+             "original_recording_mbid": None, "original_artist_credit": None}
+    assert store_cover_credits(busy, Mirror(works={WORK: found}), observed_at=NOW)["cover_credits"] == {"works": 1}
+    assert [(row["state"], row["undetermined_way"]) for row in busy.originals] == [("undetermined", "tie")]
 
 
 def test_album_details_names_each_covered_tracks_original_band_by_disc_and_track():

@@ -802,6 +802,7 @@ const CASES = {
   },
   'FTC-MBID-025': editionAlbums,
   'FTC-MBID-085': editionAlbums,
+  'FTC-MBID-086': editionAlbums,
 };
 
 // The band's albums with an edition: pairs of two editions, and two albums whose one edition has no other beside it.

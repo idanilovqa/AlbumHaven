@@ -62681,7 +62681,7 @@ const EDITS_QUEUE_BY_HAND_TEXT = 'Renamed by hand: applied only when approved';
 function withStayedReasonHtml(row, change) {
   const told = row.reason ? { severity: 'warning', message: row.reason }
     : row.by_hand ? { severity: 'info', message: EDITS_QUEUE_BY_HAND_TEXT } : null;
-  return told ? `<span class="edits-queue-change"><span>${change}</span>${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
+  return told ? `<span class="edits-queue-change edits-queue-change--reason"><span>${change}</span>${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
 }
 
 
@@ -62876,7 +62876,8 @@ function editsQueueTableRow(row, { moves = false } = {}) {
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
-    className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
+    className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : '',
+      row.reason || row.by_hand ? 'edits-queue-row--reason' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change: changeCell, source,
 
@@ -64640,8 +64641,8 @@ function refreshEditsQueueButtons() {
 
 
 
-
 const editsQueueFailureText = (error, own) => (error?.name === 'TypeError' ? own : error?.message || own);
+
 
 async function sendEditsQueueChange(url, options, failure, hold = 'controls') {
   if (hold) {

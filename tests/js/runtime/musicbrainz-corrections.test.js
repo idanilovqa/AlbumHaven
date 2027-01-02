@@ -4128,8 +4128,13 @@ test('a loose track\'s tag that was not written says why beside its change, as a
     track_title: 'Harbuor Glass', local_track_id: 7 };
   const change = (extra) => context.editsQueueTableRow({ ...row, ...extra }).cells.change;
   const alert = context.window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: 'Its file is in use.' });
+  const lines = (extra) => context.editsQueueTableRow({ ...row, ...extra }).className;
   assert.ok(!change({}).includes('edits-queue-change'));
+  assert.ok(!lines({}).includes('edits-queue-row--reason'));
   assert.ok(change({ reason: 'Its file is in use.' }).includes(alert));
+  // Its own line under the change, and a row that lies over the next one while the reason is open.
+  assert.ok(change({ reason: 'Its file is in use.' }).startsWith('<span class="edits-queue-change edits-queue-change--reason">'));
+  assert.ok(lines({ reason: 'Its file is in use.' }).includes('edits-queue-row--reason'));
 });
 
 test('a loose track\'s title is listed under Loose Tracks by its track, counted in tracks, with Applied and Undo', async () => {

@@ -523,7 +523,7 @@ outline: none;
 :root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon { filter: invert(1); }
 
 /* Explicit compound fields share focus ownership; embedded actions own their own focus. */
-:root .ui-input-action:has(> input:focus, > .ui-path-input__field > input:focus):not(:has(button:active, .trigger-anchor-open, > input[aria-expanded="true"])) {
+:root .ui-input-action:has(> input:focus):not(:has(button:active, .trigger-anchor-open, > input[aria-expanded="true"])) {
 outline: var(--ui-input-action-focus-outline, 1px solid var(--muted, var(--appearance-muted, #9ca3af))) !important;
 outline-offset: var(--ui-input-action-focus-offset, -1px) !important;
 border-color: var(--ui-input-action-focus-border, var(--muted, var(--appearance-muted, #9ca3af))) !important;
@@ -534,7 +534,7 @@ outline: 2px solid var(--ui-input-action-button-focus, var(--focus-ring, var(--a
 outline-offset: -3px !important;
 }
 
-:root :is(.ui-input-action, .ui-input-action > .ui-path-input__field) > input:focus { outline: none !important; box-shadow: none !important; }
+:root .ui-input-action > input:focus { outline: none !important; box-shadow: none !important; }
 /* Disabled: the same visible state as PathInput (owner, 2026-11-19). */
 .ui-input-action:has(> input:disabled) { opacity: .45; cursor: not-allowed; }
 .ui-input-action:has(> input:disabled) :is(input, button) { cursor: not-allowed; }
@@ -628,15 +628,16 @@ color: var(--appearance-primary-button-ink, #fff);
 .ui-path-input--invalid { border-color: var(--red); }
 .ui-path-input-checked { display: flex; flex-direction: column; gap: 4px; min-width: 0; width: 100%; }
 .ui-path-input__error { color: var(--red); font-size: 0.8rem; }
-.ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) { opacity: .45; cursor: not-allowed; }
-.ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) input { cursor: not-allowed; }
+.ui-path-input:has(> input:disabled) { opacity: .45; cursor: not-allowed; }
+.ui-path-input:has(> input:disabled) input { cursor: not-allowed; }
 /* PathInput suffix: dim text drawn inline right after the typed text (or the placeholder), on the input's own text
    line, by a ghost under which the input lies (path-input.js bindSuffix gives it the input's font). Where the two do
    not fit on that line the suffix goes whole to a line of its own under it, inside the box, and wraps there: it is
    never cut. The suffix is plain dim text: no hover fill, underline or colour change. */
-.ui-path-input__field { position: relative; display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; }
-.ui-path-input__field input { position: absolute; inset: 0 0 auto; box-sizing: border-box; width: 100%; height: 38px; }
-.ui-path-input__ghost { position: relative; box-sizing: border-box; display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; min-width: 0; min-height: 38px; padding: 0 12px; pointer-events: none; }
+.ui-path-input--suffixed { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; }
+.ui-path-input--suffixed > :is(input, .ui-path-input__ghost) { grid-area: 1 / 1; }
+.ui-path-input--suffixed > input { align-self: start; box-sizing: border-box; width: 100%; height: 38px; }
+.ui-path-input__ghost { position: relative; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; min-width: 0; min-height: 38px; padding: 0 12px; pointer-events: none; }
 .ui-path-input__typed { flex: 0 0 auto; max-width: 100%; height: 38px; overflow: hidden; visibility: hidden; white-space: pre; }
 .ui-path-input__suffix, .ui-path-input__suffix:hover { flex: 0 1 auto; min-width: 0; margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--appearance-muted, var(--muted, currentColor)); opacity: .7; background: none; text-decoration: none; }
 .ui-path-input__suffix[data-path-input-suffix-editable] { pointer-events: auto; cursor: text; }

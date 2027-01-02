@@ -18,7 +18,7 @@ test('PathInput with a suffix renders it, dim and inline, after the typed text i
   const html = PathInput.render({ value: 'X:/Library', placeholder: 'Folder', canBrowse: true,
     suffix: { text: '/2021 - Harbor Lights - Harbor Field', editable: true } });
   assert.match(html, /class="ui-path-input ui-input-action ui-path-input--suffixed"/);
-  assert.match(html, /<span class="ui-path-input__field"><input [^>]*><span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__typed">X:\/Library<\/span><span class="ui-path-input__suffix" data-path-input-suffix data-path-input-suffix-editable>\/2021 - Harbor Lights - Harbor Field<\/span><\/span><\/span>/);
+  assert.match(html, /^<div [^>]*><input [^>]*><span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__typed">X:\/Library<\/span><span class="ui-path-input__suffix" data-path-input-suffix data-path-input-suffix-editable>\/2021 - Harbor Lights - Harbor Field<\/span><\/span>/);
   // Empty: the suffix follows the placeholder.
   assert.match(PathInput.render({ value: '', placeholder: 'Folder', suffix: { text: '/x' } }),
     /<span class="ui-path-input__typed">Folder<\/span><span class="ui-path-input__suffix" data-path-input-suffix>\/x<\/span>/);

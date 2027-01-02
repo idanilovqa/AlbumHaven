@@ -1966,8 +1966,8 @@ def test_an_undo_and_a_redo_in_the_queue_are_each_told_in_log_history_and_an_app
     # Two rows of one album undone by one press are one entry, with no Undo of its own.
     assert service.decide_rows(action="undo", section="applied", rows=[year, title], actor_account_id=None) == 2
     undone = ("MusicBrainz change undone", album["title"], album["name"],
-              "Year: 1994 → 1977; Disc 1 track 1 title: sail out → Sail Out", False)
-    assert told() == [undone]
+              "Year: 1977 → 1994; Disc 1 track 1 title: Sail Out → sail out", False)
+    assert told() == [undone], "an Undo goes from the new value back to the old one"
 
     assert service.decide_rows(action="redo", section="applied", rows=[year], actor_account_id=None) == 1
     assert told() == [undone, ("MusicBrainz change redone", album["title"], album["name"], "Year: 1994 → 1977", False)]

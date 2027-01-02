@@ -167,6 +167,15 @@ def test_live_a_joined_discs_folder_takes_the_title_the_app_shows_and_keeps_the_
                 "select local_track_id, parent_path from library.local_album_musicbrainz_move_targets"
                 " where library_id = %s and album_key = %s", (first["library_id"], first["album_key"])).fetchall()] == [
                 (track_id, "X:/Shelf")], "the folder given stays"
+    # A write that began before the title was undone and redone tells its failure by the name it knew.
+    before = [{**row, "proposed_value": row["proposed_value"].replace(TITLE, CUT[0])} for row in shown]
+    corrections.record_write_outcome(library_id=first["library_id"], album_key=first["album_key"], rows=before,
+                                     reason="The disc stayed.", observed_at=now)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert {(row["proposed_value"], row["reason"]) for row in connection.execute(
+            "select proposed_value, reason from library.local_album_musicbrainz_correction_failures"
+            " where library_id = %s and album_key = %s", (first["library_id"], first["album_key"])).fetchall()} == {
+            (row["proposed_value"], "The disc stayed.") for row in shown}
     # Compared anew, as after a write or a scan: the same.
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("update library.local_album_musicbrainz_corrections set signature = 'before'"

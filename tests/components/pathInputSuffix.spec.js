@@ -115,7 +115,7 @@ test('PathInput suffix that does not fit beside the typed text stands whole on a
 // The ink of the typed text and of the suffix, drawn in one colour for the test, lies on the same rows: one text
 // line, one baseline and centre, empty or not, focused or not.
 async function inkRows(page) {
-  const box = await page.locator('#host .ui-path-input__field').boundingBox();
+  const box = await page.locator('#host .ui-path-input__ghost').boundingBox();
   const png = (await page.screenshot({ clip: box })).toString('base64');
   return page.evaluate(async ({ png }) => {
     const image = new Image();
@@ -126,7 +126,7 @@ async function inkRows(page) {
     canvas.height = image.height;
     const context = canvas.getContext('2d');
     context.drawImage(image, 0, 0);
-    const field = document.querySelector('#host .ui-path-input__field').getBoundingClientRect();
+    const field = document.querySelector('#host .ui-path-input__ghost').getBoundingClientRect();
     const split = document.querySelector('[data-path-input-suffix]').getBoundingClientRect().left - field.left;
     const rows = (from, to) => {
       const { data } = context.getImageData(Math.round(from), 0, Math.round(to - from), canvas.height);

@@ -2308,6 +2308,43 @@ def test_an_approved_disc_folder_moves_whole_as_one_recorded_step_with_its_other
     assert emptied == ["X:/Music/Mira Vale/Glass Harbour", "X:/Inbox/Harbour Nights"]
 
 
+def _under_another_title(album):
+    return {**album, "rows": [{**row, "proposed_value": row["proposed_value"].replace("Glass Harbour", "Glass Harbours")}
+                              for row in album["rows"]]}
+
+
+def _disc_targets(steps):
+    return [event[1][0][1].rpartition("/")[0] for event in steps.events if event[0] == "many"]
+
+
+def test_a_running_move_keeps_the_folder_it_started_with_when_the_albums_title_is_decided_meanwhile(monkeypatch, saves):
+    repository = Repository({"lumor": _joined_album()})
+
+    class Decided(_DiscSteps):
+        def relocate_many(self, **step):
+            # The first disc is on its way: from here on the queue names both folders anew.
+            repository.albums["lumor"] = _under_another_title(_joined_album())
+            super().relocate_many(**step)
+
+    steps = _with_steps(monkeypatch, Decided())
+    _disc_writer(monkeypatch, {}, [])
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=2)
+
+    assert _disc_targets(steps) == ["X:/Music/Mira Vale/2002 - Glass Harbour/CD1",
+                                    "X:/Music/Mira Vale/2002 - Glass Harbour/CD2"], "both discs in one album folder"
+
+
+def test_picked_disc_folders_still_move_when_the_title_was_decided_before_their_album_had_its_turn(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, _DiscSteps())
+    _disc_writer(monkeypatch, {}, [])
+    picked = [{**row, "album_key": "lumor"} for row in _joined_album()["rows"]]
+    writer = _writer(monkeypatch, Repository({"lumor": _under_another_title(_joined_album())}))
+    _run(writer, actor_account_id=7, rows=picked[1:], total_rows=1)
+
+    assert _disc_targets(steps) == ["X:/Music/Mira Vale/2002 - Glass Harbours/CD2"], "the picked disc alone, as shown now"
+    assert writer.progress()["failed"] == 0
+
+
 def test_a_disc_folder_that_must_stay_moves_nothing_and_its_reason_is_kept_for_its_row(monkeypatch, saves):
     steps, emptied = _with_steps(monkeypatch, _DiscSteps()), []
     _disc_writer(monkeypatch, {"refused": ["X:/Inbox/Harbour Nights"]}, emptied)

@@ -222,16 +222,17 @@ def test_live_an_undo_and_a_redo_of_a_loose_tracks_change_are_each_told_in_log_h
 
     assert edits.decide(decision="undone", from_states=("applied",), picked=[_picked(track)],
                         actor_account_id=None, now=NOW) == 1
-    change = f"Title: Harbuor Glass {track} → Harbour Glass {track}"
-    assert told() == [("MusicBrainz change undone", "Copper Tide", change, False)]
+    back = f"Title: Harbour Glass {track} → Harbuor Glass {track}"
+    assert told() == [("MusicBrainz change undone", "Copper Tide", back, False)], "from the new value back to the old"
     assert _redo(edits, track) == 1
+    change = f"Title: Harbuor Glass {track} → Harbour Glass {track}"
     assert told()[1:] == [("MusicBrainz change redone", "Copper Tide", change, False)]
 
     # A change that is not the title names its song first.
     artist = {"track_id": other, "field": "artist", "current_value": "Copper Tyde", "proposed_value": "Copper Tide"}
     assert edits.decide(decision="undone", from_states=("pending",), picked=[artist], actor_account_id=None, now=NOW) == 1
     assert told()[2:] == [("MusicBrainz change undone", "Copper Tide",
-                           f"Harbuor Glass {other} · Artist: Copper Tyde → Copper Tide", False)]
+                           f"Harbuor Glass {other} · Artist: Copper Tide → Copper Tyde", False)]
 
     # A press that decides nothing tells nothing.
     assert _redo(edits, track) == 0

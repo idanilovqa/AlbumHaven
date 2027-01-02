@@ -22,7 +22,7 @@
     // A suffix: dim text the field completes the typed path with, drawn inline right after the typed text (or the
     // placeholder) by a ghost line over the input; bindSuffix keeps it there.
     const field = suffix
-      ? `<span class="ui-path-input__field">${input}<span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__typed">${escape(options.value || options.placeholder || '')}</span><span class="ui-path-input__suffix" data-path-input-suffix${suffix.editable ? ' data-path-input-suffix-editable' : ''}>${escape(suffix.text)}</span></span></span>`
+      ? `${input}<span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__typed">${escape(options.value || options.placeholder || '')}</span><span class="ui-path-input__suffix" data-path-input-suffix${suffix.editable ? ' data-path-input-suffix-editable' : ''}>${escape(suffix.text)}</span></span>`
       : input;
     const box = `<div class="ui-path-input ui-input-action${suffix ? ' ui-path-input--suffixed' : ''}${options.error ? ' ui-path-input--invalid' : ''}${options.className ? ` ${escape(options.className)}` : ''}">${field}${browse}${options.trailingHtml || ''}</div>`;
     // What is wrong with the path, under its box.

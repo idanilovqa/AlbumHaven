@@ -2580,7 +2580,9 @@ _EDITION_READS_SQL = "".join(f"""
 # (local_track_id) shows on that track alone, wherever it stands (it may have no number), over one naming none, which
 # shows on every track at its place. An artist rename shows
 # on each track whose artist is still the old name, in any case, as approving it writes them. An album that shows an
-# edition whose placement is not known is marked to be read (0765). Returns the albums whose values changed.
+# edition whose placement is not known is marked to be read (0765). Returns the albums whose values changed, each with
+# whether a row of its moves a joined disc's folder (``disc_folders``; disc_folder_place): that name follows the title.
+# Those rows are kept beside the shown ones from the one read of the album's rows; their field is no shown value's.
 _SYNC_SQL = _active_library_cte(known=True) + f"""
     , {_KEYS_CTE}, scope as materialized (
       -- With the values stored now: only the albums and tracks (below) whose values change are met again.
@@ -2600,7 +2602,8 @@ _SYNC_SQL = _active_library_cte(known=True) + f"""
         select * from library.local_album_musicbrainz_correction_rows
         where library_id = scope.library_id and album_key = scope.album_key offset 0
       ) correction
-      where {_SHOWN_SQL}
+      where ({_SHOWN_SQL})
+         or (correction.kind = '{ALBUM_FOLDER_KIND}' and strpos(correction.proposed_value, '/CD') > 0)
     ), album_values as (
       select scope.id,
              max(applied.proposed_value) filter (where applied.field = 'album') as title,
@@ -2702,7 +2705,9 @@ _SYNC_SQL = _active_library_cte(known=True) + f"""
       where tracks.id = any(array(select id from tracks_changing)) and tracks.id = track_values.id
       returning track_values.album_key
     )
-    select album_key from albums_changed union select album_key from tracks_changed;
+    select changed.album_key, exists (select from applied folder where folder.album_key = changed.album_key
+                                      and folder.kind = '{ALBUM_FOLDER_KIND}') as disc_folders
+    from (select album_key from albums_changed union select album_key from tracks_changed) changed;
 """
 
 # Whether the library holds another edition of the given albums and of those they may be an edition of (0766), found
@@ -2975,6 +2980,18 @@ def _name_disc_folders(connection: Any, album_keys: list[str]) -> None:
         _move_decisions(connection, library_id, moved)
 
 
+def _as_named_now(connection: Any, album_key: str, rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The ``rows`` a write tried, a joined disc's folder by the name its row has now: the album's title may have been
+    decided meanwhile."""
+    from music_app.services.musicbrainz_corrections_write import row_identity
+
+    if not any(disc_folder_place({**row, "kind": ALBUM_FOLDER_KIND}) for row in rows if row["field"] == "folder"):
+        return rows
+    now = {row_identity(row): row["proposed_value"] for row in map(_row_mapping, connection.execute(
+        _DISC_FOLDERS_SQL, {"album_keys": [album_key]}).fetchall()) if disc_folder_place(row)}
+    return [{**row, "proposed_value": now.get(row_identity(row), row["proposed_value"])} for row in rows]
+
+
 # The shown rows of one album by its row id, for album details, and its album artist's row shown or not: one that is
 # not keeps the release's credit, the same name, from being shown in its place.
 _DISPLAYED_SQL = f"(correction.field = 'album_artist' or {_SHOWN_SQL})"
@@ -3096,15 +3113,17 @@ class MusicBrainzCorrectionsPostgresRepository:
         corrected values changed. ``library_id``: the library, where the transaction has resolved it already."""
         recount_albums(connection, album_keys, library_id)
         changed = self._store_shown(connection, album_keys, library_id)
-        if changed:
-            _name_disc_folders(connection, list(changed))
-        return changed
+        # Almost no album has a joined disc's folder: nothing is read for the others.
+        if discs := [album_key for album_key, disc_folders in changed if disc_folders]:
+            _name_disc_folders(connection, discs)
+        return tuple(album_key for album_key, _disc_folders in changed)
 
     @staticmethod
-    def _store_shown(connection: Any, album_keys: list[str], library_id: int | None = None) -> tuple[str, ...]:
-        """Store the given albums' shown values. Returns the albums whose values changed."""
-        return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
-            _SYNC_SQL, {"album_keys": album_keys, "library_id": library_id}).fetchall()))
+    def _store_shown(connection: Any, album_keys: list[str], library_id: int | None = None) -> tuple[tuple[str, bool], ...]:
+        """Store the given albums' shown values. Returns the albums whose values changed, each with whether it has a
+        joined disc's folder to name."""
+        return tuple(sorted((str(row["album_key"]), bool(row["disc_folders"])) for row in map(_row_mapping, connection.execute(
+            _SYNC_SQL, {"album_keys": album_keys, "library_id": library_id}).fetchall())))
 
     def _keep_up(self, connection: Any) -> None:
         """What is due beside the marked albums (_UPKEEP_DUE_SQL)."""
@@ -3684,6 +3703,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 connection.execute(_LOCK_SQL)
                 album_key = hold_albums(connection, [album_key], library_id=library_id).get(album_key, album_key)
                 params["album_key"] = album_key
+                params["rows"] = json.dumps(_as_named_now(connection, album_key, json.loads(params["rows"])))
                 if connection.execute(_KEEP_FAILURES_SQL if reason else _FORGET_FAILURES_SQL, params).fetchall():
                     recount_albums(connection, [album_key])
 

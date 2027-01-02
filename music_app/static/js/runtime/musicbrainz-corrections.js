@@ -729,7 +729,7 @@ const EDITS_QUEUE_BY_HAND_TEXT = 'Renamed by hand: applied only when approved';
 function withStayedReasonHtml(row, change) {
   const told = row.reason ? { severity: 'warning', message: row.reason }
     : row.by_hand ? { severity: 'info', message: EDITS_QUEUE_BY_HAND_TEXT } : null;
-  return told ? `<span class="edits-queue-change"><span>${change}</span>${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
+  return told ? `<span class="edits-queue-change edits-queue-change--reason"><span>${change}</span>${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
 }
 
 // An album in one file: its one file becomes the release's tracks (CUE sheet) or files (split).
@@ -924,7 +924,8 @@ function editsQueueTableRow(row, { moves = false } = {}) {
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
-    className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
+    className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : '',
+      row.reason || row.by_hand ? 'edits-queue-row--reason' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change: changeCell, source,
       // A phone's one cell, two lines clear of the buttons beside it: what the row changes with its source at the
@@ -2686,11 +2687,11 @@ function refreshEditsQueueButtons() {
   else renderUtilityEditsQueue();
 }
 
-// `hold`: what waits for the answer (editsQueue.busy), or nothing when the caller holds its own rows.
 // What a failed press says: the server's own words, or `own` where no answer came. The browser's text for a lost
 // connection (a TypeError, "Failed to fetch") is never shown.
 const editsQueueFailureText = (error, own) => (error?.name === 'TypeError' ? own : error?.message || own);
 
+// `hold`: what waits for the answer (editsQueue.busy), or nothing when the caller holds its own rows.
 async function sendEditsQueueChange(url, options, failure, hold = 'controls') {
   if (hold) {
     editsQueue.busy = hold;

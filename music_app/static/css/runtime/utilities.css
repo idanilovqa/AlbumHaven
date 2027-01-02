@@ -2350,11 +2350,12 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .edits-queue-row-line.edits-queue-row-change--field { flex-direction: column; gap: 2px; }
 .edits-queue-row-change--field > .edits-queue-row-change__text { flex: none; max-width: 100%; }
 .edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; min-width: 0; max-width: 100%; }
-/* A row's reason has a line of its own under the change, so it opens over the cell's whole width; open, the table's
-   edge does not cut it. */
-.edits-queue-change:has(> .small-alert) { display: flex; }
-.edits-queue-change:has(> .small-alert) > :first-child { flex: 1 0 100%; min-width: 0; }
-.edits-queue-tables .compact-data-table:has(.small-alert--overlay:is(:hover, :focus-visible)) { overflow: visible; }
+/* A row's reason has a line of its own under the change, so it opens over the cell's whole width. Every row is a layer
+   of its own, painted over the one before it: a row whose reason is open lies over the line under it. */
+.edits-queue-change--reason { display: flex; }
+.edits-queue-change--reason > :first-child { flex: 1 0 100%; min-width: 0; }
+.edits-queue-row--reason .edits-queue-row-change--field > .edits-queue-row-change__text { width: 100%; }
+.edits-queue-row--reason:is(:hover, :focus-within) { z-index: 1; }
 /* A name of one long word wraps in its column and never runs into the next one. */
 .edits-queue-tables :is([data-cdt-column="artist"], [data-cdt-column="album"], [data-cdt-column="track"]) { overflow-wrap: anywhere; }
 /* What the app shows and the file holds: a line of its own under the change, in every row. Both lines are whole pixels

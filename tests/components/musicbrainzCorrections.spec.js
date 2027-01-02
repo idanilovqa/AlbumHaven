@@ -2325,29 +2325,29 @@ for (const [name, viewport] of VIEWPORTS) {
 
 // The two disc folders of a joined album: each goes to "<year> - <album>/CD<n>" in a folder the user may change.
 const DISC_STAYS = 'This folder also holds another album\'s files, so the disc stays where it is.';
-async function mountDiscFolders(page, viewport, { allowed = ['library.files.move', 'library.filesystem.browse'], second = {}, artist = 'Mira Vale' } = {}) {
+async function mountDiscFolders(page, viewport, { allowed = ['library.files.move', 'library.filesystem.browse'], second = {}, artist = 'Mira Vale', alone = false } = {}) {
   await mount(page, viewport);
   await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
-  await page.evaluate(async ([actions, changed, artistName]) => {
+  await page.evaluate(async ([actions, changed, artistName, onlySecond]) => {
     window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', ...actions].includes(action) };
     const disc = (number, from, values = {}) => ({ field: 'folder', disc_number: 0, track_number: 0, state: 'pending', mode: 'review',
       source: 'musicbrainz', kind: 'album_folder', current_value: from, proposed_value: `2002 - Glass Harbour/CD${number}`,
       local_track_id: 20 + number, move_from: from, move_home: 'X:/Music/Mira Vale', ...values });
     const albums = [{ album_key: 'glass harbour', album_title: 'Glass Harbour', artist_name: artistName, year: 2002,
       source: 'musicbrainz', release_mbid: '00000000-0000-4000-8000-0000000000c3', track_count: 9,
-      rows: [disc(1, 'Harbour Mornings'), disc(2, 'Harbour Nights', changed)] }];
+      rows: [...(onlySecond ? [] : [disc(1, 'Harbour Mornings')]), disc(2, 'Harbour Nights', changed)] }];
     window.sent = [];
     window.fetch = async (url, options = {}) => {
       if (options.method) window.sent.push([options.method, url, JSON.parse(options.body)]);
       return { ok: true, status: 200, json: async () => (options.method === 'PUT' ? { saved: true, folder_name: '.' }
         : options.method ? { decided: 1 } : { write_count: 0, settings: {}, sections: { applied: { kinds: [], pages: {} },
-          review: { kinds: [{ kind: 'album_folder', albums: 1, rows: 2 }], pages: { album_folder: { albums, next_after: null } } } } }) };
+          review: { kinds: [{ kind: 'album_folder', albums: 1, rows: albums[0].rows.length }], pages: { album_folder: { albums, next_after: null } } } } }) };
     };
     Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
     await loadUtilityEditsQueue(true);
-  }, [allowed, second, artist]);
+  }, [allowed, second, artist, alone]);
   const group = kindGroup(page, 'album_folder');
-  await expect(group.locator('[data-edits-queue-row]')).toHaveCount(2);
+  await expect(group.locator('[data-edits-queue-row]')).toHaveCount(alone ? 1 : 2);
   return { group, row: (folder) => group.locator('[data-edits-queue-row]').filter({ hasText: folder }),
     boxes: group.getByRole('textbox', { name: 'Folder for the album' }) };
 }
@@ -2422,19 +2422,24 @@ const readable = (alert) => alert.evaluate((node) => {
   const box = node.getBoundingClientRect();
   const text = node.querySelector('.small-alert__text').getBoundingClientRect();
   const points = [[text.left + 6, text.top + 9], [text.right - 18, text.top + 9], [text.left + 6, text.bottom - 9],
-    [box.left + box.width / 2, box.bottom - 2]];
+    [text.right - 18, text.bottom - 9], [box.left + box.width / 2, box.top + 2], [box.left + box.width / 2, box.bottom - 2]];
   return { inside: text.left >= box.left && text.right <= box.right + 1 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1,
     wide: box.width >= 200, seen: points.every(([x, y]) => node.contains(document.elementFromPoint(x, y))) };
 });
 
+// At the end of its table: a reason of several lines in a table of that one row, which has no room under it and the
+// least over it. The table cuts what leaves it.
+const LONG_REASON = `${DISC_STAYS} Move the other album's files to a folder of their own, then approve this change again.`;
 for (const [name, viewport] of VIEWPORTS) {
-  for (const [where, allowed] of [['over the Move to line', ['library.files.move']], ['at the end of its table', []]]) {
+  for (const [where, allowed, told, alone] of [['over the Move to line', ['library.files.move'], DISC_STAYS, false],
+    ['at the end of its table', [], LONG_REASON, true]]) {
     test(`EQ-DISCS: on ${name} the reason a disc folder stays opens whole ${where}, and the row keeps its height`, async ({ page }) => {
-      const { row } = await mountDiscFolders(page, viewport, { allowed, second: { reason: DISC_STAYS } });
-      const said = row('Harbour Nights').getByRole('status', { name: DISC_STAYS, exact: true }).filter({ visible: true });
+      const { row } = await mountDiscFolders(page, viewport, { allowed, second: { reason: told }, alone });
+      const said = row('Harbour Nights').getByRole('status', { name: told, exact: true }).filter({ visible: true });
       const before = await row('Harbour Nights').boundingBox();
       await said.hover();
       await expect.poll(() => readable(said)).toEqual({ inside: true, wide: true, seen: true });
+      if (alone) expect((await said.boundingBox()).height, 'a reason of several lines').toBeGreaterThanOrEqual(50);
       await onScreen(page, viewport, [said]);
       expect((await row('Harbour Nights').boundingBox()).height).toBeCloseTo(before.height, 0);
     });

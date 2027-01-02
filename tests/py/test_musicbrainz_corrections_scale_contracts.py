@@ -200,6 +200,7 @@ class _Library:
             "albums": 1, "total": 1, "decided": 1, "decided_changes": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
             "leaves_at": "infinity", "origin": "rows",
             "changed_at": None, "kept": True, "before_through": False,
+            "disc_folders": False,  # no joined disc's folder, as in almost every album: its name is not read
             "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1", "folder_edition": None, "titles": None,
         }])
 

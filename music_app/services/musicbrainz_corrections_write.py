@@ -35,6 +35,8 @@ ROW_IDENTITY = ("field", "disc_number", "track_number", "current_value", "propos
 # A file name's leading track number ("08 - Song.flac", "8 Song.mp3", "(08) - Song.mp3"): a written track order
 # renumbers it, keeping its brackets.
 _LEADING_NUMBER = re.compile(r"^\(?(\d+)(?=\D)")
+# The disc folder at the end of the place a joined disc's folder moves to ("2002 - Glass Harbour/CD2").
+_DISC_FOLDER = re.compile(r"/CD\d+$")
 _NUMBER_TITLE = re.compile(r"^(\(?\d+\)?) - (.*)$")
 
 
@@ -43,7 +45,11 @@ class AlbumNotWritable(ValueError):
 
 
 def row_identity(row: Mapping[str, object]) -> tuple[object, ...]:
-    return tuple(row.get(name) for name in ROW_IDENTITY)
+    """What names a picked row's change. A joined disc's folder is named by the folder and its disc alone ("CD2"): the
+    album folder it goes to takes the title the album has by then."""
+    change = tuple(row.get(name) for name in ROW_IDENTITY)
+    disc = _DISC_FOLDER.search(str(row.get("proposed_value") or "")) if row.get("field") == "folder" else None
+    return (*change[:-1], disc.group()) if disc else change
 
 
 def with_joined_rows(album: Mapping[str, object],

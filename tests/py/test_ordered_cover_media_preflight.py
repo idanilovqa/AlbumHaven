@@ -23,6 +23,7 @@ from music_app.services import cache
 from music_app.services import cover_refresh_execution as refresh
 from music_app.services import scan_cache_persistence as persistence
 from music_app.services import user_cover_choice
+from music_app.services import user_cover_save
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.cover_mutation import CoverMutationEffect
 from tests.e2e.support.isolatedLibraryApp import ProviderFixtureService, _ProviderFixtureServer
@@ -168,7 +169,7 @@ def paste_context(monkeypatch, route_context):
     route_context.cover = route_context.root / "cover.jpg"
     route_context.cover.write_bytes(b"previous cover")
     monkeypatch.setattr(routes, "prepare_pasted_cover_bytes", lambda data_url: b"prepared")
-    monkeypatch.setattr(routes, "decode_image_bytes", lambda data: None)
+    monkeypatch.setattr(user_cover_save, "decode_image_bytes", lambda data: None)
     monkeypatch.setattr(routes, "mark_cover_lookup_notifications_action_taken_for_track_paths", lambda *args, **kwargs: [])
     # No separate preflight read: only a saved selection of at most one cover gives way first (owner,
     # 2026-12-05); a stack, as here, does not, and the writer refuses it in the save's transaction.
@@ -310,7 +311,7 @@ def test_paste_for_ordered_album_is_refused_in_the_save_transaction_before_cover
     connection = SharedCoverConnection()
     monkeypatch.setattr(cache, "_record_cover_change", lambda config, track_paths: None)
     monkeypatch.setattr(persistence, "_connect", lambda database_url: connection)
-    monkeypatch.setattr(routes, "begin_prepared_remote_cover_promotion", forbidden)
+    monkeypatch.setattr(user_cover_save, "begin_prepared_remote_cover_promotion", forbidden)
     monkeypatch.setattr(routes, "apply_cover_path_for_tracks", forbidden)
     response = asyncio.run(routes.utilities_cover_lookup_pasted_image_save(paste_context.request))
     assert response.status_code == 409
@@ -350,8 +351,8 @@ def test_paste_writes_cover_jpg_inside_the_transaction_then_applies(monkeypatch,
         phases.append("apply")
         return [], None
     monkeypatch.setattr(routes, "persist_cover_selection_for_tracks", recording_persist(phases))
-    monkeypatch.setattr(routes, "begin_prepared_remote_cover_promotion", write)
-    monkeypatch.setattr(routes, "complete_local_image_promotion", lambda promotion: phases.append("complete"))
+    monkeypatch.setattr(user_cover_save, "begin_prepared_remote_cover_promotion", write)
+    monkeypatch.setattr(user_cover_save, "complete_local_image_promotion", lambda promotion: phases.append("complete"))
     monkeypatch.setattr(routes, "apply_cover_path_for_tracks", apply)
     response = asyncio.run(routes.utilities_cover_lookup_pasted_image_save(paste_context.request))
     assert response.status_code == 200
@@ -392,9 +393,9 @@ def test_paste_late_errors_preserve_safe_status_without_private_diagnostics(
         phases.append("apply")
         raise RuntimeError("private-diagnostic: runtime state for /private/music/private-album")
     monkeypatch.setattr(routes, "persist_cover_selection_for_tracks", persist)
-    monkeypatch.setattr(routes, "begin_prepared_remote_cover_promotion", write)
-    monkeypatch.setattr(routes, "rollback_local_image_promotion", rollback)
-    monkeypatch.setattr(routes, "complete_local_image_promotion", lambda promotion: None)
+    monkeypatch.setattr(user_cover_save, "begin_prepared_remote_cover_promotion", write)
+    monkeypatch.setattr(user_cover_save, "rollback_local_image_promotion", rollback)
+    monkeypatch.setattr(user_cover_save, "complete_local_image_promotion", lambda promotion: None)
     monkeypatch.setattr(routes, "apply_cover_path_for_tracks", apply)
     response = asyncio.run(routes.utilities_cover_lookup_pasted_image_save(paste_context.request))
     assert response.status_code == status
@@ -425,7 +426,7 @@ def test_e2e_failed_paste_release_fails_the_write_and_answers_the_saves_own_erro
         (root / "cover.jpg").write_bytes(b"pasted")
         return SimpleNamespace(cover_path=root / "cover.jpg", reserve_artifact=None, selection_lock=None, matched_existing=False)
     monkeypatch.setattr(routes, "persist_cover_selection_for_tracks", recording_persist(phases))
-    monkeypatch.setattr(routes, "begin_prepared_remote_cover_promotion", write)
+    monkeypatch.setattr(user_cover_save, "begin_prepared_remote_cover_promotion", write)
     monkeypatch.setattr(routes, "apply_cover_path_for_tracks", lambda *args, **kwargs: ([], None))
     monkeypatch.setattr(routes, "_save_pasted_cover", routes._save_pasted_cover)
     gates = SimpleNamespace(pasted_cover_save_gate=threading.Event(), pasted_cover_save_fails=threading.Event())

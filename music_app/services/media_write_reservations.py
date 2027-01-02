@@ -25,9 +25,9 @@ earlier live overlap, grants it and takes its locks. A contended one waits on on
 renews its claim with one short statement per poll, woken early by a release in this process, and takes its
 grant on that lease, then its locks once on a fresh session lease.
 
-At the write itself (design section 4) the writer compares the identity of the file it opened with the stored
-one. On a mismatch it re-reads that one file: when it is still the same track it writes; otherwise it stops with
-a readable error and never writes the edit onto another track.
+Before its first write a save checks that every file is still the song it was made for (`edited_songs`). At the
+write itself (design section 4) the writer compares the identity of the file it opened with the checked one, or the
+stored one of a file nobody checked, and stops with a readable error when another file lies there by now.
 """
 
 from __future__ import annotations
@@ -37,15 +37,16 @@ import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from pathlib import Path
 from threading import Event
 from time import monotonic
 from typing import Any, NamedTuple
 
+from music_app.services.edit_tag_timings import file_write_step
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 from music_app.services.postgres_connections import session_connection
 from music_app.services.storage_devices import file_identity
+from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE
 
 FileIdentity = tuple[int, int]
 
@@ -66,8 +67,11 @@ PRUNE_LIMIT = 100
 LOCKED_KEYS_MAX = 1024
 # Leads every statement that may grant a reservation, so a large reservation can wait out those in flight.
 GRANT_STATEMENT_MARK = "/* media-write-grant */"
+# Who asks. The word follows the mark in the statement's text, so a slow one in the server's log names its caller; one
+# that gives no name is logged as "unnamed", never as another.
+CALLERS = ("unnamed", "tag_edit", "watcher", "duplicate_removal")
 
-REPLACED_ERROR = "This file was replaced on disk; reopen Edit Tags to see its current tags."
+REPLACED_ERROR = "Another file has taken this song's place, so nothing was saved."
 GONE_ERROR = "This file is no longer on disk; reopen Edit Tags to see the album as it is now."
 
 # A row is live while its holder's backend is (pid and start, so a reused pid does not count) or, waiting,
@@ -90,6 +94,16 @@ _LOCKS = """
 
 def _locks_if_bounded(keys: str) -> str:
     return f"case when cardinality({keys}) <= {LOCKED_KEYS_MAX} then {_LOCKS.format(keys=keys)} end"
+
+
+def _grant_statement_mark(caller: str, keys: list[str]) -> str:
+    """The mark, first and unchanged (`_SETTLE_SQL` finds grants by it), then fixed words only: the caller and
+    whether it asked for more keys than one reservation locks. Asked: the file identity keys the statement adds
+    are not counted."""
+    if caller not in CALLERS:
+        raise ValueError("Unknown caller of a media-write reservation.")
+    size = "up to" if len(keys) <= LOCKED_KEYS_MAX else "over"
+    return f"{GRANT_STATEMENT_MARK} /* {caller}, {size} {LOCKED_KEYS_MAX} keys asked */"
 
 
 def _blocks(other: str, mine: str) -> str:
@@ -258,8 +272,15 @@ _STORE_IDENTITIES_SQL = """
 """
 
 
+# The library entry of a file takes a time no file has, so the next reading of the file opens it though its size and time are the same.
+_FORGET_TIME_SQL = """
+    update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,file_entry,mtime}', '0')
+    where private_path = %(path)s and jsonb_typeof(metadata #> '{scan_cache,file_entry}') = 'object'
+"""
+
+
 class MediaFileChanged(RuntimeError):
-    """A file's identity on disk no longer matches the track the editor loaded."""
+    """Another file than the one the save was made for lies at the path."""
 
 
 _WAKE = threading.Condition()
@@ -281,35 +302,6 @@ def _value(row: object, key: str) -> Any:
     return row[key] if isinstance(row, Mapping) else getattr(row, key)
 
 
-def _same_track(loaded: Mapping[str, object], current: Mapping[str, object]) -> bool:
-    """Still the track the editor loaded: same album, disc and track position, duration within one second.
-
-    A field either side does not know (an index row without a duration, a file without a disc tag) is not
-    evidence either way; the track number must be known on both sides."""
-    def text(entry: Mapping[str, object], field: str) -> str:
-        return " ".join(str(entry.get(field) or "").casefold().split())
-
-    def number(entry: Mapping[str, object], field: str) -> int | None:
-        try:
-            return int(float(str(entry.get(field)).partition("/")[0]))
-        except (TypeError, ValueError):
-            return None
-
-    if any(
-        text(loaded, field) and text(current, field) and text(loaded, field) != text(current, field)
-        for field in ("album", "album_artist")
-    ):
-        return False
-    loaded_track, current_track = number(loaded, "track_number"), number(current, "track_number")
-    if loaded_track is None or loaded_track != current_track:
-        return False
-    loaded_disc, current_disc = number(loaded, "disc_number"), number(current, "disc_number")
-    if None not in (loaded_disc, current_disc) and loaded_disc != current_disc:
-        return False
-    loaded_seconds, current_seconds = number(loaded, "duration_seconds"), number(current, "duration_seconds")
-    return None in (loaded_seconds, current_seconds) or abs(loaded_seconds - current_seconds) <= 1
-
-
 class MediaWriteReservation:
     """A granted reservation: its session lease holds the advisory locks until release."""
 
@@ -318,6 +310,7 @@ class MediaWriteReservation:
         self.resource_keys = frozenset(keys)
         self._stored_files = dict(stored_files)
         self._written: dict[str, FileIdentity] = {}
+        self._checked: dict[str, FileIdentity | None] = {}
         self._lock = threading.Lock()
         self._released = False
         self.queue_reconcile: Callable[[str], object] | None = None
@@ -326,41 +319,38 @@ class MediaWriteReservation:
         stored = self._stored_files.get(local_path_key(path))
         return stored.identity if stored is not None else None
 
-    @contextmanager
-    def verified_media_write(
-        self,
-        raw_path: str,
-        loaded_entry: Mapping[str, object],
-        *,
-        read_current: Callable[[Path], Mapping[str, object]] | None = None,
-        queue_reconcile: Callable[[str], object] | None = None,
-    ) -> Iterator[None]:
-        """Open the file, compare its identity with the stored one, and keep it open while the tags are written.
+    def songs_checked(self, identities: Mapping[str, FileIdentity | None]) -> None:
+        """These files were found to be the songs the save was made for: only they are written at their paths."""
+        self._checked = {local_path_key(path): identity for path, identity in identities.items()}
 
-        A mismatch re-reads that one file: the same track is written and its new identity stored at release;
-        anything else stops the file with a readable error and queues a reconcile of it.
+    def read_again(self, raw_path: str, *, by_its_tags: bool = False) -> None:
+        """Another file lies at the path, or none, or (``by_its_tags``) the same one with other tags, which its size and
+        time need not tell: the library reads it again."""
+        if by_its_tags:
+            self._lease.execute(_FORGET_TIME_SQL, {"path": str(raw_path)})
+        if self.queue_reconcile is not None:
+            self.queue_reconcile(raw_path)
+
+    @contextmanager
+    def verified_media_write(self, raw_path: str) -> Iterator[None]:
+        """Open the file, compare its identity with the checked or stored one, and keep it open while the tags are
+        written. Another file stops the write with a readable error and queues a reconcile of the path; the new
+        identity of a checked file is stored at release.
         """
-        queue_reconcile = queue_reconcile or self.queue_reconcile
         expected = self.stored_identity(raw_path)
         try:
-            handle = open(raw_path, "rb")  # noqa: SIM115 - held open through the write below
+            with file_write_step("open"):
+                handle = open(raw_path, "rb")  # noqa: SIM115 - held open through the write below
         except FileNotFoundError as error:
-            if queue_reconcile is not None:
-                queue_reconcile(raw_path)
+            self.read_again(raw_path)
             raise MediaFileChanged(GONE_ERROR) from error
         with handle:
             actual = file_identity(raw_path, os.fstat(handle.fileno()))
-            if expected is not None and actual is not None and actual != expected:
-                if read_current is None:
-                    from music_app.services.metadata import read_metadata_for_file as read_current
-                current = read_current(Path(raw_path))
-                reread = (current.get("file_volume_id"), current.get("file_object_id"))
-                # Replaced again between the open and the re-read: stop rather than guess.
-                replaced_again = None not in reread and (int(reread[0]), int(reread[1])) != actual
-                if replaced_again or not _same_track(loaded_entry, current):
-                    if queue_reconcile is not None:
-                        queue_reconcile(raw_path)
-                    raise MediaFileChanged(REPLACED_ERROR)
+            allowed = self._checked.get(local_path_key(raw_path), expected)
+            if allowed is not None and actual is not None and actual != allowed:
+                self.read_again(raw_path)
+                # Not REPLACED_ERROR: the save may keep its other files.
+                raise MediaFileChanged(ANOTHER_FILE_IN_ITS_PLACE)
             stored = self._stored_files.get(local_path_key(raw_path))
             # The file's other indexed paths change with it: the watcher must not re-read it under those either.
             with suppress_library_watch_events(stored.aliases if stored is not None else ()):
@@ -403,13 +393,16 @@ class _Queued:
     """A queued reservation and its session lease. A waiter keeps the lease for its polls, so waiting never leases
     a connection per poll (BI-05); once granted, it takes its locks once on a fresh session lease (`hold`)."""
 
-    def __init__(self, database_url: str, keys: list[str]):
+    def __init__(self, database_url: str, keys: list[str], caller: str):
         self.database_url = database_url
+        self._mark = _grant_statement_mark(caller, keys)
         # The advisory locks are session state: this lease's connection is never reused (BI-15).
         self.lease = session_connection(database_url)
         try:
             self.lease.autocommit = True
-            enqueue = _ENQUEUE_SQL.replace("__SESSION_LOCK__", "pg_advisory_lock")
+            enqueue = _ENQUEUE_SQL.replace("__SESSION_LOCK__", "pg_advisory_lock").replace(
+                GRANT_STATEMENT_MARK, self._mark, 1,
+            )
             row = self.lease.execute(enqueue, {"keys": keys}).fetchone()
         except BaseException:
             self.close()
@@ -432,7 +425,8 @@ class _Queued:
     def grant(self) -> bool:
         """Take the grant on the waiting lease, without locks; False when a reservation granted since the last poll
         still shares a key."""
-        row = self.lease.execute(_GRANT_SQL, {"ticket": self.ticket}).fetchone()
+        grant = _GRANT_SQL.replace(GRANT_STATEMENT_MARK, self._mark, 1)
+        row = self.lease.execute(grant, {"ticket": self.ticket}).fetchone()
         if not bool(_value(row, "present")):
             raise RuntimeError("The media-write reservation expired before it was granted.")
         self.granted = bool(_value(row, "granted"))
@@ -502,10 +496,10 @@ class MediaWriteReservations:
         return reservation
 
     def acquire(
-        self, resource_keys: Iterable[str], *, cancel_event: Event | None = None,
+        self, resource_keys: Iterable[str], *, caller: str = "unnamed", cancel_event: Event | None = None,
     ) -> MediaWriteReservation | None:
         """Wait for the keys in FIFO order and hold them; None when `cancel_event` is set first."""
-        queued = _Queued(self._database_url, _normalize_keys(resource_keys))
+        queued = _Queued(self._database_url, _normalize_keys(resource_keys), caller)
         started = monotonic()
         cancelled = cancel_event.is_set if cancel_event is not None else (lambda: False)
         try:
@@ -533,9 +527,11 @@ class MediaWriteReservations:
             queued.withdraw()
             raise
 
-    async def acquire_async(self, resource_keys: Iterable[str]) -> MediaWriteReservation:
+    async def acquire_async(self, resource_keys: Iterable[str], *, caller: str = "unnamed") -> MediaWriteReservation:
         """`acquire` for a request: its database calls run off the event loop, and it waits without blocking it."""
-        enqueue = asyncio.ensure_future(asyncio.to_thread(_Queued, self._database_url, _normalize_keys(resource_keys)))
+        enqueue = asyncio.ensure_future(
+            asyncio.to_thread(_Queued, self._database_url, _normalize_keys(resource_keys), caller)
+        )
         try:
             queued = await asyncio.shield(enqueue)
         except asyncio.CancelledError:

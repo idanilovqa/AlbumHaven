@@ -228,6 +228,7 @@ function loadHelpers() {
     context,
     { filename: tagEditorHelperPath },
   );
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-album-types.js'), 'utf8'), context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return context;
 }
@@ -357,6 +358,28 @@ test('the player art of a loose track reopens the Loose Tracks it was played fro
   assert.deepEqual(JSON.parse(JSON.stringify(opened)), [{ libraryWide: true }]);
   assert.deepEqual(context.requests, []);
   assert.deepEqual(context.opened, []);
+});
+
+test('the player art opens the album of a playlist song, and the collection a loose track was played from', async () => {
+  const album = { key: 'strays::album' };
+  const context = loadPlayerAlbumOpener({ status: 200, body: { ok: true, album } });
+  const opened = [];
+  Object.assign(context, {
+    playlistPageRef: name => (name.startsWith('@playlist:') ? name.slice(10) : ''),
+    openLooseTracksPage: options => opened.push(options.collectionName),
+    openNonAlbumModal: () => opened.push('Loose Tracks'),
+  });
+  const song = { path: 'C:\\Music\\Strays\\01 Stray.mp3', album: 'Strays' };
+  context.state.player.current = song;
+  const press = collectionName => context.openPlayerTrackAlbum({ ...song, looseTracksOrigin: { libraryWide: true, collectionName } });
+  assert.equal(await press('Tapes'), true);
+  assert.equal(await press(''), true);
+  assert.deepEqual(opened, ['Tapes', 'Loose Tracks']);
+  assert.deepEqual(context.requests, []);
+  assert.equal(await press('@playlist:p1'), true);
+  assert.deepEqual(opened, ['Tapes', 'Loose Tracks']);
+  assert.equal(context.requests.length, 1);
+  assert.equal(context.opened.length, 1);
 });
 
 test('player queue retains the canonical album ref for a hydrated path-bearing snapshot', () => {
@@ -1066,8 +1089,8 @@ test('applyUpdatedAlbumsToCurrentView keeps a restored album beside an existing 
   assert.equal(context.state.view.album_count, 3);
 });
 
-test('undoing a credit move drops the family artist that only the move created (FTC-TAGS-040)', () => {
-  // A failed save undoes its optimistic credit move. The moved-to artist stayed in related_artists,
+test('a credit move never makes the new artist family, and undoing it restores the album (FTC-TAGS-040, FTC-ARTIST-FAMILY-002)', () => {
+  // A failed save undoes its optimistic credit move. The moved-to artist once stayed in related_artists,
   // so the selected artist's bar became a one-artist family and lost its "N albums" count.
   const context = loadHelpers();
   const path = 'D:\\Music\\Save Artist\\Twin Release\\01.mp3';
@@ -1078,7 +1101,9 @@ test('undoing a credit move drops the family artist that only the move created (
     year: 2020,
     tracks: [{ path, album: 'Twin Release', artist: 'Save Artist', album_artist: 'Save Artist' }],
   };
-  const group = { artist: 'Save Artist', artist_display: 'Save Artist', albums: [twin] };
+  const kept = { key: 'save artist::kept', name: 'Kept', album_artist: 'Save Artist', year: 2021,
+    tracks: [{ path: 'D:\\Music\\Save Artist\\Kept\\01.mp3', album: 'Kept', artist: 'Save Artist', album_artist: 'Save Artist' }] };
+  const group = { artist: 'Save Artist', artist_display: 'Save Artist', albums: [twin, kept] };
   context.state.view = {
     ...context.state.view,
     selected_artist: 'Save Artist',
@@ -1099,7 +1124,9 @@ test('undoing a credit move drops the family artist that only the move created (
     skipRender: true,
     tagEdits: { [path]: { artist: 'Save Artist moved', album_artist: 'Save Artist moved' } },
   });
-  assert.deepEqual([...context.state.view.related_artists], ['Kept Relative', 'Save Artist moved']);
+  assert.deepEqual([...context.state.view.related_artists], ['Kept Relative']);
+  assert.deepEqual([...context.state.view.artist_groups].map((shown) => [shown.artist, shown.albums.map(({ name }) => name).join()]),
+    [['Save Artist', 'Kept']], 'the album left with its artist');
 
   context.applyUpdatedAlbumsToCurrentView([twin], {
     originalAlbum: twin,
@@ -1109,7 +1136,7 @@ test('undoing a credit move drops the family artist that only the move created (
   assert.deepEqual([...context.state.view.related_artists], ['Kept Relative']);
   assert.deepEqual(
     context.state.view.primary_artist_groups.map((primary) => primary.albums.length),
-    [1],
+    [2],
   );
 });
 
@@ -2465,6 +2492,55 @@ test('updateOpenTrackModalAfterTagEdit retains the hydrated modal when an empty 
   );
 });
 
+for (const modalOpen of [true, false]) {
+  test(`a saved album that left the page never gives way to another album of the page (Album Details ${modalOpen ? 'open' : 'closed'})`, async () => {
+    const context = loadHelpers();
+    const trackPath = 'D:\\Synthetic Music\\Quillmere\\North Shore\\01.flac';
+    const originalAlbum = {
+      key: 'quillmere::north shore', name: 'North Shore', album_artist: 'Quillmere', year: 2026, tracks: [{ path: trackPath }],
+    };
+    const savedAlbum = { ...originalAlbum, key: 'quillmere collective::north shore', album_artist: 'Quillmere Collective' };
+    // A gallery card: it lists no tracks.
+    const otherAlbum = {
+      key: 'quillmere::south shore', name: 'South Shore', album_artist: 'Quillmere', year: 2026, track_count_preview: 2, preview_only: true, tracks: [],
+    };
+    const group = { artist: 'Quillmere', albums: [otherAlbum] };
+    Object.assign(context.state, {
+      ui: { viewStateRevision: 7 }, modalReleases: modalOpen ? [savedAlbum] : [], modalReleaseIndex: 0,
+      view: { ...context.state.view, selected_artist: 'Quillmere', artist_groups: [group], primary_artist_groups: [group], family_artist_groups: [] },
+    });
+    const drawn = [];
+    const aliased = [];
+    context.document.getElementById = (id) => (id === 'track-modal' ? { hidden: !modalOpen } : null);
+    context.getAlbumRequestKey = (album) => String(album?.key || '');
+    context.getAlbumIdentity = (album) => String(album?.key || '');
+    context.getAlbumReleaseSet = (album) => ({ releases: [album], selectedIndex: 0 });
+    context.renderTrackModalRelease = (album) => drawn.push(album.name);
+    context.cacheHydratedTrackModalAlbum = (_key, album, options = {}) => {
+      if (Array.from(options.aliases || []).includes(originalAlbum.key)) aliased.push(album.name);
+    };
+    context.buildApiUrl = () => '/view-data?artist=Quillmere';
+    context.showRepairAlert = () => {};
+    let refreshes = 0;
+    context.fetchAndRender = async () => { refreshes += 1; return true; };
+
+    await context.watchSaveTask('album-artist-task', {
+      originalAlbum,
+      originatingViewStateRevision: 7,
+      tagEdits: { [trackPath]: { artist: 'Quillmere Collective', album_artist: 'Quillmere Collective' } },
+      terminalPayload: {
+        ok: true, save_task_id: 'album-artist-task', save_task_status: 'completed', requires_view_refresh: true,
+        inventory_mutation_revision: 2, destination_artist: 'Quillmere Collective', destination_album_key: savedAlbum.key,
+      },
+    });
+
+    assert.equal(refreshes, 1, 'the page was drawn again from the server');
+    assert.deepEqual(drawn, []);
+    assert.deepEqual(aliased, [], 'the old key opens no other album');
+    if (modalOpen) assert.strictEqual(context.state.modalReleases[context.state.modalReleaseIndex], savedAlbum);
+  });
+}
+
 test('updateOpenTrackModalAfterTagEdit refreshes same-count membership aliases while modal is closed', () => {
   const context = loadHelpers();
   const retainedPath = 'D:\\Synthetic Music\\Rarity Artist\\Two Tracks\\01 Retained.mp3';
@@ -3748,10 +3824,13 @@ test('watchSaveTask leaves a search started after Saved alone instead of refetch
   };
   const alerts = [];
   context.showRepairAlert = (message) => alerts.push(message);
+  // The album was unlinked by this save: its MusicBrainz look up is announced after the save's own message, once.
+  context.announceMusicBrainzLookup = (subject) => alerts.push(`look up: ${subject}`);
   context.updateOpenTrackModalAfterTagEdit = () => {};
 
   await context.watchSaveTask('merge-task', {
     originalAlbum,
+    musicBrainzUnlinked: true,
     originatingViewStateRevision: 7,
     tagEdits: { [trackPath]: { album: 'Ремиксы' } },
     tagEditAlert: { completionMessage: 'Saved changes to 1 track in “Ремиксы2”.' },
@@ -3765,7 +3844,7 @@ test('watchSaveTask leaves a search started after Saved alone instead of refetch
     },
   });
 
-  assert.deepEqual(alerts, ['Saved changes to 1 track in “Ремиксы2”.']);
+  assert.deepEqual(alerts, ['Saved changes to 1 track in “Ремиксы2”.', 'look up: album']);
   assert.deepEqual(fetchedUrls, []);
   assert.equal(context.state.view.query, 'Ария');
 });
@@ -4386,6 +4465,88 @@ test('watchSaveTask rejects a stale partial-year split projection before applyin
   assert.deepEqual(
     Array.from(context.state.view.artist_groups[0].albums, (album) => album.year),
     [2004, 2014],
+  );
+});
+
+// A split of three tracks' album where one of the two chosen files stayed unsaved; `answers` are the gallery
+// answers in order (the last repeats). Returns the watch's context and how often it asked.
+async function watchSplitWithAnUnsavedFile(answersFor) {
+  const context = loadHelpers();
+  const folder = 'D:\\Synthetic Music\\Harbor Artist\\Split Fixture\\';
+  const [savedPath, missingPath, keptPath] = ['01 Saved.flac', '02 Missing.flac', '03 Kept.flac'].map((name) => folder + name);
+  const album = (name, paths) => ({
+    key: `harbor-artist::${name}`, request_key: `harbor-artist::${name}`, identity_key: `harbor-artist::${name}`,
+    name, album_artist: 'Harbor Artist', year: 2001,
+    tracks: paths.map((path) => ({ path, title: path.slice(folder.length) })),
+  });
+  const originalAlbum = album('Split Fixture', [savedPath, missingPath, keptPath]);
+  // The save wrote one of the two chosen files; the other left the disk and keeps its old album.
+  const savedSource = album('Split Fixture', [keptPath]);
+  const savedSplit = album('Split Fixture Two', [savedPath]);
+  const shown = [{ artist: 'Harbor Artist', albums: [savedSource, savedSplit] }];
+  context.state.view.selected_artist = 'Harbor Artist';
+  context.state.view.primary_artist_groups = shown;
+  context.state.view.family_artist_groups = [];
+  context.state.view.artist_groups = shown;
+  context.state.ui = {};
+  context.buildApiUrl = () => '/view-data?surface=albums&artist=Harbor%20Artist';
+  // The save's revision is committed and nothing is marked stale, but the gallery has not listed the new album
+  // yet: the first answer shows only the album the tracks left.
+  const answers = answersFor(savedSource, savedSplit).map((albums) => ({
+    inventory_mutation_revision: 3,
+    gallery_page: { projection_stale: false },
+    primary_artist_groups: [{ artist: 'Harbor Artist', albums }],
+    artist_groups: [{ artist: 'Harbor Artist', albums }],
+  }));
+  let fetched = 0;
+  context.fetchAndRender = async (_url, _push, options) => {
+    const answer = answers[Math.min(fetched, answers.length - 1)];
+    fetched += 1;
+    if (!options.shouldApplyResponse(answer)) return false;
+    context.state.ui.appliedViewInventoryMutationRevision = answer.inventory_mutation_revision;
+    context.state.view.primary_artist_groups = answer.primary_artist_groups;
+    context.state.view.artist_groups = answer.artist_groups;
+    return true;
+  };
+  const terminalPayload = {
+    ok: true, status: 'completed', requires_view_refresh: true, inventory_mutation_revision: 3,
+    updated_albums: [savedSource, savedSplit],
+  };
+  context.fetch = async () => ({ ok: true, async json() { return terminalPayload; } });
+  context.waitForBrowserTimeout = async () => {};
+  context.getAlbumRequestKey = (entry) => String(entry?.request_key || entry?.key || '');
+  context.getAlbumIdentity = (entry) => String(entry?.identity_key || entry?.key || '');
+  context.document.getElementById = (id) => (id === 'track-modal' ? { hidden: true } : null);
+  context.renderView = () => {};
+  context.showRepairAlert = () => {};
+
+  await context.watchSaveTask('split-with-a-missing-file', {
+    originalAlbum,
+    // What the page drew at once: both chosen files in the new album.
+    optimisticAlbums: [savedSource, album('Split Fixture Two', [savedPath, missingPath])],
+    tagEdits: { [savedPath]: { album: 'Split Fixture Two' } },
+    terminalPayload,
+  });
+
+  return { context, fetched };
+}
+
+test('FTC-TAGS-065 watchSaveTask waits for a gallery answer that lists the split album when a chosen file stayed unsaved', async () => {
+  const { context, fetched } = await watchSplitWithAnUnsavedFile((source, split) => [[source], [source, split]]);
+  assert.equal(fetched, 2, 'the answer without the split album is not drawn; the page asks again');
+  assert.deepEqual(
+    Array.from(context.state.view.artist_groups[0].albums, (entry) => entry.name),
+    ['Split Fixture', 'Split Fixture Two'],
+  );
+});
+
+test('FTC-TAGS-065 watchSaveTask keeps its drawing and stops asking when the split album never reaches the answer', async () => {
+  const { context, fetched } = await watchSplitWithAnUnsavedFile((source) => [[source]]);
+  assert.equal(fetched, 120, 'one ask per attempt of the watch, then no more');
+  assert.deepEqual(
+    Array.from(context.state.view.artist_groups[0].albums, (entry) => entry.name),
+    ['Split Fixture', 'Split Fixture Two'],
+    'the answer without the split album is never drawn',
   );
 });
 
@@ -8387,8 +8548,8 @@ test('missing-album reason uses a static error AlertLabel without becoming exclu
     allowed_actions: { 'library.inventory.manage': true },
   });
 
-  assert.match(html, /<span class="alert-label alert-label--error" data-alert-label="error">Album not found<\/span>/);
-  assert.doesNotMatch(html, /data-problem-exclusion-reason="Album not found"/);
+  assert.match(html, /<span class="alert-label alert-label--error" data-alert-label="error">Files missing<\/span>/);
+  assert.doesNotMatch(html, /data-problem-exclusion-reason="Files missing"/);
 });
 
 test('missing album is an album-level non-excludable problem with shared recovery actions', () => {
@@ -8400,20 +8561,20 @@ test('missing album is an album-level non-excludable problem with shared recover
     inventory_status: 'missing',
     missing_reason: 'deleted',
     missing_since: '2026-09-03T12:00:00Z',
-    problem_reasons: ['Album not found'],
-    album_problem_rows: [{ reason: 'Album not found', display_reason: 'Album not found', row_key: '' }],
+    problem_reasons: ['Files missing'],
+    album_problem_rows: [{ reason: 'Files missing', display_reason: 'Files missing', row_key: '' }],
     track_problem_rows: [],
     allowed_actions: { 'library.inventory.manage': true },
   };
 
   const html = context.buildDetectedProblemsHtml(album);
 
-  assert.match(html, /ALBUM-LEVEL PROBLEMS[^]*Album not found/);
+  assert.match(html, /ALBUM-LEVEL PROBLEMS[^]*Files missing/);
   assert.match(html, /The files of this album were deleted from disk\./);
-  assert.match(html, /data-rescan-missing-album="1"[^>]*data-album-key="transatlantic-roine-stolt-mixes"[^]*Re-scan/);
+  assert.doesNotMatch(html, /Re-scan|data-rescan-missing-album/, 'two buttons: remove or keep');
   assert.match(html, /data-remove-missing-album="1"[^>]*data-album-key="transatlantic-roine-stolt-mixes"[^]*Remove from library/);
-  assert.match(html, /data-keep-missing-album="1"[^]*Keep as missing/);
-  assert.doesNotMatch(html, /data-problem-exclusion-reason="Album not found"/);
+  assert.match(html, /data-keep-missing-album="1"[^]*>Keep</);
+  assert.doesNotMatch(html, /data-problem-exclusion-reason="Files missing"/);
   assert.doesNotMatch(html, /Exclude the problem/);
   assert.doesNotMatch(html, /data-problematic-track-path|TRACK-LEVEL PROBLEMS/);
 });
@@ -8425,8 +8586,8 @@ test('missing album Problematic Files detail gives read-only reviewers explanato
     inventory_status: 'missing',
     missing_reason: 'unreachable',
     missing_since: '2026-09-03T12:00:00Z',
-    problem_reasons: ['Album not found'],
-    album_problem_rows: [{ reason: 'Album not found', display_reason: 'Album not found', row_key: '' }],
+    problem_reasons: ['Files missing'],
+    album_problem_rows: [{ reason: 'Files missing', display_reason: 'Files missing', row_key: '' }],
     track_problem_rows: [],
     allowed_actions: { 'library.inventory.manage': false },
   });
@@ -9255,6 +9416,26 @@ test('Problematic Files keeps complete filter types while a bounded refresh is p
   assert.doesNotMatch(elements.problemFilterMenu.innerHTML, /Loading more problem types/);
 });
 
+test('Problematic Files keeps a picked filter in its menu after the last row of its type leaves', () => {
+  // A Retry that resolves the last "Provider unavailable" row leaves the type picked with nothing
+  // listing it: the menu still offers it, marked, so the user can clear the filter hiding every row.
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.state.utility.problematicFilesComplete = false;
+  context.state.utility.completeProblemReasonTypes = ['Missing year'];
+  context.state.utility.problematicFiles = [{ key: 'missing-year', problem_reasons: ['Missing year'] }];
+  context.state.utility.selectedProblemFilters = ['MusicBrainz: Provider unavailable'];
+  const elements = {
+    problemFilterButton: { disabled: true, classList: { toggle() {} }, setAttribute() {} },
+    problemFilterMenu: { hidden: true, innerHTML: '' },
+  };
+
+  context.renderProblemFilterControls(elements);
+
+  assert.equal(elements.problemFilterButton.disabled, false);
+  assert.match(elements.problemFilterMenu.innerHTML, /data-problem-filter-value="MusicBrainz: Provider unavailable"/);
+  assert.match(elements.problemFilterMenu.innerHTML, /data-problem-filter-value="Missing year"/);
+});
+
 test('Problematic Files keeps a cold incomplete problem filter disabled and closed', () => {
   const { context } = loadProblematicTrackNavigationHelpers();
   context.state.utility.problematicFilesComplete = false;
@@ -9527,6 +9708,62 @@ test('a problem row without a suggested edit shows its current values', () => {
   assert.ok(html.includes('data-problem-suggestion-id="y"'), 'the suggested edit still shows current -> suggested');
 });
 
+// A file nothing can be played from has no tag values to show: its row says what is wrong with it, in the server's
+// own sentence, and the label is drawn as every other file problem.
+test('a damaged or empty file\'s row says what is wrong with it', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  context.state.utility.selectedProblemFilters = [];
+  context.state.utility.searchQuery = '';
+  const row = (path, reason, sentence) => ({
+    path, reasons: [reason], ignorable_reasons: [{ reason, field: 'problem-file', path, row_key: `${path}::key` }],
+    current_values: [], problem_sentence: sentence,
+  });
+  const html = context.buildDetectedProblemsHtml({
+    key: 'damaged', tracks: [], problem_reasons: ['Broken Files'], album_problem_rows: [],
+    allowed_actions: {},
+    track_problem_rows: [
+      row('a.mp3', 'Broken Files', 'The file is <damaged>.'),
+      row('b.mp3', 'Broken Files', 'The file is empty.'),
+      { path: 'c.mp3', reasons: ['Missing year'], ignorable_reasons: [], current_values: [] },
+    ],
+  });
+  assert.deepEqual([...html.matchAll(/data-problem-sentence>([^<]*)</g)].map(match => match[1]),
+    ['The file is &lt;damaged&gt;.', 'The file is empty.']);
+  assert.ok(html.includes('data-problem-exclusion-reason="Broken Files"'));
+});
+
+// A broken file with a good copy beside it is a duplicate too: its row shows both labels and names the good file by
+// the link every duplicate has, after what is wrong with it.
+test('a broken file with a good copy beside it names that copy', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  context.state.utility.selectedProblemFilters = [];
+  context.state.utility.searchQuery = '';
+  const broken = '/m/Strays/01 - Harbor.mp3';
+  const copy = (number, path, album) => ({
+    copy_number: number, album_title: album, folder_name: 'Strays', track_count: 1,
+    tracks: [{ path, file_name: path.split('/').pop(), title: 'Harbor', track_number: 1, disc_number: null }],
+  });
+  const album = {
+    key: 'strays', tracks: [], problem_reasons: ['Broken Files', 'Duplicate files'], album_problem_rows: [],
+    allowed_actions: {},
+    duplicate_copy_review: [copy(1, broken, null), copy(2, '/m/Strays/01 Harbor.mp3', 'Good Album')],
+    track_problem_rows: [{ path: broken, filename: '01 - Harbor.mp3', reasons: ['Broken Files', 'Duplicate files'],
+      ignorable_reasons: [], current_values: [], problem_sentence: 'The file is empty.' }],
+  };
+  const html = context.buildDetectedProblemsHtml(album);
+  assert.match(html, /data-problem-sentence>The file is empty\.<\/span><span class="duplicate-copy-links"/);
+  assert.match(html, /data-open-duplicate-copy="problematic-duplicate-review-2">Copy 2<\/button><span class="utility-detail-meta">Good Album · 1\. Harbor</);
+});
+
+test('a filter saved under one of the two labels before "Broken Files" finds the broken files', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  for (const former of ['Empty audio file', 'Damaged audio file']) {
+    assert.equal(context.normalizeProblemFilterReason(former), 'Broken Files');
+  }
+});
+
 // Owner (2026-11-25): a mixed-folder entry lists the folder's other album after its own tracks, in one table,
 // each row with its own problems and values.
 test('a mixed folder entry lists the other album\'s tracks after its own, with their own values', () => {
@@ -9578,8 +9815,8 @@ test('a new artist section from an Album Artist edit takes its sorted place in t
 });
 
 // Owner report (11-29, Dark Moor2): an artist whose only own album an edit removes keeps its page and shows FEATURED
-// ON from the tracks still credited to it; with no own album and no album it is credited on throughout, it is no
-// longer a member of any family (the server's family rule), so the post-save guess drops the family it showed.
+// ON from the tracks still credited to it. Its family comes from MusicBrainz and links made by hand, never from
+// its albums, so an edit leaves the family as it is.
 function darkMoorShadowland() {
   const path = (number) => `D:/Music/Metal/Dark Moor/2002 - Shadowland/${String(number).padStart(2, "0")}.flac`;
   const track = (number, artist, albumArtist) => ({
@@ -9605,7 +9842,7 @@ function darkMoorShadowland() {
   };
 }
 
-test('an artist that loses its only own album shows FEATURED ON and no family, as the server does', () => {
+test('an artist that loses its only own album shows FEATURED ON and keeps its family, as the server does', () => {
   const context = loadHelpers();
   const { path, own, featured, merged, discography } = darkMoorShadowland();
   const primary = { artist: 'Dark Moor2', albums: [own, featured] };
@@ -9626,13 +9863,13 @@ test('an artist that loses its only own album shows FEATURED ON and no family, a
   });
 
   const view = JSON.parse(JSON.stringify(context.state.view));
-  assert.deepEqual(view.family_artist_groups, []);
-  assert.deepEqual(view.related_artists, []);
+  assert.deepEqual(view.family_artist_groups.map((group) => [group.artist, group.albums.length]), [['Dark Moor', 2]]);
+  assert.deepEqual(view.related_artists, ['Dark Moor']);
   assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
     album.name, album.album_artist, album.artist_relationship, album.tracks.length])]),
   [['Dark Moor2', [['Shadowland', 'Dark Moor', 'featured', 10]]]]);
-  assert.equal(view.album_count, 1);
-  assert.equal(view.artist_count, 1);
+  assert.equal(view.album_count, 3);
+  assert.equal(view.artist_count, 2);
 });
 
 test('an artist that keeps an own album keeps its family in the post-save guess', () => {
@@ -9829,7 +10066,9 @@ test('the tag display toggle switches every repaired track value between the fil
 // scrolled to its end shrinks the list, so the settle's render reads the offset the browser clamped to; the
 // settle then restores the owned offset. Without mounting that offset's window in the same task, the next
 // painted frame showed the clamped offset's rows (one row too many at the top) until a scroll event re-rendered.
-test('Problematic Files removal mounts the restored offset\'s window before the next paint', async () => {
+// The line after the last row while a refresh reads the list's further pages ("Loading more results…").
+for (const refreshLine of ['absent', 'shown when the save settles, then gone', 'shown after the save settled, then gone']) {
+test(`Problematic Files removal mounts the restored offset\'s window before the next paint (refresh line ${refreshLine})`, async () => {
   const virtualListPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime',
     'problematic-files-virtual-list.js');
   const STRIDE = 68;
@@ -9837,6 +10076,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
   const document = { activeElement: null };
   const heightOf = (node) => {
     if (node.isRow) return STRIDE;
+    if (node.getAttribute('data-problematic-list-footer') !== null) return 88;
     const match = String(node.style.cssText || '').match(/height:(\d+(?:\.\d+)?)px/)
       || String(node.style.height || '').match(/(\d+(?:\.\d+)?)px/);
     return match ? Number(match[1]) : 0;
@@ -9850,6 +10090,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
       get nextElementSibling() { return this.parentNode ? children[children.indexOf(this) + 1] || null : null; },
       get isConnected() { return this.parentNode !== null; },
       contains(other) { return other === this; },
+      get offsetTop() { return children.slice(0, children.indexOf(this)).reduce((sum, other) => sum + heightOf(other), 0); },
       remove() {
         if (!this.parentNode) return;
         children.splice(children.indexOf(this), 1);
@@ -9875,6 +10116,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
     dataset: {},
     ownerDocument: document,
     contains: (node) => children.includes(node),
+    querySelector: (selector) => children.find((node) => node.getAttribute(selector.slice(1, -1)) !== null) || null,
     get scrollHeight() { return Math.max(children.reduce((sum, node) => sum + heightOf(node), 0), this.clientHeight); },
     get scrollTop() { return storedScrollTop; },
     set scrollTop(value) { storedScrollTop = Math.min(Math.max(0, Number(value) || 0), this.scrollHeight - this.clientHeight); },
@@ -9926,8 +10168,9 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
     activeTab: 'problematic-files', loaded: true, problematicFiles: albums, selectedProblematicKey: removedAlbum.key,
   };
   context.getUtilityModalElements = () => ({ list });
+  let footer = '';
   context.renderUtilityModalContent = () => virtualList.render(
-    context.state.utility.problematicFiles, context.state.utility.selectedProblematicKey,
+    context.state.utility.problematicFiles, context.state.utility.selectedProblematicKey, { footer },
   );
   context.syncProblematicFilesVirtualWindow = () => virtualList.sync();
 
@@ -9939,6 +10182,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
   context.claimProblematicSaveTaskMutation('remove-at-end', removedAlbum);
   const survivors = albums.filter((album) => album !== removedAlbum);
   context.state.utility.problematicFiles = survivors;
+  if (refreshLine.startsWith('shown when')) footer = 'Loading more results…';
   await context.settleProblematicSaveTaskMutation('remove-at-end', { reconcileSelection: true });
 
   assert.equal(list.scrollTop, 680, 'the owned scroll position is kept');
@@ -9951,4 +10195,14 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
     assert.equal(list.scrollTop, 680);
     assert.deepEqual(mountedKeys(), windowAt(survivors, 680), 'every later restore keeps its window mounted');
   }
+  if (refreshLine.startsWith('shown after')) {
+    footer = 'Loading more results…';
+    context.renderUtilityModalContent();
+    assert.equal(list.scrollTop, 680, 'the refresh drawing its line leaves the place');
+  }
+  footer = '';
+  context.renderUtilityModalContent();
+  assert.equal(list.scrollTop, 680, 'the place outlasts the refresh line (FTC-UTIL-PROBLEMS-007)');
+  assert.deepEqual(mountedKeys(), windowAt(survivors, 680));
 });
+}

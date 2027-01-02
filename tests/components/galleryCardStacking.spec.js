@@ -12,7 +12,7 @@ async function mountOverlappingCards(page) {
       .replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
   });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
-  for (const filename of ['alert-components.js', 'album-artbox.js', 'gallery-main-components.js', 'gallery-card-component.js', 'modal-and-overlay-helpers.js']) {
+  for (const filename of ['alert-components.js', 'album-artbox.js', 'gallery-main-components.js', 'gallery-card-component.js', 'saved-lists.js', 'modal-and-overlay-helpers.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', filename) });
   }
   for (const stylesheet of ['runtime/alert-components.css', 'runtime/album-artbox-and-gallery-card.css',

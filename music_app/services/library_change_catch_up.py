@@ -19,11 +19,12 @@ import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from time import monotonic
+from time import monotonic, thread_time
 
 from music_app.services.app_logging import log_app_message
 from music_app.services.catch_up_progress import CatchUpProgress
 from music_app.services.foreground_requests import counting_steps_aside
+from music_app.services.library_trash import in_trash
 from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
 from music_app.services.ntfs_change_journal import (
     ChangeJournalUnavailable,
@@ -49,6 +50,9 @@ class CatchUpReport:
     journal_less: dict[str, str] = field(default_factory=dict)
     records_read: int = 0
     library_records: int = 0
+    looked_up_folders: int = 0
+    journal_ms: float = 0.0
+    look_up_ms: float = 0.0
 
     @property
     def folder_check_needed(self) -> bool:
@@ -110,7 +114,7 @@ class LibraryChangeCatchUp:
         # Every pass logs one INFO line when it ends, with how long it ran (owner, 2026-12-10), so a pass that
         # only read the journal is visible next to the requests it ran beside. A pass runs once at startup,
         # then every 15 minutes and after a watcher restart: one line per pass.
-        started = monotonic()
+        started, started_cpu = monotonic(), thread_time()
         roots_by_volume: dict[str, list[tuple[str, Path]]] = {}
         for root_id, path in roots:
             roots_by_volume.setdefault(volume_key(path), []).append((root_id, path))
@@ -131,6 +135,7 @@ class LibraryChangeCatchUp:
             # The journal names final paths: a root reached through a junction is matched where
             # it really is, as Path.resolve and the scanner see it, and mapped back afterwards.
             resolved_roots = [(root_id, path, path.resolve(strict=False)) for root_id, path in volume_roots]
+            journal_started = monotonic()
             try:
                 with self._open_journal(volume) as journal:
                     saved = checkpoints.get(volume)
@@ -151,6 +156,8 @@ class LibraryChangeCatchUp:
             except ChangeJournalUnavailable as error:
                 report.journal_less.update({root_id: error.reason for root_id, _ in volume_roots})
                 continue
+            finally:
+                report.journal_ms += (monotonic() - journal_started) * 1000
             report.records_read += changed.records_read
             report.library_records += changed.library_records
             if changed.uncertain:
@@ -158,10 +165,13 @@ class LibraryChangeCatchUp:
                 continue
             removals = {_as_configured(folder, resolved_roots) for folder in changed.folders_with_removals}
             folders = {_as_configured(folder, resolved_roots) for folder in changed.folders}
+            look_up_started = monotonic()
             plans = {
                 root_id: [self._plan(folder, folder in removals) for folder in root_folders]
                 for root_id, root_folders in _folders_by_root(folders, volume_roots).items()
             }
+            report.look_up_ms += (monotonic() - look_up_started) * 1000
+            report.looked_up_folders += sum(map(len, plans.values()))
             if any(plan is None for root_plans in plans.values() for plan in root_plans):
                 fall_back(volume, "file_left_a_folder_of_folders", changed.cursor, volume_roots)
                 continue
@@ -202,7 +212,10 @@ class LibraryChangeCatchUp:
         log_app_message(
             self._logger, "Library change catch-up finished", level="info",
             elapsed_ms=round((monotonic() - started) * 1000, 1),
+            cpu_ms=round((thread_time() - started_cpu) * 1000, 1),
             stepped_aside_ms=round(progress.stepped_aside() * 1000, 1),
+            journal_ms=round(report.journal_ms, 1), look_up_ms=round(report.look_up_ms, 1),
+            looked_up_folders=report.looked_up_folders,
             records=report.records_read, library_records=report.library_records,
             folders=report.reconciled_folders, fell_back=report.folder_check_needed,
             fallback_reasons=report.folder_check_reasons, folder_check_started=folder_check_started,
@@ -251,7 +264,7 @@ def _as_configured(folder: Path, roots: list[tuple[str, Path, Path]]) -> Path:
 def _folders_by_root(
     folders: Iterable[Path], roots: list[tuple[str, Path]],
 ) -> dict[str, set[Path]]:
-    """Each changed folder under its innermost configured root; others are dropped."""
+    """Each changed folder under its innermost configured root; others, and the trash's, are dropped."""
     keyed_roots = sorted(
         ((root_id, os.path.normcase(str(path)).rstrip("\\/")) for root_id, path in roots),
         key=lambda item: len(item[1]),
@@ -259,6 +272,8 @@ def _folders_by_root(
     )
     matched: dict[str, set[Path]] = {}
     for folder in folders:
+        if in_trash(folder):
+            continue
         key = os.path.normcase(str(folder)).rstrip("\\/")
         for root_id, root_key in keyed_roots:
             if key == root_key or key.startswith(root_key + "\\") or key.startswith(root_key + "/"):

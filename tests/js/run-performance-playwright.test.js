@@ -520,6 +520,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'gallery-artwork-diversity',
       'app-open-all-artists',
       'problematic-files-focused',
+      'edits-queue-long-albums',
       'scan-cold',
       'scan-cached',
       'scan-add-album',
@@ -529,6 +530,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
     'paired-search-calibration',
     'scan-error',
       'notification-history',
+      'series-tree-navigation',
       'edit-tags-split-merge',
       'edit-tags-api-consecutive',
       'cold-start',
@@ -538,7 +540,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'presses-during-scan-worker',
     ]
   );
-  assert.equal(targets.length, 35);
+  assert.equal(targets.length, 37);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -695,6 +697,8 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['utility-rules'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['selected-artist'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['notification-history'], 'real-app-library-browse-load');
+  assert.equal(classesByTarget['series-tree-navigation'], 'real-app-library-browse-load');
+  assert.equal(classesByTarget['edits-queue-long-albums'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['edit-tags-post-edit'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['cover-lookup'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['album-title-search'], 'real-app-library-browse-load');
@@ -709,7 +713,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 24);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 26);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -1246,7 +1250,7 @@ test('broad utility problematic-files target forces the Postgres browse selector
   );
 });
 
-test('both Problematic Files targets select the dedicated fixture profile', () => {
+test('every Problematic Files and Edits Queue target selects the dedicated fixture profile', () => {
   const profiledTargets = Object.entries(performanceRunner.PERFORMANCE_TARGETS)
     .filter(([, target]) => target.env?.ALBUM_HAVEN_E2E_FIXTURE_PROFILE)
     .map(([targetName, target]) => [
@@ -1257,6 +1261,7 @@ test('both Problematic Files targets select the dedicated fixture profile', () =
   assert.deepEqual(profiledTargets, [
     ['utility-problematic-files', 'utility-problematic-files'],
     ['problematic-files-focused', 'utility-problematic-files'],
+    ['edits-queue-long-albums', 'utility-problematic-files'],
   ]);
 });
 
@@ -1545,6 +1550,13 @@ test('buildScanStatusSamplesEnv uses a cross-process nonce for identical attempt
     fs.rmSync(first, { force: true });
     fs.rmSync(second, { force: true });
   }
+});
+
+test('the search target during a scan gets a copy of the app log, other synthetic targets none', () => {
+  const { PERFORMANCE_TARGETS } = performanceRunner;
+  const env = _private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-during-scan'], 4174, 1);
+  assert.match(env.ALBUM_HAVEN_SCAN_APP_LOG_PATH, /search-during-scan-port-4174-attempt-1-.*\.app\.log$/);
+  assert.deepEqual(_private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-browse'], 4174, 1), {});
 });
 
 test('scan status sample file is removed when the Playwright attempt throws', (t) => {
@@ -2461,10 +2473,11 @@ test('artist scroll completion requires all navigation, restoration, presentatio
     expectedCasePatterns: target.casePatterns || [target.casePattern],
     parsedTestResults,
   };
-  assert.equal(target.casePatterns.length, 27);
-  assert.equal(new Set(target.casePatterns).size, 27);
+  assert.equal(target.casePatterns.length, 29);
+  assert.equal(new Set(target.casePatterns).size, 29);
   assert.match('FTC-GALLERY-NAV-037', new RegExp(target.grep));
   assert.match('FTC-GALLERY-NAV-052', new RegExp(target.grep));
+  assert.match('FTC-MBID-039', new RegExp(target.grep));
   assert.equal(target.casePatterns.some((pattern) => pattern.includes('›')), true);
   assert.equal(_private.classifyPerformanceAttempt(record, 'local').outcome, 'passed');
   for (const incomplete of [
@@ -2955,7 +2968,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 37);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -2967,7 +2980,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   );
   assert.deepEqual(
     calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
-    new Array(35).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
+    new Array(37).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
   assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
@@ -2981,7 +2994,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[11].args.includes('--real-app-port=5101'), true);
   assert.equal(calls[12].args.includes('--real-app-port=5111'), true);
   assert.equal(calls[13].args.includes('--real-app-port=5121'), true);
-  for (const call of calls.slice(3, 19)) {
+  for (const call of calls.slice(3, 20)) {
     assert.deepEqual(call.options.env.ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE, 'postgres');
   }
   assert.equal(calls[6].options.env.ALBUM_HAVEN_E2E_PROBLEMATIC_SEED_KEY, undefined);
@@ -2998,12 +3011,12 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-016')).options.env.PLAYWRIGHT_PORT, '4176');
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-017')).options.env.PLAYWRIGHT_PORT, '4177');
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-003(C|E)')).options.env.PLAYWRIGHT_PORT, '4178');
-  assert.equal(calls[19].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cold');
-  assert.equal(calls[20].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
-  assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
-  assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
-  assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
-  const scanSamplePaths = calls.slice(19, 26).map(
+  assert.equal(calls[20].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cold');
+  assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
+  assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
+  assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
+  assert.equal(calls[24].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
+  const scanSamplePaths = calls.slice(20, 27).map(
     (call) => call.options.env.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH,
   );
   assert.equal(new Set(scanSamplePaths).size, 7);
@@ -3013,8 +3026,8 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.match(scanSamplePaths[3], /scan-metadata-port-4177-attempt-1-[0-9a-f-]{36}\.jsonl$/);
   assert.match(scanSamplePaths[4], /scan-page-port-4178-attempt-1-[0-9a-f-]{36}\.jsonl$/);
   assert.match(scanSamplePaths[6], /scan-error-port-4180-attempt-1-[0-9a-f-]{36}\.jsonl$/);
-  assert.equal(calls[25].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
-  assert.equal(calls[25].args.includes('--grep=FTC-OPS-003G'), true);
+  assert.equal(calls[26].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
+  assert.equal(calls[26].args.includes('--grep=FTC-OPS-003G'), true);
   for (const samplesPath of scanSamplePaths) assert.equal(fs.existsSync(samplesPath), false);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
@@ -3038,8 +3051,8 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[16].args.includes('--timeout=240000'), true);
   assert.equal(calls[17].args.includes('--timeout=240000'), true);
   assert.equal(calls[18].args.includes('--timeout=240000'), true);
-  assert.equal(calls[19].args.includes('--timeout=240000'), true);
-  assert.equal(calls[21].args.includes('--timeout=240000'), true);
+  assert.equal(calls[20].args.includes('--timeout=240000'), true);
+  assert.equal(calls[22].args.includes('--timeout=240000'), true);
   assert.equal(calls[3].args.includes('--grep=FTC-GALLERY-STARTUP-005A'), true);
   assert.equal(calls[4].args.includes('--grep=FTC-SEARCH-NAV-005A'), false);
   assert.equal(calls[5].args.includes('--grep=FTC-SEARCH-NAV-003A'), true);
@@ -3052,16 +3065,16 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[12].args.includes('--grep=FTC-SEARCH-NAV-030P'), true);
   assert.equal(calls[13].args.includes('--grep=FTC-GALLERY-STARTUP-005R'), true);
   assert.equal(calls[14].args.includes('--grep=FTC-GALLERY-STARTUP-005S'), true);
-  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)'), true);
+  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|FTC-MBID-039|mobile continuous gallery pinch)'), true);
   assert.equal(calls[16].args.includes('--grep=FTC-GALLERY-NAV-036'), true);
   assert.equal(calls[17].args.includes('--grep=FTC-GALLERY-STARTUP-005T'), true);
   assert.equal(calls[18].args.includes('--grep=FTC-UTIL-PROBLEMS-010'), true);
-  assert.equal(calls[19].args.includes('--grep=FTC-OPS-014'), true);
-  assert.equal(calls[20].args.includes('--grep=FTC-OPS-015'), true);
-  assert.equal(calls[21].args.includes('--grep=FTC-OPS-016'), true);
-  assert.equal(calls[22].args.includes('--grep=FTC-OPS-017'), true);
-  assert.equal(calls[23].args.includes('--grep=FTC-OPS-003(C|E)'), true);
-  assert.equal(calls[27].args.includes('--grep=FTC-NOTIFICATIONS-001P'), true);
+  assert.equal(calls[20].args.includes('--grep=FTC-OPS-014'), true);
+  assert.equal(calls[21].args.includes('--grep=FTC-OPS-015'), true);
+  assert.equal(calls[22].args.includes('--grep=FTC-OPS-016'), true);
+  assert.equal(calls[23].args.includes('--grep=FTC-OPS-017'), true);
+  assert.equal(calls[24].args.includes('--grep=FTC-OPS-003(C|E)'), true);
+  assert.equal(calls[28].args.includes('--grep=FTC-NOTIFICATIONS-001P'), true);
 });
 
 test('resolvePerformanceAttemptStatus rejects a false-zero child status when Playwright reported a failed test', () => {
@@ -3225,12 +3238,12 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 37);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }
-  assert.equal(calls[23].options.env.PLAYWRIGHT_PORT, '4178');
-  assert.equal(calls[23].args.includes('--timeout=240000'), true);
+  assert.equal(calls[24].options.env.PLAYWRIGHT_PORT, '4178');
+  assert.equal(calls[24].args.includes('--timeout=240000'), true);
 });
 
 test('a production-calibration target refuses the standard synthetic library', () => {
@@ -3492,13 +3505,18 @@ test('the runner keeps the cloner login out of every child environment', () => {
 // run's report.json, since the job log masks one word of four titles. The runner attributes a test to a target by its
 // registered cases (listTargetCasePatterns); a test no target claims, or a case with no result, fails the attempt.
 const ATTRIBUTION_FIXTURE = path.join(__dirname, '..', 'fixtures', 'performance-attribution', 'artist-tree-scroll-navigation-51261695357.txt');
-const FOREIGN_TEST_LINE = '  ok 28 [synthetic-large-library] › tests\\e2e\\syntheticLargeLibrary\\searchBrowse.spec.js:20:3 › '
+// The two cases registered after that run, as the same reporter prints a case of that file.
+const LATER_CASE_LINES = [
+  ['ok 28', '231:3', 'FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before › desktop Cards follow the wheel alone while rows first drawn above the view take their real height'],
+  ['ok 29', '257:3', 'FTC-MBID-039 synthetic-large gallery dragged up through rows not drawn before › phone Cards follow the finger alone while rows first drawn above the view take their real height'],
+].map(([status, at, title]) => `  ${status} [synthetic-large-library] › tests\\e2e\\syntheticLargeLibrary\\galleryNativeScrollStability.spec.js:${at} › ${title} (9.0s)`);
+const FOREIGN_TEST_LINE = '  ok 30 [synthetic-large-library] › tests\\e2e\\syntheticLargeLibrary\\searchBrowse.spec.js:20:3 › '
   + 'FTC-GALLERY-STARTUP-005R synthetic-large direct search browse › Search UI reports direct library_browse telemetry and timing (4.7s)';
 const NAV_052 = 'FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows › a deep tree scrolls, selects and reloads by window without reading the whole tree';
 
 function realAttributionTests(extra = [], without = []) {
   const { parsePlaywrightListResults } = require('../../scripts/playwright-terminal-summary.cjs')._private;
-  const lines = fs.readFileSync(ATTRIBUTION_FIXTURE, 'utf8').split(/\r?\n/)
+  const lines = [...fs.readFileSync(ATTRIBUTION_FIXTURE, 'utf8').split(/\r?\n/), ...LATER_CASE_LINES]
     .filter((line) => line && !without.some((title) => line.includes(title)));
   return parsePlaywrightListResults([...lines, ...extra].join('\n'));
 }
@@ -3506,9 +3524,9 @@ function realAttributionTests(extra = [], without = []) {
 test('a real report of artist-tree-scroll-navigation attributes each of its registered cases once, and nothing else', () => {
   const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
   const tests = realAttributionTests();
-  assert.equal(tests.length, 27);
+  assert.equal(tests.length, 29);
   const registered = listRegisteredCases().filter((entry) => entry.target === 'artist-tree-scroll-navigation');
-  assert.equal(registered.length, 27);
+  assert.equal(registered.length, 29);
   for (const entry of registered) {
     assert.equal(tests.filter((result) => _private.titleMatchesPatterns(result.fullName, [entry.case])).length, 1, entry.case);
   }
@@ -3519,7 +3537,7 @@ test('a real report of artist-tree-scroll-navigation attributes each of its regi
 
 test('a test that ran and no target claims fails the attempt by name and file, whether it passed or failed', () => {
   const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
-  const tests = realAttributionTests([FOREIGN_TEST_LINE, FOREIGN_TEST_LINE.replace('  ok 28', '  x 29')]);
+  const tests = realAttributionTests([FOREIGN_TEST_LINE, FOREIGN_TEST_LINE.replace('  ok 30', '  x 31')]);
   const finalized = { reporterFinalized: true, processStatus: 0, structuredStatus: 'passed' };
   const record = _private.createAttemptRecord(target, 1, 0, null, tests, finalized);
   // Without the foreign test the same run passes: attribution alone fails it.
@@ -3602,4 +3620,59 @@ test('a hard ceiling in a serial block keeps its name when the cases after it ha
   assert.deepEqual(_private.classifyPerformanceAttempt({ ...complete, unattributedTests: [{ file: 'x.spec.js', title: 'x', status: 'passed' }] }, 'ci'), {
     outcome: 'failed', eligibleForRecovery: false, failureCategory: 'timing-hard-ceiling', attributionFailures: ['unattributed-test'],
   });
+});
+
+const settledEnv = {
+  PLAYWRIGHT_PYTHON: 'python',
+  DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+};
+
+test('a measured attempt on the ready state asks whether any one-time pass is pending, before it starts', () => {
+  const calls = [];
+  const spawnSync = (command, args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+  );
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0][0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py')));
+  assert.ok(calls[0].includes('--mode=one-time-passes'));
+  assert.ok(calls[0].includes(`--database-url=${settledEnv.DATABASE_MIGRATOR_URL}`));
+  assert.ok(!calls[0].some((arg) => arg.startsWith('--cloner-url')), 'the check never receives the cloner login');
+});
+
+test('a pending one-time pass fails the attempt before any measure and names the pass', () => {
+  const report = { golden_image: 'one-time-passes', pending_in_image: ['empty_album_retirement', 'grouping:carry'] };
+  const spawnSync = () => ({ status: 1, stdout: `noise\n${JSON.stringify(report)}\n`, stderr: '' });
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+    ),
+    /notification-history would run beside one-time passes still pending in its ready state: empty_album_retirement, grouping:carry/,
+  );
+});
+
+test('the pending-pass check needs its interpreter and database, and never passes without them', () => {
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['search-browse'] }, {}, () => assert.fail('no check without them'),
+    ),
+    /search-browse cannot check its one-time passes: PLAYWRIGHT_PYTHON and DATABASE_MIGRATOR_URL are required/,
+  );
+});
+
+test('the cold start and targets with a fixture of their own are not asked: their first start runs the passes', () => {
+  const spawnSync = () => assert.fail('no check');
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] }, settledEnv, spawnSync,
+  );
+  _private.assertOneTimePassesSettled({ aliasNames: ['own-fixture'] }, settledEnv, spawnSync);
+});
+
+test('every performance attempt checks its one-time passes after its state is restored and before it runs', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-performance-playwright.cjs'), 'utf8');
+  const attempt = source.slice(source.indexOf('function runPerformanceAttempt('));
+  const restored = attempt.indexOf('reloadPreloadedFixtureForAttempt(target, attemptEnv)');
+  const checked = attempt.indexOf('assertOneTimePassesSettled(target, attemptEnv)');
+  const started = attempt.indexOf('resolvePlaywrightLastRunPath(attemptRunnerArgs)');
+  assert.ok(restored > 0 && checked > restored && started > checked);
 });

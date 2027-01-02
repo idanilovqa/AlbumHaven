@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 
 export class SettingsIntegrations {
@@ -19,6 +19,8 @@ export class SettingsIntegrations {
     this.searchEmpty = page.locator('[data-integration-search-empty]');
     this.playbackStatistics = this.detail.getByRole('heading', { name: 'Playback statistics', exact: true });
     this.importButton = this.detail.getByRole('button', { name: 'Import', exact: true });
+    this.playlistImport = page.getByRole('dialog', { name: 'Import playlist', exact: true });
+    this.playlistImportNotFound = this.playlistImport.locator('summary');
     this.foobarDatabase = this.detail.getByRole('textbox', { name: 'Database', exact: true });
     this.foobarStatistics = this.detail.getByRole('textbox', { name: 'Playback statistics', exact: true });
     this.instructions = this.detail.getByRole('button', { name: 'Setup instructions' });
@@ -29,9 +31,9 @@ export class SettingsIntegrations {
   }
   navigation(label) { return this.page.locator('[data-utility-integration-key]').filter({ hasText: new RegExp(`^${label}$`, 'u') }); }
   async openNavigationSection(label) {
-    // A phone shows the button a moment after the page opens; asked too early, its hidden list would be clicked.
-    await expect(this.mobileSubsectionButton.or(this.navigation(label)).filter({ visible: true }).first()).toBeVisible();
-    if (await this.mobileSubsectionButton.isVisible()) {
+    // The app shows its phone layout up to 900 px. The width decides here, not whether the button is visible yet:
+    // the button appears only once the section's list is drawn, and the hidden list entry can never be clicked.
+    if (this.page.viewportSize().width <= 900) {
       await this.mobileSubsectionButton.click();
       await expect(this.mobileSubsectionMenu).toBeVisible();
       await this.mobileSubsectionMenu.getByRole('button', { name: label, exact: true }).click();
@@ -39,6 +41,11 @@ export class SettingsIntegrations {
     } else {
       await this.navigation(label).click();
     }
+  }
+  async choosePlaylist(name, text) {
+    const chooser = this.page.waitForEvent('filechooser');
+    await this.importButton.click();
+    await (await chooser).setFiles({ name, mimeType: 'audio/x-mpegurl', buffer: Buffer.from(text) });
   }
   async isRetainedField(handle) {
     // parity-check: allow-read-only-measurement-evaluate -- search must retain the actual unsaved input, not mount a lookalike

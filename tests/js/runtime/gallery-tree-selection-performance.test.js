@@ -7,6 +7,7 @@ const responseStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_ap
 const alertComponentsPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'alert-components.js');
 const albumArtboxPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'album-artbox.js');
 const galleryCardComponentPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-card-component.js');
+const galleryAlbumTypesPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-album-types.js');
 const galleryMainStatePath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-state.js');
 const galleryMainInteractionsPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js');
 const galleryMainComponentsPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-components.js');
@@ -17,6 +18,7 @@ const helperSources = [
   { path: alertComponentsPath, source: fs.readFileSync(alertComponentsPath, 'utf8') },
   { path: albumArtboxPath, source: fs.readFileSync(albumArtboxPath, 'utf8') },
   { path: galleryCardComponentPath, source: fs.readFileSync(galleryCardComponentPath, 'utf8') },
+  { path: galleryAlbumTypesPath, source: fs.readFileSync(galleryAlbumTypesPath, 'utf8') },
   { path: galleryMainStatePath, source: fs.readFileSync(galleryMainStatePath, 'utf8') },
   { path: galleryMainInteractionsPath, source: fs.readFileSync(galleryMainInteractionsPath, 'utf8') },
   { path: galleryMainComponentsPath, source: fs.readFileSync(galleryMainComponentsPath, 'utf8') },

@@ -23,10 +23,12 @@ _DEFAULTS = {
     "shellLayoutPreferences": {"contextualPaneWidthPx": 320, "infoDrawerWidthPx": 360, "artistTreeFolded": None},
     "combineSimilarArtists": {},
     "gallerySources": {"main_library": True, "new_arrivals": True, "hoard": True},
+    "familyAllAlbums": False,
     "albumOpenMode": "modal",
     "trackTableField": "rating",
     "compactPlayerMode": "expanded",
     "playerAppearance": {"seekbarMode": "default", "waveformFillColor": "#dadde2", "waveformEdgeColor": "#494950"},
+    "seriesTreeCollapsedGroups": {"series": False, "featured_in": False},
 }
 
 
@@ -68,6 +70,12 @@ def saved_gallery_categories(layout_context: Mapping[str, object], profile: str)
         return []
     active = [source for source in _SOURCE_ORDER if saved.get(source) is not False]
     return active if 0 < len(active) < len(_SOURCE_ORDER) else []
+
+
+def saved_family_all_albums(layout_context: Mapping[str, object], profile: str) -> bool:
+    """Whether the account chose, for this profile, to see every album of an artist's family."""
+    profiles = layout_context.get("profiles")
+    return isinstance(profiles, Mapping) and (profiles.get(profile) or {}).get("familyAllAlbums") is True
 
 
 def _choice(value: object, allowed: tuple[str, ...]) -> str:
@@ -128,12 +136,21 @@ def normalize_changes(value: object) -> dict[str, object]:
             if any(type(setting) is not bool for setting in item.values()):
                 raise ValueError("Invalid source preferences.")
             result[key] = dict(item)
+        elif key == "familyAllAlbums":
+            if type(candidate) is not bool:
+                raise ValueError("Invalid family albums preference.")
+            result[key] = candidate
         elif key == "albumOpenMode":
             result[key] = _choice(candidate, ("modal", "page"))
         elif key == "trackTableField":
             result[key] = _choice(candidate, ("plays", "rating", "none"))
         elif key == "compactPlayerMode":
             result[key] = _choice(candidate, ("compact", "expanded"))
+        elif key == "seriesTreeCollapsedGroups":
+            item = _object(candidate, set(_DEFAULTS[key]))
+            if any(type(setting) is not bool for setting in item.values()):
+                raise ValueError("Invalid series tree preferences.")
+            result[key] = dict(item)
         elif key == "playerAppearance":
             item = _object(candidate, set(_DEFAULTS[key]))
             if any(not isinstance(item[name], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", item[name])
@@ -169,9 +186,13 @@ class PostgresClientLayoutPreferences:
             ).fetchall()
         for row in rows:
             profile = normalize_profile(row["client_profile"])
-            saved = row["preferences"]
-            if saved:
-                profiles[profile].update(normalize_changes(saved))
+            for family, value in (row["preferences"] or {}).items():
+                # One family at a time: a family this build does not know (saved by a newer
+                # build) or no longer accepts keeps its default instead of failing the load.
+                try:
+                    profiles[profile].update(normalize_changes({family: value}))
+                except ValueError:
+                    continue
         return profiles
 
     def save_changes(self, *, account_id: int, profile: str, changes: object) -> dict[str, object]:

@@ -268,13 +268,6 @@ const state = {
       requestGeneration: 0,
       followToken: 0,
     },
-    localPlaylistImport: {
-      selectedFile: null,
-      selectedFileName: '',
-      analyzeBusy: false,
-      error: '',
-      lastAnalysis: null,
-    },
     integrationDrafts: {
       lastfm: {
         username: '',
@@ -409,6 +402,7 @@ const state = {
       collectionName: '',
       taskId: '',
       remoteCover: null,
+      coverCheck: null,
       localCovers: [],
       pastedImages: [],
       manualImageAttachments: [],
@@ -598,6 +592,17 @@ function holdSearchPendingRail(searching) {
   }
 }
 
+// The Series mode's tree (the tree switches, the gallery stays).
+function renderSeriesSidebar(el, view) {
+  const html = buildSeriesSidebarHtml(view);
+  if (el.dataset.sidebarStructureSignature !== html) {
+    el.innerHTML = html;
+    // The artist tree rebuilds from scratch when it returns.
+    el.dataset.sidebarStructureSignature = html;
+    el.albumHavenSidebarVirtualWindow = null;
+  }
+}
+
 function renderSidebar() {
   const el = document.getElementById('sidebar-list');
   const v = state.view;
@@ -613,6 +618,16 @@ function renderSidebar() {
         && el.dataset.customCollectionsSearch !== customCollectionCatalogUrl().search) {
       void setLibraryNavigationMode('custom-collections');
     }
+    return;
+  }
+  if (Object.hasOwn(SAVED_LIST_KINDS, state.ui.libraryNavigationMode)) {
+    renderSavedListNavigation(state.ui.libraryNavigationMode);
+    if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
+    return;
+  }
+  if (state.ui.libraryNavigationMode === 'series') {
+    renderSeriesSidebar(el, v);
+    if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
     return;
   }
   const sidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride) ? state.gallery.sidebarArtistsOverride : null;
@@ -631,12 +646,13 @@ function renderSidebar() {
     pendingSidebarSelectedArtist
     || Boolean(state.ui.pendingSidebarAllArtistsActive)
   );
-  // A scan page, library-wide Loose Tracks or a collection page is the page: no Artists tree row is the current
+  // A scan page, library-wide Loose Tracks, a collection page or an Album Top is the page: no Artists tree row is the current
   // selection. Derived from the page, never stored (audit 2026-11-18).
   const selectionSuppressed = Boolean(
     state.ui.scanPageReturnContext
     || state.ui.looseTracksNavigationActive
-    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen()),
+    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen())
+    || (!usePendingSidebarSelection && typeof resolveViewAlbumTop === 'function' && resolveViewAlbumTop(v)),
   );
   const effectiveView = selectionSuppressed
     ? {
@@ -648,20 +664,12 @@ function renderSidebar() {
     ? {
       ...v,
       selected_artist: pendingSidebarSelectedArtist,
+      // The pending tap leaves any series gallery, so the tree marks what was tapped at once.
+      selected_series: '',
       all_artists_active: Boolean(state.ui.pendingSidebarAllArtistsActive),
     }
     : v;
-  const effectiveSurface = typeof resolveViewSurface === 'function'
-    ? resolveViewSurface(effectiveView)
-    : String(effectiveView?.surface?.active || '').trim().toLowerCase();
-  const effectiveAllArtistsActive = Boolean(
-    !selectionSuppressed
-    && effectiveSurface === 'albums'
-    && (
-      effectiveView.all_artists_active
-      || (!String(effectiveView.query || '').trim() && !String(effectiveView.selected_artist || '').trim())
-    )
-  );
+  const effectiveAllArtistsActive = !selectionSuppressed && isAllArtistsViewShown(effectiveView);
   const scrollContainer = resolveSidebarScrollContainer(el);
   if (!el.albumHavenSidebarVirtualWindow && !effectiveAllArtistsActive) {
     // Keep the initial selection pending when startup has only a sidebar subset.

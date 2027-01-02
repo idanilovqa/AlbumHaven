@@ -24,9 +24,6 @@ def test_refresh_relation_views_in_state_updates_progress_and_completion(monkeyp
         progress_callback(1, 2, "Building Artist Family", "local")
         return {
             "artists": ["Mono"],
-            "family_to_artists": {"Mono": ["Mono"]},
-            "folder_related": {},
-            "sidebar_families": ["Mono"],
         }
 
     monkeypatch.setattr(relation_state, "build_relation_views", fake_build_relation_views)
@@ -39,7 +36,7 @@ def test_refresh_relation_views_in_state_updates_progress_and_completion(monkeyp
     assert library_state["relations_in_progress"] is False
     assert library_state["relations_processed"] == 2
     assert library_state["relations_total"] == 2
-    assert library_state["relations_phase"] == "Artist Family ready"
+    assert library_state["relations_phase"] == "Artist names ready"
     assert library_state["relations_source"] == "local"
     assert library_state["relations_last_built"] > 0
 
@@ -49,17 +46,17 @@ def test_ensure_relation_views_refreshes_only_when_missing(monkeypatch):
 
     def fake_refresh(library_state, config):
         refresh_calls.append((library_state, config))
-        library_state["relation_views"] = {"artists": ["Mono"], "folder_related": {"Mono": {"Broadcast"}}}
+        library_state["relation_views"] = {"artists": ["Mono"], "canonical_to_aliases": {"Mono": ["Mono"]}}
         return library_state["relation_views"]
 
     monkeypatch.setattr(relation_state, "refresh_relation_views_in_state", fake_refresh)
 
     empty_state = {"albums": [], "relation_views": {}}
     missing_views_state = {"albums": [SimpleNamespace(key="album-1")], "relation_views": {}}
-    partial_views_state = {"albums": [SimpleNamespace(key="album-1")], "relation_views": {"artists": ["Mono"], "folder_related": {}}}
+    partial_views_state = {"albums": [SimpleNamespace(key="album-1")], "relation_views": {"artists": ["Mono"]}}
     existing_views_state = {
         "albums": [SimpleNamespace(key="album-1")],
-        "relation_views": {"artists": ["Mono"], "folder_related": {"Mono": {"Broadcast"}}},
+        "relation_views": {"artists": ["Mono"], "canonical_to_aliases": {"Mono": ["Mono"]}},
     }
 
     assert relation_state.ensure_relation_views(empty_state, {"APP_NAME": "Album Haven"}) is False
@@ -75,7 +72,4 @@ def test_ensure_relation_views_refreshes_only_when_missing(monkeypatch):
 def test_empty_relation_views_matches_default_shape():
     assert relation_state.empty_relation_views() == {
         "artists": [],
-        "family_to_artists": {},
-        "folder_related": {},
-        "sidebar_families": [],
     }

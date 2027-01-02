@@ -1,5 +1,5 @@
-import { expect } from '@playwright/test';
-import { acknowledgeSavedNotification, deliverSavedNotificationThroughStatus } from '../helpers/savedNotificationDelivery.js';
+import { expect } from '../helpers/clockExpect.js';
+import { acknowledgeSavedNotification, confirmTimedSavedNotification } from '../helpers/savedNotificationDelivery.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
 
 const TAG_EDIT_RUNNING_MESSAGE = /^Updating \d+ tracks? in “.+”\.$/u;
@@ -83,8 +83,8 @@ export class TagEditorActions {
     // Owner rule (2026-11-29): the rarity asks first and clears the tracks' Album tags; they become loose.
     await this.setException('Non-album rarity', { albumRule: 'confirm' });
     await this.applyAndWaitForSavedFiles({
-      savedNotificationDelivery: 'status-page',
-      beforeSavedNotification: () => trackModalActions.close(),
+      savedNotificationDelivery: 'where-shown',
+      afterSavedNotification: () => trackModalActions.close(),
     });
     await galleryActions.expectAlbumAbsentFromSettledGallery({ artist, album, query: '' });
     return trackCount;
@@ -501,6 +501,12 @@ export class TagEditorActions {
     await expect(this.tagEditor.trackNameInput).toHaveValue(expectedTrackName);
   }
 
+  // The Genre field shows the tag's own spelling, and no style changes its capitals.
+  async expectGenreShownAs(genre) {
+    await expect(this.tagEditor.genreInput).toHaveValue(genre);
+    await expect(this.tagEditor.genreInput).toHaveCSS('text-transform', 'none');
+  }
+
   async setGenre(genre) {
     const expectedGenre = String(genre || '').trim();
     if (!expectedGenre) {
@@ -517,6 +523,11 @@ export class TagEditorActions {
     }
     await this.tagEditor.yearInput.fill(expectedYear);
     await expect(this.tagEditor.yearInput).toHaveValue(expectedYear);
+  }
+
+  async setAlbumRating(rating) {
+    await this.tagEditor.albumRatingInput.fill(String(rating));
+    await expect(this.tagEditor.albumRatingInput).toHaveValue(String(rating));
   }
 
   async setAlbumType(albumType) {
@@ -819,6 +830,35 @@ export class TagEditorActions {
     return { alertText, payload, status: response.status() };
   }
 
+  // Applies the edit and waits for the alert it ends with: its severity (the on-page alert's
+  // data-on-page-alert) and its exact text. beforeConfirm runs with the confirm dialog open.
+  async applyAndWaitForEditAlert({ severity, message, beforeConfirm, timeout = 60000 }) {
+    const editResponsePromise = this.tagEditor.page.waitForResponse((response) => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/edit-tags'
+    ), { timeout });
+    await this.tagEditor.applyButton.click();
+    await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+    if (typeof beforeConfirm === 'function') await beforeConfirm();
+    await this.tagEditor.confirmButton.click();
+    const response = await editResponsePromise;
+    const payload = await response.json();
+    await expect(this.tagEditor.repairAlertMessage).toHaveText(message, { timeout });
+    await expect(this.tagEditor.repairAlertSeverity).toHaveAttribute('data-on-page-alert', severity, { timeout });
+    return { payload, status: response.status() };
+  }
+
+  // Confirms a save the server never answers (beforeConfirm takes the device off the network): the editor closes and
+  // the save is kept on the device, which the toast says.
+  async applyWithoutServerAnswer({ beforeConfirm, timeout = 60000 }) {
+    await this.tagEditor.applyButton.click();
+    await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+    await beforeConfirm();
+    await this.tagEditor.confirmButton.click();
+    await expect(this.tagEditor.keptSaveNotice).toBeVisible({ timeout });
+    await expect(this.tagEditor.overlay).toBeHidden({ timeout });
+  }
+
   async readFailureAlertPresentation() {
     const selectors = {
       link: this.tagEditor.repairAlertLogHistorySelector,
@@ -958,9 +998,22 @@ export class TagEditorActions {
     };
   }
 
+  // Apply for an album a CUE sheet plays: saved without the confirm of a file album, the editor staying open.
+  async applyCueTagsAndWaitForSave({ timeout = 60000 } = {}) {
+    const saved = this.tagEditor.page.waitForResponse((response) => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/cue-corrections'
+    ), { timeout });
+    await this.tagEditor.applyButton.click();
+    const response = await saved;
+    expect(await response.json(), 'the CUE album is saved').toMatchObject({ ok: true });
+    await expect(this.tagEditor.cueAlert).not.toContainText('CUE change not applied');
+    await expect(this.tagEditor.applyButton).toBeDisabled({ timeout });
+  }
+
   async applyAndWaitForSavedFiles(options = {}) {
     const timeout = options.timeout || 60000;
-    if (options.savedNotificationDelivery && !['current-view', 'status-page'].includes(options.savedNotificationDelivery)) {
+    if (options.savedNotificationDelivery && !['current-view', 'where-shown'].includes(options.savedNotificationDelivery)) {
       throw new Error('Unknown saved notification delivery flow');
     }
     if (options.savedNotificationDelivery && options.terminalAlertDismissalTimeout) {
@@ -998,8 +1051,10 @@ export class TagEditorActions {
         response.request().method() === 'POST'
         && new URL(response.url()).pathname === '/utilities/edit-tags'
       ), { timeout });
-      await this.tagEditor.applyButton.click();
-      await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+      // A MusicBrainz question (rows 7–8, row 11) is answered by its own button in place of the plain confirm;
+      // ``alreadyApplied`` answers a question already on screen.
+      if (options.alreadyApplied !== true) await this.tagEditor.applyButton.click();
+      await expect(options.confirmButton || this.tagEditor.confirmDialog).toBeVisible({ timeout });
       if (options.expectNonAlbumRarityWarning === true) {
         await expect(this.tagEditor.nonAlbumRarityWarningText).toHaveText(
           'Applying non-album rarity exception to this track will remove it from the album. You sure?',
@@ -1013,12 +1068,10 @@ export class TagEditorActions {
           );
         }
       }
-      if (options.savedNotificationDelivery === 'status-page') {
-        savedNotificationPresentations = await this.tagEditor.recordRepairAlertPresentations({
-          surfaceSelector: '#library-loader',
-        });
+      if (options.savedNotificationDelivery === 'where-shown') {
+        savedNotificationPresentations = await this.tagEditor.recordRepairAlertPresentations();
       }
-      await this.tagEditor.confirmButton.click();
+      await (options.confirmButton || this.tagEditor.confirmButton).click();
       const response = await editResponsePromise;
       const payload = await response.json();
       if (!response.ok() || payload?.ok !== true) {
@@ -1066,17 +1119,13 @@ export class TagEditorActions {
       const deliveredCompletionMessage = responseTaskCompleted
         ? String(await this.tagEditor.repairAlertMessage.textContent() || '').trim()
         : expectedCompletionMessage;
-      if (options.savedNotificationDelivery === 'status-page') {
-        const presentations = savedNotificationPresentations;
-        savedNotificationPresentations = null;
-        await deliverSavedNotificationThroughStatus(this.tagEditor,
-          deliveredCompletionMessage,
-          {
-            timeout,
-            autoDismisses: responseTaskCompleted,
-            beforeNavigation: options.beforeSavedNotification,
-            presentations,
-          });
+      if (options.savedNotificationDelivery === 'where-shown') {
+        await confirmTimedSavedNotification(this.tagEditor, savedNotificationPresentations,
+          deliveredCompletionMessage, { timeout });
+        await expect(this.tagEditor.overlay).toBeHidden({ timeout });
+        await expect(this.tagEditor.confirmOverlay).toBeHidden({ timeout });
+        await this.tagEditor.waitForPostSaveViewRequestFinished({ timeout });
+        await options.afterSavedNotification?.();
       } else if (options.savedNotificationDelivery === 'current-view') {
         await acknowledgeSavedNotification(this.tagEditor,
           deliveredCompletionMessage, { timeout });

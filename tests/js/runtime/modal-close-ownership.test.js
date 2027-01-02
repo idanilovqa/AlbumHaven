@@ -17,7 +17,7 @@ for (const [kind, source, attach, getter, close] of [
     const overlay = node(), button = node();
     let traversals = 0;
     const context = vm.createContext({
-      document: { addEventListener() {} },
+      document: { addEventListener() {}, getElementById: () => null },
       [getter]: () => ({ overlay, close: button }),
       bindOverlayPointerOrigin() {},
       overlayClickStartedOnOverlay: (owner, event) => event.target === owner,

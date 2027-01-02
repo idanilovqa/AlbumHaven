@@ -6,9 +6,6 @@ from pathlib import Path
 from music_app.services.foobar_integrations import resolve_foobar_reference_asset
 
 
-MAX_LOCAL_PLAYLIST_ANALYZE_BYTES = 2 * 1024 * 1024
-
-
 def build_foobar_asset_url(asset_key: str, download: bool) -> str:
     suffix = "?download=1" if download else ""
     return f"/utilities/integrations/foobar/assets/{asset_key}{suffix}"

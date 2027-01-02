@@ -1,3 +1,5 @@
+import { expect } from '../helpers/clockExpect.js';
+import { waitForState } from '../helpers/clockScope.js';
 import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 
 export class ArtistFamilyActions {
@@ -140,7 +142,7 @@ export class ArtistFamilyActions {
   }
 
   async waitForHidden(options = {}) {
-    await this.artistFamily.box.waitFor({
+    await waitForState(this.artistFamily.box, {
       state: 'hidden',
       timeout: options.timeout || 30000,
     });
@@ -192,16 +194,28 @@ export class ArtistFamilyActions {
     return { before, after };
   }
 
-  async readCombineHoverState() {
-    const control = this.artistFamily.combineSwitch;
-    await this.artistFamily.header.hover();
-    await this.artistFamily.page.waitForTimeout(200);
-    const before = await this.artistFamily.readCombineInteractionState();
-    await control.hover();
-    await this.artistFamily.page.waitForTimeout(200);
-    const after = await this.artistFamily.readCombineInteractionState();
-    await this.artistFamily.header.hover();
-    return { before, after };
+  // A switch row never fills: not at rest, under the pointer or pressed. Each press is let go over the header, so it
+  // changes no choice.
+  async expectSwitchRowsWithoutFill() {
+    const { header, page, switches } = this.artistFamily;
+    await expect(switches).toHaveCount(2);
+    for (const control of await switches.all()) {
+      const read = async () => {
+        await page.waitForTimeout(200);
+        return this.artistFamily.readSwitchRowPaint(control);
+      };
+      await header.hover();
+      const before = await read();
+      const plain = { backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', checked: before.checked };
+      expect(before).toEqual({ ...plain, hovered: false, pressed: false });
+      await control.hover();
+      expect(await read()).toEqual({ ...plain, hovered: true, pressed: false });
+      await page.mouse.down();
+      expect(await read()).toEqual({ ...plain, hovered: true, pressed: true });
+      await header.hover();
+      await page.mouse.up();
+      expect(await read()).toEqual(before);
+    }
   }
 
   async dragAcrossChips(sourceName, targetName) {
@@ -221,7 +235,7 @@ export class ArtistFamilyActions {
 
   async selectOnlyChipByName(name, options = {}) {
     await this.expand(options);
-    await this.artistFamily.chipByName(name).waitFor({
+    await waitForState(this.artistFamily.chipByName(name), {
       state: 'visible', timeout: options.timeout || 30000,
     });
     const labels = (await this.readChipTexts())

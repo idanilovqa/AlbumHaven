@@ -28,9 +28,20 @@ def sanitized_artwork(path: Path, *, max_edge: int = _MAX_EDGE, image_format: st
     [max_edge] bounds the longer side; JPEG output drops transparency. Raises HTTP 404 for
     anything that is not a bounded supported image, naming no path.
     """
+    return scaled_artwork(read_artwork(path), max_edge=max_edge, image_format=image_format)
+
+
+def read_artwork(path: Path) -> bytes:
+    """The image file's bytes, up to one more than ``scaled_artwork`` accepts; HTTP 404 when unreadable."""
     try:
         with path.open("rb") as source:
-            payload = source.read(_MAX_INPUT_BYTES + 1)
+            return source.read(_MAX_INPUT_BYTES + 1)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="Artwork not found.") from None
+
+
+def scaled_artwork(payload: bytes, *, max_edge: int = _MAX_EDGE, image_format: str = "PNG") -> bytes:
+    try:
         if len(payload) > _MAX_INPUT_BYTES:
             raise ValueError("Artwork exceeds the image limit.")
         with Image.open(BytesIO(payload)) as image:

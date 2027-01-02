@@ -6,6 +6,7 @@
   menu.className = 'album-card-context-menu';
   menu.hidden = true;
   menu.innerHTML = '';
+  installSendToList(menu, hideAlbumCardContextMenu);
   document.body.appendChild(menu);
   return menu;
 }
@@ -15,15 +16,29 @@ const POINTER_MENU_EDGE_MARGIN_PX = 8;
 // A menu opened at the pointer shows whole inside the area above the persistent player: near the
 // bottom (or right) edge it opens above (or left of) the pointer instead, and is clamped on screen.
 // Call it once the menu is shown with its final items, so its own size is measured.
+// The lowest a pointer menu may reach: the player bar's top, or the window's bottom without one. `rect` (the menu's
+// own box) stands in where the window reports no height; a caller without one gets no limit there.
+function pointerMenuBottomLimit(rect) {
+  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
+  const viewportBottom = Number(window.innerHeight) || (rect ? rect.bottom : Infinity);
+  return Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
+    - POINTER_MENU_EDGE_MARGIN_PX;
+}
+
+// Entries added to an open menu make it taller: it moves up by what no longer fits, and stays where it is otherwise.
+function refitPointerMenu(menu) {
+  const rect = menu.getBoundingClientRect?.();
+  if (!rect || typeof window === 'undefined') return;
+  const overflow = rect.bottom - pointerMenuBottomLimit(rect);
+  if (overflow > 0) menu.style.top = `${Math.max(POINTER_MENU_EDGE_MARGIN_PX, rect.top - overflow)}px`;
+}
+
 function placePointerMenu(menu, x, y) {
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
   const rect = menu.getBoundingClientRect?.();
   if (!rect || typeof window === 'undefined') return;
-  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
-  const viewportBottom = Number(window.innerHeight) || rect.bottom;
-  const bottomLimit = Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
-    - POINTER_MENU_EDGE_MARGIN_PX;
+  const bottomLimit = pointerMenuBottomLimit(rect);
   const rightLimit = (Number(window.innerWidth) || rect.right) - POINTER_MENU_EDGE_MARGIN_PX;
   const clamp = (value, max) => Math.max(POINTER_MENU_EDGE_MARGIN_PX, Math.min(value, max));
   const left = x + rect.width > rightLimit ? x - rect.width : x;
@@ -35,15 +50,17 @@ function placePointerMenu(menu, x, y) {
 // A scroll event arrives in the frame after its scroll: a card scrolled into view and right-clicked at once
 // reports that scroll only once its menu is open. The menu remembers where the page and every scroller under
 // the pointer stood when it opened, and a scroll closes it only when one of them has really moved since.
-function recordPointerMenuScrollOrigin(menu, x, y) {
+function recordPointerMenuScrollOrigin(menu, x, y, under = document.elementFromPoint?.(x, y)) {
   const origin = new Map();
   const record = (element) => { if (element) origin.set(element, [element.scrollTop, element.scrollLeft]); };
-  for (let element = document.elementFromPoint?.(x, y); element; element = element.parentElement) record(element);
+  for (let element = under; element; element = element.parentElement) record(element);
   record(document.scrollingElement);
   menu.scrollOrigin = origin;
 }
 
 function pointerMenuScrolledSinceOpen(menu, event) {
+  // A long list in the menu's own second layer scrolls inside it.
+  if (menu?.contains?.(event?.target)) return false;
   const target = event?.target === document ? document.scrollingElement : event?.target;
   const origin = menu?.scrollOrigin?.get(target);
   return !origin || origin[0] !== target.scrollTop || origin[1] !== target.scrollLeft;
@@ -51,8 +68,42 @@ function pointerMenuScrolledSinceOpen(menu, event) {
 
 function hideAlbumCardContextMenuOnScroll(event) {
   const menu = document.getElementById('album-card-context-menu');
-  if (menu && !menu.hidden && !pointerMenuScrolledSinceOpen(menu, event)) return;
+  // A long menu scrolls inside itself and stays.
+  if (menu && !menu.hidden && (menu.contains(event.target) || albumCardContextMenuAwaitsShift(menu)
+    || !pointerMenuScrolledSinceOpen(menu, event))) return;
   hideAlbumCardContextMenu();
+}
+
+// While the side bar's edge moves, the gallery refits its cards and scrolls to keep its place: those scrolls are the
+// page's, not the reader's, and the menu is judged once the gallery has settled.
+function albumCardContextMenuAwaitsShift(menu) {
+  return Boolean(menu.shiftCheck) || (typeof isArtistTreeShiftUnsettled === 'function' && isArtistTreeShiftUnsettled());
+}
+
+// A menu opened at the pointer has no trigger to follow. After a page shift it stays exactly where it is while its
+// card is still under the point it was opened at, and closes otherwise: one look, on the frame after the gallery
+// has drawn its settled layout, and none with no menu open. It also closes when that layout was put off (the look
+// would judge a gallery that moves again later) and when the move left the menu outside the window or over the
+// side bar.
+function settleAlbumCardContextMenuAfterShift() {
+  const menu = document.getElementById('album-card-context-menu');
+  if (!menu || menu.hidden || !menu.pointerOrigin || menu.shiftCheck) return;
+  menu.shiftCheck = requestAnimationFrame(() => {
+    menu.shiftCheck = 0;
+    if (menu.hidden || !menu.pointerOrigin) return;
+    const [x, y] = menu.pointerOrigin;
+    const key = menu.dataset.originCardKey;
+    const postponed = typeof isGallerySettlementPostponed === 'function' && isGallerySettlementPostponed();
+    const card = !postponed && key && (document.elementsFromPoint?.(x, y) || [])
+      .map((element) => element.closest?.('.album-card'))
+      .find((owner) => owner?.getAttribute('data-gallery-card-key') === key);
+    const box = card && menu.getBoundingClientRect();
+    const sideBarRight = card ? document.getElementById('shell-navigation-rail')?.getBoundingClientRect().right || 0 : 0;
+    const clear = box && box.left >= sideBarRight && box.top >= 0
+      && box.right <= window.innerWidth && box.bottom <= window.innerHeight;
+    if (clear) recordPointerMenuScrollOrigin(menu, x, y, card);
+    else hideAlbumCardContextMenu();
+  });
 }
 
 function hideAlbumCardContextMenu() {
@@ -64,19 +115,29 @@ function hideAlbumCardContextMenu() {
   menu.albumContext = null;
   menu.dataset.originCardKey = '';
   menu.scrollOrigin = null;
+  menu.pointerOrigin = null;
   if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu');
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
+// A phone has no right-click menus: its long press offers only "Go to artist".
+function hasAlbumCardContextMenu() {
+  return !isMobileClient() && !usesMobilePageLayout();
+}
+
 // The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
-function showAlbumCardContextMenu(x, y, album, card = null) {
-  if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
-  const menu = ensureAlbumCardContextMenu();
-  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
-  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
-  menu.dataset.albumKey = getAlbumIdentity(album);
-  menu.dataset.menuKind = 'album';
-  menu.albumContext = album || null;
+// D2 row 37: a phone's long press offers only "Go to artist", one entry per credited artist in the library
+// (the album artist when the credit names one artist). The desktop file and tag actions stay desktop-only.
+function buildAlbumGoToArtistItems(album) {
+  const credit = Array.isArray(album?.artist_credit_links) ? album.artist_credit_links.filter((part) => part?.artist) : [];
+  const albumArtist = String(album?.album_artist || '').trim();
+  const artists = credit.length ? credit.map((part) => [part.artist, part.name || part.artist])
+    : (albumArtist ? [[albumArtist, String(album.display_artist || albumArtist)]] : []);
+  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-go-to-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
+}
+
+// `sendEntries`: the album as what "Send to Album Top" sends.
+function buildAlbumDesktopMenuItems(album, sendEntries) {
   const albumKey = String(album?.key || '');
   const manualVersionLinks = state.view?.manual_version_links && typeof state.view.manual_version_links === 'object'
     ? state.view.manual_version_links
@@ -95,7 +156,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       : `Separate release: ${release.tabLabel || release.name || 'Version'}`;
     return `<button type="button" class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="${escapeHtml(release.key)}">${escapeHtml(label)}</button>`;
   });
-  menu.innerHTML = [
+  return [
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="open-explorer">Open in File Explorer</button>',
     `<button type="button" class="album-card-context-menu-item" data-album-card-action="edit-tags"${canEditTags ? '' : ' disabled aria-disabled="true"'}>Edit Tags</button>`,
     ...moveActions.map((item) => (
@@ -106,8 +167,27 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       ? '<button type="button" class="album-card-context-menu-item" data-album-card-action="mark-version">Mark as a version</button>'
       : '',
     ...separateItems,
-  ].join('');
+    sendToListItemHtml('album-tops', sendEntries),
+    // MusicBrainz Info stands last.
+    ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
+    ...(typeof buildAlbumMenuMusicBrainzInfoItems === 'function' ? buildAlbumMenuMusicBrainzInfoItems(album) : []),
+  ];
+}
+
+function showAlbumCardContextMenu(x, y, album, card = null) {
+  const sendEntries = albumEntries(album);
+  const items = hasAlbumCardContextMenu() ? buildAlbumDesktopMenuItems(album, sendEntries) : buildAlbumGoToArtistItems(album);
+  if (!items.length) { hideAlbumCardContextMenu(); return; }
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
+  menu.dataset.albumKey = getAlbumIdentity(album);
+  menu.dataset.menuKind = 'album';
+  menu.albumContext = album || null;
+  menu.sendEntries = sendEntries;
+  menu.innerHTML = items.join('');
   recordPointerMenuScrollOrigin(menu, x, y);
+  menu.pointerOrigin = [x, y];
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
@@ -135,12 +215,12 @@ function ensureArtistTreeContextMenu() {
   menu.id = 'artist-tree-context-menu';
   menu.className = 'album-card-context-menu';
   menu.hidden = true;
-  menu.innerHTML = '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>';
   document.body.appendChild(menu);
   return menu;
 }
 
-// Owner 2026-11-16: right-clicking selected Loose Tracks offers Edit Tags in the album-card menu.
+// Owner 2026-11-16: right-clicking selected Loose Tracks offers Edit Tags in the album-card menu. Owner 2026-12-28:
+// a song in any track table can be sent to a playlist from it.
 function ensureLooseTracksContextMenu() {
   let menu = document.getElementById('loose-tracks-context-menu');
   if (menu) return menu;
@@ -148,28 +228,46 @@ function ensureLooseTracksContextMenu() {
   menu.id = 'loose-tracks-context-menu';
   menu.className = 'album-card-context-menu';
   menu.hidden = true;
-  // The header Edit Tags button's own action, so both open the editor for the same selection.
-  menu.innerHTML = '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>';
+  installSendToList(menu, hideLooseTracksContextMenu);
   document.body.appendChild(menu);
   return menu;
 }
 
-function hideLooseTracksContextMenu() {
+function hideLooseTracksContextMenu(event) {
   const menu = document.getElementById('loose-tracks-context-menu');
-  if (!menu || menu.hidden) return;
+  if (!menu || menu.hidden || (event?.type === 'scroll' && !pointerMenuScrolledSinceOpen(menu, event))) return;
   menu.hidden = true;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
 function showLooseTracksContextMenu(event) {
   if (isMobileClient() || usesMobilePageLayout()) return false;
-  // Edit Tags shows in the header only for accounts allowed to edit; the menu follows it.
-  if (!document.querySelector('#non-album-modal [data-open-non-album-tag-editor="1"]')) return false;
-  const controller = nonAlbumTrackSelectionController;
-  const path = controller?.pathForRow?.(controller.rowFromEvent?.(event));
-  if (!path) return false;
-  if (!controller.getSelectedPaths().includes(path)) controller.sync([path]);
+  // A heart whose love differs from Last.fm opens its own note.
+  if (event.target?.closest?.('button[data-love-differs]')) return false;
+  let rows = [event.target?.closest?.('[data-track-row-path]')];
+  let canEdit = false;
+  let select = () => {};
+  if (!event.target?.closest?.('#track-modal')) {
+    // Edit Tags shows in the header only for accounts allowed to edit; the menu follows it.
+    canEdit = Boolean(document.querySelector('#non-album-modal [data-open-non-album-tag-editor="1"]'));
+    const controller = nonAlbumTrackSelectionController;
+    const path = controller?.pathForRow?.(controller.rowFromEvent?.(event));
+    if (!path) return false;
+    const selected = controller.getSelectedPaths().includes(path) ? controller.getSelectedPaths() : [path];
+    rows = selected.map((selectedPath) => controller.rowByPath?.get(selectedPath));
+    select = () => controller.sync(selected);
+  }
+  const entries = songEntriesOfRows(rows);
+  const sendItem = sendToListItemHtml('playlists', entries);
+  const removeItem = sendItem && !event.target?.closest?.('#track-modal') && openSavedListRef('playlists')
+    ? '<button type="button" class="album-card-context-menu-item" data-remove-from-playlist>Remove from Playlist</button>' : '';
+  if (!canEdit && !sendItem) return false;
+  select();
   const menu = ensureLooseTracksContextMenu();
+  menu.sendEntries = entries;
+  // The header Edit Tags button's own action, so both open the editor for the same selection.
+  menu.innerHTML = `${canEdit ? '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>' : ''}${sendItem}${removeItem}`;
+  recordPointerMenuScrollOrigin(menu, event.clientX, event.clientY);
   menu.hidden = false;
   placePointerMenu(menu, event.clientX, event.clientY);
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideLooseTracksContextMenu);
@@ -181,17 +279,36 @@ function hideArtistTreeContextMenu() {
   if (!menu) return;
   menu.hidden = true;
   menu.dataset.artist = '';
+  menu.dataset.series = '';
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
-function showArtistTreeContextMenu(x, y, artist) {
+// The tree's one context menu, for an artist or (Series tree) a series.
+function openTreeContextMenu(x, y, itemsHtml, { artist = '', series = '' } = {}) {
   const menu = ensureArtistTreeContextMenu();
+  menu.innerHTML = itemsHtml;
   menu.dataset.artist = String(artist || '');
+  menu.dataset.series = String(series || '');
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (!state.ui?.artistsDrawerOpen && typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideArtistTreeContextMenu);
   }
+}
+
+function showArtistTreeContextMenu(x, y, artist) {
+  openTreeContextMenu(x, y, '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>', { artist });
+}
+
+// Right-clicking a series in the Series tree (5B): Series or Featured In,
+// its current kind disabled; the MusicBrainz default comes back only after a library owner's choice.
+function showSeriesTreeContextMenu(x, y, mbid) {
+  const series = (resolveSeriesTreeItems() || []).find((item) => item.mbid === mbid);
+  if (!series) return false;
+  const choice = (kind, label) => `<button type="button" class="album-card-context-menu-item" data-series-tree-kind="${kind}"${series.kind === kind ? ' disabled aria-disabled="true"' : ''}>${label}</button>`;
+  openTreeContextMenu(x, y, choice('series', 'Mark as Series') + choice('featured_in', 'Mark as Featured In')
+    + (series.owner_kind ? choice('', 'Use MusicBrainz default') : ''), { series: mbid });
+  return true;
 }
 
 // Version identity ignores case, accents, punctuation and bracketed edition notes:
@@ -254,7 +371,7 @@ function buildVersionPickerListHtml(candidates, linkedKeys = new Set()) {
       key: String(item.key || ''),
       label,
       selected: linkedKeys.has(String(item.key || '')),
-      subtitle: [item.album_artist, item.edition].filter(Boolean).join(' · '),
+      subtitle: [item.display_artist || item.album_artist, item.edition].filter(Boolean).join(' · '),
       year: String(item.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(item, { label: `Artwork for ${label}` }),
       count: trackCount ? `${trackCount} ${trackCount === 1 ? 'track' : 'tracks'}` : null,
@@ -341,7 +458,7 @@ function openVersionPickerModal(album) {
     && [...selected].every((key) => pickerState.current.has(key));
   return showAppFormDialog({
     title: 'Mark As A Version',
-    description: `Select the albums that are versions of ${String(album.name || 'this album')}.`,
+    description: `Select the albums that are versions of ${String(album.display_title || album.name || 'this album')}.`,
     submitLabel: 'Save',
     submitEnabled: false,
     contentHtml: '<nav class="navigation-tree navigation-tree--choice" data-version-picker-list aria-label="Album versions" aria-busy="true"><div class="version-picker-empty">Finding versions…</div></nav>',
@@ -374,7 +491,16 @@ function openVersionPickerModal(album) {
 // collection page is named (URL, history, tree selection, recounts); these two helpers are its only readers.
 const LOOSE_TRACKS_INTERVIEWS_KEY = '@interviews';
 
+// A playlist opens as a page of this table (saved-lists.js), under a reserved page key.
+const PLAYLIST_PAGE_PREFIX = '@playlist:';
+function playlistPageRef(pageKey) {
+  const key = String(pageKey || '');
+  return key.startsWith(PLAYLIST_PAGE_PREFIX) ? key.slice(PLAYLIST_PAGE_PREFIX.length) : '';
+}
+
 function trackBelongsToLooseTracksPage(track, collectionKey) {
+  // A playlist's rows are read for it alone.
+  if (playlistPageRef(collectionKey)) return true;
   const exceptionType = String(track?.exception_type || '').trim();
   if (collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY) return exceptionType === 'Interview';
   return exceptionType === 'Custom Collection'
@@ -382,6 +508,7 @@ function trackBelongsToLooseTracksPage(track, collectionKey) {
 }
 
 function looseTracksPageTitle(collectionKey) {
+  if (playlistPageRef(collectionKey)) return playlistPageTitle(collectionKey);
   return collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY ? 'Interviews' : collectionKey;
 }
 
@@ -396,6 +523,7 @@ function getVisibleNonAlbumTracks(options = {}) {
   // artist, every Loose Tracks item opened empty).
   if (options.libraryWide) {
     const collectionName = String(options.collectionName || '').trim();
+    if (playlistPageRef(collectionName)) return openPlaylist(collectionName)?.rows || [];
     // A collection lists from the library-wide rows only once they are all read.
     const pagesFollow = Boolean(collectionName) && libraryLooseTracksIncomplete(view);
     const hydrated = !pagesFollow && (hasHydratedLibraryNonAlbumTracks() || hasPartialLibraryNonAlbumTracks());
@@ -764,6 +892,7 @@ function syncOpenLooseTracksToInventory() {
   if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
   const view = state.view || {};
   const collectionName = String(state.ui?.nonAlbumCollectionName || '').trim();
+  if (playlistPageRef(collectionName)) return;
   if (collectionName && !completeLibraryLooseTracks(view) && libraryNonAlbumCollectionCache?.collection === collectionName) {
     // The open collection was read on its own: only it is asked again.
     if (libraryNonAlbumCollectionRequest || hasHydratedCollectionLooseTracks(collectionName, view)) return;
@@ -1338,6 +1467,12 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
     // A collection page reads its own collection unless the library-wide list is already held (owner 2026-12-07:
     // opening one collection read every loose track of the library, 809 KB, before showing a row).
     const collectionName = String(options.collectionName || '').trim();
+    if (playlistPageRef(collectionName)) {
+      const current = state.player?.current;
+      // A page opened at the playing song reaches it.
+      const through = state.ui.looseTracksPendingFound && state.ui.looseTracksPendingFound === current?.path ? current.path : '';
+      return readOpeningPlaylist(collectionName, through);
+    }
     if (collectionName && !String(state.view?.query || '').trim() && !completeLibraryLooseTracks()
         && !hasPartialLibraryNonAlbumTracks()) {
       return hydrateLibraryCollectionTracks(collectionName);
@@ -1390,14 +1525,16 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
   return request.promise;
 }
 
-function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = buildProblematicAlbumTrackPathIndex()) {
+function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = buildProblematicAlbumTrackPathIndex(), { songColumns = false } = {}) {
   const playback = getPlayerPlaybackSnapshot();
   return items.map((item, offset) => {
     const rowIndex = startingIndex + offset + 1;
     const duration = formatTrackDuration(item.duration_seconds);
     const trackPath = String(item.path || '');
     const mediaRef = String(item.media_ref || item.mediaRef || '');
-    const isCurrentTrack = String(state.player.current?.path || '') === (trackPath || mediaRef);
+    // A playlist's song from a CUE sheet has no file of its own.
+    const cueSegmentRef = String(item.cue_segment_ref || '');
+    const isCurrentTrack = String(state.player.current?.path || '') === (trackPath || mediaRef || cueSegmentRef);
     const isActivelyPlaying = isCurrentTrack && !playback.paused && !playback.ended;
     const problematicAlbum = problematicIndex.get(trackPath) || null;
     const displayPath = String(item.display_path || '').trim();
@@ -1414,25 +1551,31 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     return {
       path: trackPath,
       mediaRef,
+      cueSegmentRef,
       playbackRef: String(item.playback_ref || item.playbackRef || ''),
       playbackRefExpiresAt: String(item.playback_ref_expires_at || item.playbackRefExpiresAt || ''),
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
       sampleRate: Number(item.sample_rate) || 0,
-      // Loose Tracks rows lead with the title; artist and year share the quieter second line.
+      // Loose Tracks rows lead with the title, with its Latin form and its translation when the server sends them
+      // (as for Album Details); artist and year share the quieter line under them.
       title,
+      titleTransliteration: String(item.title_transliteration || ''),
+      titleTransliterationLanguage: String(item.title_transliteration_language || ''),
+      titleTranslation: String(item.title_translation || ''),
       playbackTitle: title,
       artist: String(item.artist || ''),
       albumArtist: String(item.album_artist || ''),
-      album: '',
-      coverRef: '',
+      // Loose tracks are on no album; a playlist's songs name theirs.
+      album: songColumns ? String(item.album || '') : '',
+      coverRef: songColumns ? String(item.cover_ref || '') : '',
       durationSeconds: Number(item.duration_seconds) || 0,
       duration,
       originalDuration: duration,
       trackNumber: rowIndex,
-      secondaryArtist: [knownArtist, yearLabel && yearLabel !== 'Unknown' ? yearLabel : ''].filter(Boolean).join(' • '),
+      secondaryArtist: [knownArtist, !songColumns && yearLabel !== 'Unknown' && yearLabel].filter(Boolean).join(' • '),
       year: item.year || '',
-      trackPreference: noteTrackPreference(trackPath || mediaRef, item, mediaRef),
+      trackPreference: noteTrackPreference(trackPath || mediaRef || cueSegmentRef, item, mediaRef),
       trackStats: item.track_stats || (
         item.track_scrobble_count === null || item.track_scrobble_count === undefined
           ? {}
@@ -1509,6 +1652,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
   const visibleItems = collectionKey
     ? items.filter((item) => trackBelongsToLooseTracksPage(item, collectionKey))
     : items;
+  const songColumns = Boolean(playlistPageRef(collectionKey));
   const paged = !collectionKey && Array.isArray(totals?.sections);
   const counted = new Map(paged ? totals.sections.map((section) => [
     looseTrackSectionKey(section), section,
@@ -1559,7 +1703,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
     if (!sectionItems.length && !count) return null;
     const shown = Math.max(0, Math.min(sectionItems.length, rowsLeft));
     rowsLeft -= shown;
-    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex);
+    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex, { songColumns });
     for (let offset = shown; offset < sectionItems.length; offset += LOOSE_TRACKS_ROWS_PER_CHUNK) {
       later.push({ section: section.key, items: sectionItems.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK),
         startingIndex: runningIndex + offset, rowOffset: offset });
@@ -1580,8 +1724,9 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
       lengthDisplay: formatAlbumDuration(sectionSeconds),
     };
   }).filter(Boolean);
-  const totalSeconds = paged
-    ? Number(totals.duration_seconds) || 0
+  const playlistSeconds = songColumns ? openPlaylist(collectionKey)?.seconds : undefined;
+  const totalSeconds = paged || playlistSeconds !== undefined
+    ? Number(paged ? totals.duration_seconds : playlistSeconds) || 0
     : visibleItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
   const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
   // Decided over every row, so rows appended later fit the columns the first paint drew; while pages follow,
@@ -1601,6 +1746,8 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
     mobile: 'grouped',
     mobileColumns: 'var(--album-track-preference-columns)',
     preferences: true,
+    songColumns,
+    movable: songColumns && savedListAllowed('playlists', 'items.manage'),
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   };
@@ -1621,7 +1768,7 @@ function appendNonAlbumTrackChunk(table, plan, chunk) {
   if (!body) return false;
   section.querySelector('[data-cdt-empty]')?.remove();
   body.insertAdjacentHTML('beforeend', buildAlbumTrackTableSectionRowsHtml(plan.config, chunk.groupIndex, {
-    tracks: buildNonAlbumTrackRowsMarkup(chunk.items, chunk.startingIndex, plan.problematicIndex),
+    tracks: buildNonAlbumTrackRowsMarkup(chunk.items, chunk.startingIndex, plan.problematicIndex, plan.config),
     rowOffset: chunk.rowOffset,
   }));
   return true;
@@ -1740,6 +1887,7 @@ async function fetchCustomCollectionArtwork(name) {
 
 async function loadCustomCollectionArtwork(collectionName) {
   const name = String(collectionName || '').trim();
+  if (playlistPageRef(name)) return null;
   if (!name) return null;
   const request = ++customCollectionArtworkRequest;
   const artwork = await fetchCustomCollectionArtwork(name);
@@ -1842,7 +1990,7 @@ function getAlbumMoveActionLabel(actionConfig) {
 }
 
 function buildAlbumMoveConfirmMessage(album, actionConfig) {
-  const albumName = String(album?.name || 'this album').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || 'this album').trim() || 'this album';
   const destinationFolder = String(actionConfig?.destinationFolderName || '').trim();
   const targetLabel = String(actionConfig?.targetLabel || 'Library').trim() || 'Library';
   if (destinationFolder) {
@@ -1888,6 +2036,7 @@ function installNonAlbumTrackSelection(els) {
     scrollTarget: els.table.closest?.('.non-album-modal-table-wrap'),
     onCountChange: updateSelectionCount,
     onChange: paths => updateSelectionCount(paths.length),
+    onCarry: globalThis.carrySongs,
   });
 }
 
@@ -1913,14 +2062,11 @@ function captureLooseTracksSearchContext(els) {
   state.ui.looseTracksPendingFound = null;
 }
 
-// The found row's two 1.2 s blinks (.album-track-table__row--found in album-track-table.css, LOOSE-SEARCH-CLEAR-01).
-const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
-const LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS = 250;
-
 const looseTracksRowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
 
-function startLooseTracksFoundFlash(path) {
-  state.ui.looseTracksFoundRow = { path, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+// `inView`: the row is on screen already, so the list stays where it is.
+function startLooseTracksFoundFlash(path, { inView = false } = {}) {
+  state.ui.looseTracksFoundRow = { path, inView, until: Date.now() + ALBUM_TRACK_TABLE_FOUND_FLASH_MS };
 }
 
 // A found track on a page of the list not read yet (LOOSE-SEARCH-CLEAR-01) flashes once its row arrives; when the
@@ -1961,29 +2107,14 @@ function restoreLooseTracksSearchContext(els) {
 function flashLooseTracksFoundRow() {
   const found = state.ui.looseTracksFoundRow;
   if (!found) return;
-  const left = found.until - Date.now();
   const row = looseTracksRowFor(found.path);
-  if (left <= 0) state.ui.looseTracksFoundRow = null;
-  if (left <= 0 || !row) return;
-  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
-  // Rows above it drawn after this reveal change the list's height: it stays in view while it flashes.
-  if (typeof keepAlbumTrackTableRowRevealed === 'function') {
-    keepAlbumTrackTableRowRevealed(row, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
-  }
-  // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
-  // the redraw is already blinking.
-  if (!row.classList.contains('album-track-table__row--found')) {
-    const shown = LOOSE_TRACKS_FOUND_FLASH_MS - left;
-    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
-    row.classList.add('album-track-table__row--found');
-  }
-  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
-  // next style pass, after this timer is set.
-  scheduleBrowserTimeout(() => {
-    row.classList.remove('album-track-table__row--found');
-    row.style?.removeProperty?.('animation-delay');
+  const left = found.until - Date.now();
+  // Rows above it drawn after its reveal change the list's height: it stays in view while it flashes.
+  if (row && left > 0 && !found.inView) keepAlbumTrackTableRowRevealed(row, left + ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS);
+  const flashing = flashAlbumTrackTableFoundRow(row, found.until, () => {
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
-  }, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
+  }, { reveal: !found.inView });
+  if (!flashing) state.ui.looseTracksFoundRow = null;
 }
 
 function clearNonAlbumTrackSelection() {
@@ -1996,10 +2127,10 @@ function isCurrentNonAlbumModalRequest(options = {}) {
       === String(options.collectionName || '').trim();
 }
 
-// Choosing an artist or All artists in the tree, or the logo (the library landing page, owner 2026-11-15), leaves
-// the Loose Tracks page, on the desktop page and on a phone.
+// Choosing an artist, All artists or a series in the tree, or the logo (the library landing page, owner
+// 2026-11-15), leaves the Loose Tracks page, on the desktop page and on a phone: every tree row that opens a gallery.
 function closeNonAlbumPageOnTreeNavigation(event) {
-  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists], [data-library-home="1"]')) return;
+  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists], #sidebar-list [data-sidebar-series], [data-library-home="1"]')) return;
   const overlay = document.querySelector('#non-album-modal:not([hidden])');
   if (!['is-mobile-page', 'non-album-modal--page'].some(name => overlay?.classList.contains(name))) return;
   // Close in place, never by history traversal: a Back step lands after the artist's
@@ -2034,6 +2165,7 @@ function openLooseTracksPage(options = {}) {
     libraryWide: true,
     collectionName: options.collectionName || '',
     navigationSource: 'library-tree',
+    ...(options.foundPath ? { foundPath: options.foundPath } : {}),
   });
 }
 
@@ -2059,22 +2191,26 @@ function openNonAlbumModal(options = {}) {
   const libraryWide = options.libraryWide === true;
   const collectionName = String(options.collectionName || '').trim();
   const collectionArtwork = state.ui.customCollectionArtworkByName?.[collectionName] || null;
+  const playlistPage = libraryWide && Boolean(playlistPageRef(collectionName));
+  const playlist = playlistPage ? openPlaylist(collectionName) : null;
   const syncNavigation = options.syncNavigation !== false;
   const samePage = !els.overlay.hidden && state.ui.nonAlbumLibraryWide === libraryWide
     && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
   if (libraryWide && samePage) captureLooseTracksSearchContext(els);
   else state.ui.looseTracksSearchContext = state.ui.looseTracksFoundRow = state.ui.looseTracksPendingFound = null;
+  // The track the page opens at, shown once its row is drawn.
+  if (options.foundPath) state.ui.looseTracksPendingFound = options.foundPath;
   state.ui.nonAlbumLibraryWide = libraryWide;
   state.ui.nonAlbumCollectionName = collectionName;
   state.ui.nonAlbumNavigationSource = options.navigationSource === 'library-tree' ? 'library-tree' : 'artist';
   const page = setNonAlbumPagePresentation(els.overlay, true);
   // Switching collections keeps the page open, so the tab title is renamed here too.
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
-  const partial = libraryWide && hasPartialLibraryNonAlbumTracks();
+  const partial = libraryWide && !playlistPage && hasPartialLibraryNonAlbumTracks();
   // The library-wide list a tag edit changed stays the one shown while the inventory revision moves on.
   // A collection lists from the library-wide rows only once every page of them is read.
-  const pagesFollow = libraryWide && libraryLooseTracksIncomplete();
-  const hydrationPending = libraryWide
+  const pagesFollow = libraryWide && !playlistPage && libraryLooseTracksIncomplete();
+  const hydrationPending = playlistPage ? !playlist : libraryWide
     ? (collectionName
       ? !completeLibraryLooseTracks() && (needsNonAlbumHydration({ libraryWide }) || pagesFollow)
       : !currentLibraryLooseTracks() && needsNonAlbumHydration({ libraryWide }))
@@ -2091,13 +2227,13 @@ function openNonAlbumModal(options = {}) {
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
-  const subtitle = !hydrationPending
+  const subtitle = playlistPage ? (playlist && !playlist.none ? savedListCount('playlists', playlist.count) : '') : !hydrationPending
     ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)
     : libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…';
   const title = looseTracksPageTitle(collectionName) || 'Loose Tracks';
-  const leadingHtml = collectionName && collectionName !== LOOSE_TRACKS_INTERVIEWS_KEY
+  const leadingHtml = playlistPage ? '' : collectionName && collectionName !== LOOSE_TRACKS_INTERVIEWS_KEY
     ? buildCustomCollectionHeaderArtworkMarkup(collectionName, collectionArtwork)
     : !libraryWide && state.view.selected_artist
     ? ButtonComponent.renderActionButton({
@@ -2113,8 +2249,9 @@ function openNonAlbumModal(options = {}) {
     els.header.innerHTML = buildLooseTracksPageHeaderHtml({
       title,
       subtitle,
+      ...(playlist && !playlist.none ? { subtitleHtml: savedListSummaryHtml('playlists', playlist.count, playlist.seconds) } : {}),
       leadingHtml,
-      actionsHtml: looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
+      actionsHtml: playlistPage ? (playlist && !playlist.none ? savedListEditButtonHtml('playlists', 'album-details-header__action') : '') : looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
     });
   }
   if (typeof presentMobilePage === 'function') {
@@ -2128,7 +2265,7 @@ function openNonAlbumModal(options = {}) {
       subtitle,
     });
   }
-  const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
+  const waitExhausted = hydrationPending && libraryWide && !playlistPage && libraryNonAlbumWaitExhausted();
   const plan = !hydrationPending && looseTracks.length
     ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK, collectionName, totals: pageTotals })
     : null;
@@ -2139,10 +2276,10 @@ function openNonAlbumModal(options = {}) {
     ? buildNonAlbumTrackLoadingMarkup()
     : plan
       ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
-      : looseTracksEmptyMarkup();
+      : playlistPage ? (playlist.none ? buildGalleryEmptySelectionHtml('Nothing is selected') : '<div class="utility-empty-state">No songs yet</div>') : looseTracksEmptyMarkup();
   // A collection paints its final layout, its big artbox included when its artwork is known, while its rows load.
-  const collectionLayout = collectionName && (plan || (hydrationPending && collectionArtwork?.image_url));
-  els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (collectionLayout
+  const collectionLayout = collectionName && !playlistPage && (plan || (hydrationPending && collectionArtwork?.image_url));
+  els.table.innerHTML = (playlistPage ? '' : buildLooseTracksPreparationNoteHtml()) + (collectionLayout
     ? buildCustomCollectionDetailMarkup(looseTracks, collectionName, collectionArtwork, { tracksHtml })
     : tracksHtml);
   // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
@@ -2170,6 +2307,7 @@ function openNonAlbumModal(options = {}) {
     if (!hydrationPending) restoreLooseTracksSearchContext(els);
     rowsRender.settle();
     if (pages && looseTracksOpenPages === pages) observeLooseTracksPageEnd(els.table);
+    if (playlistPage && plan) observePlaylistPageEnd(els.table, plan, collectionName);
   };
   const later = plan?.later || [];
   const appendLaterRows = () => appendNonAlbumTrackChunks(els.table, plan, later, {
@@ -2208,7 +2346,7 @@ function openNonAlbumModal(options = {}) {
         // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal, and a still-preparing answer
         // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
         // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
-        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
+        const known = playlistPage || Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
           || Boolean(collectionName && currentCollectionLooseTracks(collectionName));
         // While the one-time build runs, its status poll asks again when the build is done.
         const idle = !libraryNonAlbumHydrationRequest && !libraryNonAlbumCollectionRequest
@@ -2491,6 +2629,7 @@ function getLightboxElements() {
     overlay: document.getElementById('image-lightbox'),
     image: document.getElementById('image-lightbox-image'),
     loading: document.getElementById('image-lightbox-loading'),
+    waiting: document.getElementById('image-lightbox-waiting'),
     error: document.getElementById('image-lightbox-error'),
     status: document.getElementById('image-lightbox-status'),
     retry: document.getElementById('image-lightbox-retry'),
@@ -2526,7 +2665,7 @@ function buildLightboxGalleryItemsForAlbum(album) {
       previewSrc: slot.unavailable
         ? '' : `${slot.imageUrl}${slot.imageUrl.includes('?') ? '&' : '?'}size=480`,
       remoteSrc: '',
-      alt: `Album cover ${index + 1} of ${slots.length} for ${album.name || 'Album'}`,
+      alt: `Album cover ${index + 1} of ${slots.length} for ${album.display_title || album.name || 'Album'}`,
       album,
       selectedCoverIndex: index,
       unavailable: slot.unavailable,
@@ -2542,7 +2681,7 @@ function buildLightboxGalleryItemsForAlbum(album) {
     remoteSrc: String(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '').trim()
       ? buildAlbumRemoteCoverUrl(album, { preferThumbnail: false })
       : '',
-    alt: `Album cover for ${album.name || 'Album'}`,
+    alt: `Album cover for ${album.display_title || album.name || 'Album'}`,
     album,
   }];
 }
@@ -2708,7 +2847,7 @@ function handleAlbumDisplayCoverImageError(imageElement) {
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
     // Through the app's remote-image proxy: the page never requests a provider's host itself.
-    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl, '', { preview: true });
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'
@@ -2825,7 +2964,9 @@ function buildAlbumRemoteCoverUrl(album, options = {}) {
   ).trim();
   if (!remoteUrl) return '';
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
-  return buildRemoteCoverLookupImageUrl(remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`);
+  return buildRemoteCoverLookupImageUrl(
+    remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`, { preview: preferThumbnail },
+  );
 }
 
 // A saved loop's full-size artwork, the scoped `/cover?loop_id=…` URL the server projects; '' for anything else.
@@ -2851,6 +2992,20 @@ function albumHasDisplayCover(album) {
 // album's current cover file. Only image addresses use the hash; it never identifies a saved art choice.
 function albumCoverUrlRevision(album) {
   return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
+}
+
+// The last revision the gallery showed each played cover at: it may move on to other albums while the song plays.
+// A cover changed outside this page meanwhile shows once the gallery has loaded its album again.
+const playerCoverRevisions = new Map();
+
+// The small cover both players show, at the gallery's address once the playing album has been loaded there.
+function playerCoverUrl(track) {
+  const coverRef = String(track?.coverRef || '');
+  if (!coverRef) return '';
+  const album = state.gallery?.albumIndex?.get(state.player.playbackQueue?.albumRef);
+  const shownRevision = album?.cover_ref === coverRef ? albumCoverUrlRevision(album) : '';
+  if (shownRevision) playerCoverRevisions.set(coverRef, shownRevision);
+  return buildCoverUrl(coverRef, { size: DISPLAY_COVER_MAX_SIZE, revision: playerCoverRevisions.get(coverRef) });
 }
 
 function buildAlbumDisplayCoverUrl(album) {
@@ -3073,10 +3228,17 @@ function setLightboxImageSource(imageElement, src, productionSrc = src) {
   else imageElement.removeAttribute?.('data-production-cover-src');
 }
 
+// While a preview stands in for the full size, a small spinner under it says that more is coming (owner 2026-12-29).
+function showLightboxWaiting(isWaiting) {
+  const { waiting } = getLightboxElements();
+  if (waiting) waiting.hidden = !isWaiting;
+}
+
 // Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
 function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
   state.lightbox.activeSourceShown = true;
+  showLightboxWaiting(false);
   setLightboxImageSource(imageElement, source);
   const { loading } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
@@ -3105,6 +3267,7 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
   if (!expectedSource) {
     const { loading, error, status, retry } = getLightboxElements();
     if (loading) loading.hidden = true;
+    showLightboxWaiting(false);
     if (error) error.hidden = false;
     if (status) status.textContent = 'Cover could not be loaded.';
     if (retry) showLightboxRetryControl(
@@ -3200,6 +3363,7 @@ function retryActiveLightboxImage() {
   if (els.error) els.error.hidden = true;
   if (els.retry) els.retry.hidden = true;
   if (els.loading) els.loading.hidden = preserveVisibleImage;
+  showLightboxWaiting(preserveVisibleImage);
   if (!preserveVisibleImage) {
     setLightboxLoadingPresentation(els.image, els.loading, true);
     if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
@@ -3235,6 +3399,7 @@ function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
     if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
     setLightboxImageSource(imageElement, source);
     setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
+    showLightboxWaiting(true);
   }, () => {});
   previewLoader.src = source;
 }
@@ -3260,7 +3425,7 @@ function applyLightboxImageItem(item) {
     return true;
   }
   // Owner 2026-12-09: opened before its full size has arrived, the art shows at once as the decoded preview it was
-  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer. Owner 2026-12-11: the same for
+  // clicked on, scaled up, then turns full size; never a spinner in its place or an empty viewer. Owner 2026-12-11: the same for
   // every picture the viewer steps to ("I saw spinners when I were looking at all the dragonland art via < >").
   const openingPreview = state.lightbox.openingPreview;
   state.lightbox.openingPreview = null;
@@ -3286,6 +3451,7 @@ function applyLightboxImageItem(item) {
       }
     }
   }
+  showLightboxWaiting(!els.image.hidden);
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
   return true;
 }

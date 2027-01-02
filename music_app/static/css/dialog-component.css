@@ -15,17 +15,21 @@
 .confirm-modal-dialog {
   width: min(440px, calc(100vw - 32px));
   background: var(--panel, var(--appearance-panel-background, #101a29));
-  border: 1px solid var(--border, var(--line));
+  border: 1px solid var(--border, var(--line, #374151));
+  /* A settings page opened by itself has neither the library's base font nor, without a palette, its colours. */
+  color: var(--text, #f9fafb);
+  font-family: system-ui, "Segoe UI", "Segoe UI Symbol", sans-serif;
   border-radius: 16px;
   box-shadow: 0 24px 64px rgba(0,0,0,0.36);
-  padding: 20px;
+  padding: var(--dialog-padding);
+  --dialog-padding: 20px;
 }
 .confirm-modal-title {
   margin: 0 0 10px;
   font-size: 1.05rem;
 }
 .confirm-modal-text {
-  color: var(--muted, var(--appearance-muted));
+  color: var(--muted, var(--appearance-muted, #9ca3af));
   line-height: 1.45;
 }
 .confirm-modal-actions {
@@ -34,19 +38,166 @@
   gap: 10px;
   margin-top: 18px;
 }
-#app-form-modal.app-form-reading .confirm-modal-dialog { width: min(1000px, calc(100vw - 32px)); }
+/* The wide size: a reading form, and a form whose content needs the room (options.width 'wide'). */
+#app-form-modal:is(.app-form-reading, .app-form-wide) .confirm-modal-dialog { width: min(1000px, calc(100vw - 32px)); }
 #app-form-modal.app-form-reading [hidden] { display: none !important; }
 .app-form-anchored { background: transparent; pointer-events: none; }
 .app-form-anchored .confirm-modal-dialog { pointer-events: auto; }
 #app-form-modal .confirm-modal-dialog { box-sizing: border-box; display: flex; flex-direction: column; max-height: 100%; overflow: visible; }
-#app-form-content { min-height: 0; padding: 4px; overflow-y: auto; overscroll-behavior: contain; }
+#app-form-content { min-height: 0; padding: 12px 4px 4px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+/* Its scroll bars show only while it is scrolled. They keep their room, so nothing moves. */
+@media (hover: hover) and (pointer: fine) {
+  #app-form-content:not([data-scrolling]), #app-form-content :not([data-scrolling]) { scrollbar-color: transparent transparent; }
+}
 #app-form-modal .confirm-modal-title, #app-form-modal .confirm-modal-actions, #app-form-error { flex: 0 0 auto; }
 #app-form-error:empty { display: none; }
-/* Every app-form dialog closes from the shared X at the end of its title row. */
-#app-form-modal .app-form-header { display: flex; align-items: flex-start; gap: 10px; flex: 0 0 auto; }
-#app-form-modal .app-form-header > .confirm-modal-title { flex: 1 1 auto; min-width: 0; }
-#app-form-modal .app-form-close { flex: 0 0 auto; margin: -6px -6px 0 0; }
+/* A form of a name, a search and the rows it holds (playlists and Album Tops). */
+.saved-list-form .navigation-tree--choice { margin-top: 0; }
+.saved-list-form .navigation-tree--choice:empty { display: none; }
+.saved-list-form__count { margin: 0; color: var(--muted, var(--appearance-muted)); font-size: .85rem; }
+.saved-list-form__count:empty { display: none; }
+.saved-list-form [data-saved-list-entries], .saved-list-entry { position: relative; }
+/* The number in the top gives way to a handle under the pointer; a finger drags by the number itself. */
+#app-form-modal .saved-list-entry--numbered .navigation-tree-item { padding-left: 46px; }
+.saved-list-entry__number { position: absolute; z-index: 1; inset: 0 auto 0 0; display: grid; place-items: center; width: 46px; padding: 0; border: 0 !important; border-radius: 8px; background: transparent !important; box-shadow: none !important; color: var(--muted, var(--appearance-muted)); font: inherit; font-variant-numeric: tabular-nums; cursor: grab; touch-action: none; }
+.saved-list-entry__number svg { display: none; width: 20px; height: 20px; fill: currentColor; }
+.saved-list-entry__number:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: -4px; }
+.saved-list-entry.is-carried { z-index: 3; border-radius: 9px; background: color-mix(in srgb, var(--text) 14%, var(--panel, #1a1a1a)); box-shadow: 0 10px 22px #000a; }
+@media (hover: hover) {
+  .saved-list-entry:hover .saved-list-entry__number > svg { display: block; }
+  .saved-list-entry:hover .saved-list-entry__number > span { display: none; }
+}
+/* An Album Top's order: one strip of drawings, each showing three covers in that order. */
+.album-top-orders { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 92px); justify-content: start; }
+.album-top-orders > .album-top-order { position: relative; display: grid; justify-items: center; gap: 3px; min-width: 0; margin: 0; padding: 4px 2px 9px; border: 0 !important; border-radius: 0; background: none !important; box-shadow: none !important; color: var(--muted, var(--appearance-muted)); font: inherit; font-size: .8rem; cursor: pointer; }
+.album-top-orders > .album-top-order[hidden] { display: none; }
+.album-top-orders > .album-top-order::after { content: ''; position: absolute; inset: auto 0 0; height: 1px; background: var(--border, #ffffff24); }
+.album-top-order > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-top-order svg { width: min(100%, 76px); height: auto; overflow: visible; fill: color-mix(in srgb, currentColor 9%, transparent); stroke: color-mix(in srgb, currentColor 62%, transparent); stroke-width: 1; transition: transform 140ms ease; }
+.album-top-order text { fill: currentColor; stroke: none; font-size: 9.5px; font-weight: 600; text-anchor: middle; letter-spacing: -.03em; }
+.album-top-order .is-place { fill: none; stroke-dasharray: 2.5 2.5; }
+.album-top-order .is-lifted rect { fill: color-mix(in srgb, currentColor 34%, var(--panel, #1a1a1a)); }
+.album-top-orders > .album-top-order:is(:hover, :focus-visible):not(:disabled) { color: var(--text); }
+.album-top-order:hover:not(:disabled) svg { transform: translateY(-2px); }
+.album-top-order:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: -1px; }
+.album-top-orders > .album-top-order[aria-pressed="true"] { color: var(--text); opacity: 1; }
+.album-top-order[aria-pressed="true"] svg { color: var(--appearance-play, #1db954); }
+.album-top-orders > .album-top-order[aria-pressed="true"]::after { height: 2px; background: var(--appearance-play, #1db954); }
+@media (prefers-reduced-motion: reduce) { .album-top-order svg { transition: none; } }
+.album-top-switches .gallery-switch { padding-inline: 0; font: inherit; font-size: .9rem; }
+.album-top-switches .gallery-switch { min-height: 48px; border-radius: 0; }
+.album-top-switches .gallery-switch + .gallery-switch { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent) !important; }
+.album-top-switches .gallery-switch[hidden] { display: none; }
+.album-top-switches small { margin-top: 2px; font-size: .82rem; }
+.saved-list-form .navigation-tree--choice { grid-template-columns: minmax(0, 1fr); overflow: hidden auto; }
+.saved-list-form .navigation-tree-item .action-button { flex: 0 0 auto; pointer-events: none; }
+/* A row in the list is taken out by its X only, so the row itself is no control. */
+#app-form-modal .saved-list-form .saved-list-entry--chosen .navigation-tree-item { padding-right: 52px; cursor: default; }
+.saved-list-form .saved-list-entry [data-saved-list-remove] { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); }
+/* The X and the + have no line until the pointer is on them; the + then also glows (owner 2027-01-01). A click on
+   it is the row's own. */
+.saved-list-form .saved-list-entry [data-saved-list-remove]:hover { border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173)) !important; }
+.saved-list-form .navigation-tree-item .action-button[role="img"] { pointer-events: auto; transition: border-color 140ms ease, box-shadow 140ms ease, color 140ms ease; }
+.saved-list-form .navigation-tree-item .action-button[role="img"]:hover { border-color: color-mix(in srgb, var(--appearance-play, #1db954) 70%, transparent) !important; color: var(--appearance-play, #1db954); box-shadow: 0 0 0 3px color-mix(in srgb, var(--appearance-play, #1db954) 16%, transparent), 0 0 14px color-mix(in srgb, var(--appearance-play, #1db954) 55%, transparent); }
+/* An album the switch for new albums has just brought in. */
+.saved-list-entry__auto { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; margin-left: 8px; color: var(--appearance-play, #1db954); font-size: .74rem; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+.saved-list-entry__auto svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.saved-list-entry__auto rect { fill: color-mix(in srgb, currentColor 14%, transparent); }
+@media (max-width: 520px) { .saved-list-entry__auto { font-size: 0; gap: 0; } }
+/* The window itself scrolls, with the search held at its top once it gets there, and then the list goes on under
+   it: one scroll bar (owner 2027-01-01). */
+.saved-list-form > .navigation-tree--choice { max-height: none; overflow: visible; }
+.saved-list-form > .search-field { position: sticky; z-index: 5; top: -4px; padding: 6px 0; margin-block: -6px; background: var(--panel, var(--appearance-panel-background, #101a29)); }
+/* A long list draws only the rows near the screen. */
+.saved-list-form .saved-list-entry { content-visibility: auto; contain-intrinsic-size: auto 62px; }
+.saved-list-form .saved-list-entry--song { contain-intrinsic-size: auto 42px; }
+.saved-list-form .saved-list-entry.is-carried { content-visibility: visible; }
+/* Songs are many: their rows are lower than an album's. */
+#app-form-modal .saved-list-entry--song .navigation-tree-item { min-height: 0; padding-block: 4px; }
+.saved-list-entry--song .navigation-tree-artwork { width: 30px; height: 30px; flex-basis: 30px; border-radius: 5px; }
+.saved-list-entry--song .action-button { width: 28px; height: 28px; min-width: 28px; min-height: 28px; flex-basis: 28px; }
+.saved-list-form, .saved-list-entries { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.saved-list-entries { gap: 2px; max-height: min(330px, 45vh); overflow: hidden auto; }
+.saved-list-entries.saved-list-imports { max-height: min(560px, 62vh); }
+.saved-list-entries.saved-list-imports:has([data-saved-list-entries]) { max-height: none; overflow: visible; }
+.saved-list-entries:empty { display: none; }
+.saved-list-form__field { display: grid; gap: 6px; }
+.saved-list-form__field input { box-sizing: border-box; width: 100%; height: 36px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--text) 22%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); font: inherit; }
+.saved-list-entries small { color: var(--muted, var(--appearance-muted)); }
+.saved-list-import { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 6px 4px; }
+.saved-list-import + .saved-list-import { margin-top: 14px; padding-top: 20px; border-top: 1px solid color-mix(in srgb, var(--text) 14%, transparent); }
+.saved-list-import > [hidden] { display: none; }
+/* The name, and at its right what it is imported as; on a narrow phone that goes under it. */
+.saved-list-import__name { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+.saved-list-import__name > label { flex: 1 1 170px; min-width: 0; }
+.saved-list-import__name > div { position: relative; flex: 0 0 auto; }
+.saved-list-import small { display: block; font-size: .82rem; }
+/* Under the switch, without moving the switch off the name's line. */
+.saved-list-import__name:has(small) { margin-bottom: 20px; }
+.saved-list-import__name small { position: absolute; top: calc(100% + 4px); left: 2px; white-space: nowrap; }
+.saved-list-import__result { display: flex; align-items: center; gap: 12px; margin: 0; padding: 12px 0 2px; border-top: 1px solid color-mix(in srgb, var(--text) 14%, transparent); color: var(--muted, var(--appearance-muted)); }
+.saved-list-import__result svg { flex: none; width: 24px; height: 24px; fill: none; stroke: var(--appearance-play, #1db954); stroke-width: 1.7; }
+.saved-list-import__result b { margin-right: 2px; color: var(--text); font-size: 1.7rem; font-weight: 300; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.saved-list-import__result small { margin-top: 3px; }
+.saved-list-import__more { margin: 8px 0 4px; color: var(--muted, var(--appearance-muted)); }
+/* What will be imported and what was not found: two parts with one look. Each folds at its heading, whose arrow
+   turns; the second is told apart by its own drawing and a quieter colour. */
+.saved-list-import__part { display: grid; gap: 12px; }
+.saved-list-import__part > summary { display: flex; align-items: center; gap: 12px; list-style: none; cursor: pointer; border-top: 1px solid color-mix(in srgb, var(--text) 14%, transparent); border-radius: 0; }
+.saved-list-import__part > summary::-webkit-details-marker { display: none; }
+.saved-list-import__part > summary > .saved-list-import__result { flex: 1 1 auto; min-width: 0; border-top: 0; }
+.saved-list-import__part > summary:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: 2px; }
+.saved-list-import__fold { flex: none; width: 16px; height: 16px; margin-top: 10px; fill: none; stroke: var(--muted, var(--appearance-muted)); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms ease; }
+.saved-list-import__part[open] > summary > .saved-list-import__fold { transform: rotate(90deg); }
+.saved-list-import__part > summary:hover > .saved-list-import__fold { stroke: var(--text); }
+.saved-list-import__result--missing svg { stroke: var(--appearance-warning, #e0a63a); }
+.saved-list-import__part > ul { display: grid; gap: 5px; max-height: min(260px, 36vh); margin: 0; padding: 0 0 0 36px; overflow: hidden auto; list-style: none; color: var(--muted, var(--appearance-muted)); font-size: .9rem; overflow-wrap: anywhere; scrollbar-width: thin; }
+.saved-list-import__part > .search-field { position: sticky; z-index: 5; top: -4px; padding: 6px 0; margin-block: -6px; background: var(--panel, var(--appearance-panel-background, #101a29)); }
+.saved-list-import__part > .navigation-tree--choice { max-height: none; overflow: visible; }
+@media (prefers-reduced-motion: reduce) { .saved-list-import__fold { transition: none; } }
+.saved-list-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; margin-top: 10px; }
+.saved-list-progress[hidden], .saved-list-progress [hidden] { display: none; }
+.saved-list-progress p { margin: 0; overflow-wrap: anywhere; }
+.saved-list-progress > span { font-variant-numeric: tabular-nums; }
+.saved-list-progress .progress-bar { box-sizing: border-box; grid-column: 1 / -1; }
+.saved-list-progress .progress-fill { background: var(--appearance-primary-button, var(--accent)); }
+.confirm-modal-actions .saved-list-form__extra { margin-right: auto; }
+/* A labelled value to type in a dialog: the label above, the field as wide as the dialog. */
+.app-form-field { display: grid; gap: 6px; }
+.app-form-field + .app-form-field { margin-top: 14px; }
+.app-form-field :is(input, textarea) { box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--border, #374151); border-radius: 10px; background: var(--panel-2, #0f172a); color: inherit; font: inherit; }
+.app-form-field textarea { min-height: 180px; resize: vertical; }
+.app-form-field small { color: var(--muted, #94a3b8); }
+/* Every app-form dialog's header: the title and its sub-line in the gallery header's sizes and distance
+   (gallery-main.css, .gallery-bar__title and .gallery-bar__summary), the shared X at the end, and Album Details'
+   underline (.track-modal-header) closing it off from the body, which scrolls under it. No dialog spaces its own header. */
+#app-form-modal .app-form-header {
+  display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
+  margin: calc(-1 * var(--dialog-padding)) calc(-1 * var(--dialog-padding)) 0;
+  padding: 12px 16px 10px var(--dialog-padding);
+  border-bottom: 1px solid var(--border, var(--line, #374151));
+}
+#app-form-modal .app-form-heading { flex: 1 1 auto; min-width: 0; }
+#app-form-modal .app-form-heading > .confirm-modal-title { margin: 0; font-size: 1.08rem; font-weight: 750; }
+#app-form-modal .app-form-heading > .confirm-modal-text { margin: 2px 0 0; font-size: .72rem; line-height: 20px; }
+@media (max-width: 900px) {
+  #app-form-modal .app-form-heading > .confirm-modal-title { font-size: 18px; line-height: 1.3; }
+  #app-form-modal .app-form-heading > .confirm-modal-text { margin-top: 3px; font-size: 12px; line-height: 1.4; }
+}
+#app-form-modal :is(.app-form-close, .app-form-expand) { flex: 0 0 auto; }
 /* A view shown in place puts its actions in this same row (setHeader): one before the title, others before the X. */
-#app-form-modal .app-form-header > [data-app-form-header-slot] { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; margin-top: -6px; }
-#app-form-modal .app-form-header > [data-app-form-header-slot='leading'] { margin-left: -6px; }
-#app-form-modal .app-form-header:has(> [data-app-form-header-slot]) > .confirm-modal-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app-form-modal .app-form-header [data-app-form-header-slot] { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+#app-form-modal .app-form-header [data-app-form-header-slot='leading'] { margin-left: -6px; }
+#app-form-modal .app-form-header:has([data-app-form-header-slot]) .confirm-modal-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app-form-modal.app-form-widget:not(.app-form-sheet) .confirm-modal-dialog { width: min(640px, calc(100vw - 32px)); max-height: min(720px, 100%); }
+#app-form-modal.app-form-widget.app-form-expanded:not(.app-form-sheet) .confirm-modal-dialog { width: calc(100vw - 32px); max-width: none; height: 100%; max-height: 100%; }
+/* Phone sheet (showAppFormDialog's phoneSheet): on a phone the form is a bottom sheet that slides up, as the
+   Artist info and Cover Look Up sheets do; the motion is the shared bottom-sheet keyframes (mobile-layout.css). */
+#app-form-modal.app-form-sheet { align-items: flex-end; padding: 0; animation: bottom-sheet-backdrop-enter 320ms ease-out; }
+#app-form-modal.app-form-sheet .confirm-modal-dialog { position: fixed; bottom: 0; left: 0; right: 0; width: 100%; max-width: none; max-height: 88dvh; padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); border-radius: 18px 18px 0 0; animation: bottom-sheet-enter 320ms cubic-bezier(.22, .9, .3, 1); }
+#app-form-modal.app-form-sheet.app-form-expanded .confirm-modal-dialog { height: 100dvh; max-height: 100dvh; border-radius: 0; }
+#app-form-modal.app-form-sheet.is-sheet-closing .confirm-modal-dialog { animation: bottom-sheet-exit 260ms cubic-bezier(.5, 0, .75, .2) forwards; }
+#app-form-modal.app-form-sheet.is-sheet-closing { animation: bottom-sheet-backdrop-exit 260ms ease-in forwards; }
+@media (prefers-reduced-motion: reduce) {
+  #app-form-modal.app-form-sheet, #app-form-modal.app-form-sheet .confirm-modal-dialog { animation: none; }
+}

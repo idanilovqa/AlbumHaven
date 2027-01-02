@@ -135,6 +135,50 @@ def test_a_failed_catch_up_reports_missed_changes_and_keeps_supervising():
     assert harness.supervisor.status == supervision.HEALTHY
 
 
+@pytest.mark.parametrize("error", [
+    RuntimeError("database unavailable"), supervision.LibraryRootCatchUpError(frozenset({"d-music"})),
+])
+def test_a_start_up_catch_up_whose_failure_cannot_be_recorded_does_not_end_the_supervision(error):
+    """The computer ran short of resources: the first catch-up failed and the database could not be reached to say so.
+    The error ended the supervisor's thread, so no catch-up ran until the next start. The next pass runs,
+    and includes the drives without a readable journal: nothing else would remember that they were not read."""
+    from threading import Event
+
+    passes, second_ended = [], Event()
+
+    def catch_up(include_journal_less_roots):
+        passes.append(include_journal_less_roots)
+        if len(passes) == 1:
+            raise error
+        second_ended.set()
+
+    def report_missed_changes(_root_ids=None):
+        raise ConnectionError("database unavailable")
+
+    supervisor = LibraryWatchSupervisor(
+        watch_service=FakeWatcher(), catch_up=catch_up, automatic_recovery=lambda: True,
+        report_missed_changes=report_missed_changes, logger=LOGGER, check_seconds=0.01, catch_up_seconds=0.0,
+    )
+    supervisor.start()
+    try:
+        assert second_ended.wait(5.0), "the supervisor's thread ended with the first catch-up"
+    finally:
+        supervisor.stop(timeout=5.0)
+
+    assert passes[:2] == [True, True]
+    assert passes[2:] == [False] * len(passes[2:])
+
+
+def test_a_recorded_failure_of_the_start_up_catch_up_is_not_repeated_by_the_next_pass():
+    harness = Harness(FakeWatcher(), catch_up_error=RuntimeError("disk error"))
+
+    harness.supervisor._run_catch_up(include_journal_less_roots=True)
+    harness.tick_at(supervision.CATCH_UP_SECONDS)
+
+    assert harness.catch_ups == [True, False]
+    assert harness.missed == 2
+
+
 def test_a_catch_up_failing_for_one_root_reports_only_that_root():
     """Sandbox1, 2026-12-07: one root's failed catch-up marked all six roots failed."""
     harness = Harness(FakeWatcher(), catch_up_error=supervision.LibraryRootCatchUpError(frozenset({"d-music"})))
@@ -417,7 +461,7 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
     assert sorted(problem.root_id for problem in problems) == ["bad", "d-music", "n-music"]
 
 
-def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
+def _whole_root_catch_up(monkeypatch, catch_up_library_roots, remembered=None):
     """The supervisor's whole-root catch-up, as the journal catch-up calls it."""
     from music_app.services import library_watch_host
     from music_app.services import (
@@ -445,6 +489,7 @@ def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
     library_watch_host.start_library_watch_supervisor(
         runtime, targeted_reconciler=None, catch_up_library_roots=catch_up_library_roots,
         persist_library_watch_problem=None,
+        remember_failed_root_recovery=(remembered if remembered is not None else []).append,
     )
     return captured["reconcile_whole_roots"]
 
@@ -482,10 +527,12 @@ def test_a_failed_whole_root_catch_up_marks_only_the_roots_it_caught_up(monkeypa
             raise LibraryCatchUpRootsFailedError(failed=frozenset({"soulseek"}), unavailable=frozenset())
         raise RuntimeError("database unavailable")
 
+    remembered = []
     with pytest.raises(supervision.LibraryRootCatchUpError) as failed:
-        _whole_root_catch_up(monkeypatch, catch_up_library_roots)(frozenset({"soulseek", "hoard"}))
+        _whole_root_catch_up(monkeypatch, catch_up_library_roots, remembered)(frozenset({"soulseek", "hoard"}))
 
     assert failed.value.root_ids == frozenset(marked)
+    assert remembered == [frozenset(marked)], "the recovery lane repeats exactly these"
 
 
 def _threaded_supervisor(catch_up, missed):

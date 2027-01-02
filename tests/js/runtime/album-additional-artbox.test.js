@@ -64,6 +64,24 @@ test('the first artbox offers Add another artbox only when it has art and no sec
   assert.match(menu.innerHTML, /data-album-card-action="remove-artbox">Remove artbox</);
 });
 
+test('the album page offers Edit MusicBrainz ID on the album cover, also where nothing else is offered, not on a phone', () => {
+  const ENTRY = /data-album-card-action="musicbrainz-album-info"/;
+  const offered = (album, { slot = 0, allowed = true, phone = false } = {}) => {
+    const { context, menu } = load({ context: { isMobileClient: () => phone, usesMobilePageLayout: () => phone,
+      buildAlbumMenuMusicBrainzInfoItems: (shown) => (allowed && shown?.key
+        ? ['<button data-album-card-action="musicbrainz-album-info"></button>'] : []) } });
+    context.state.modalReleases = [album];
+    const opened = context.showAlbumArtboxContextMenu(10, 20, slot);
+    return [opened, opened && ENTRY.test(menu.innerHTML) && menu.albumContext === album];
+  };
+  const bare = { key: 'no-art', name: 'No art' };
+  assert.deepEqual(offered(testimony()), [true, true], 'beside Add another artbox');
+  assert.deepEqual(offered(bare), [true, true], 'alone');
+  assert.deepEqual(offered(bare, { allowed: false }), [false, false]);
+  assert.deepEqual(offered(bare, { phone: true }), [false, false]);
+  assert.deepEqual(offered(testimony(), { slot: 1 }), [true, false]);
+});
+
 test('a new second artbox shows a plain + Add art box and disappears when Album Details closes', () => {
   const { context, calls } = load();
   context.state.modalReleases = [testimony()];
@@ -172,31 +190,64 @@ test('saving the second artbox updates the hydrated Album Details cache used on 
 });
 
 test('Album Details link row shows only known Discogs and MusicBrainz release pages', () => {
-  const context = vm.createContext({ URL, escapeHtml: (value) => String(value ?? '').replaceAll('"', '&quot;') });
+  const context = vm.createContext({ URL, escapeHtml: (value) => String(value ?? '').replaceAll('"', '&quot;'),
+    ButtonComponent: require(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'button-component.js')) });
   vm.runInContext(read('album-details-components.js'), context);
   const html = context.buildAlbumServiceLinksHtml([
     { provider: 'discogs', url: 'https://www.discogs.com/release/663181' },
-    { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/abc' },
+    { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/11111111-2222-4333-8444-555555555555' },
     { provider: 'discogs', url: 'https://evil.example/release/1' },
-    { provider: 'musicbrainz', url: 'http://musicbrainz.org/release/abc' },
+    { provider: 'musicbrainz', url: 'http://musicbrainz.org/release/11111111-2222-4333-8444-555555555555' },
     { provider: 'spotify', url: 'https://open.spotify.com/album/x' },
   ]);
-  assert.equal((html.match(/album-details-service-link"/g) || []).length, 2);
-  assert.match(html, /service-discogs\.png" alt="" width="16" height="16"><span class="album-details-service-link__label">Discogs</);
-  assert.match(html, /service-musicbrainz\.png[^>]*><span class="album-details-service-link__label">MusicBrainz</);
+  // Each is the shared external service link, so the one dark-theme rule for the Discogs record covers it.
+  assert.equal((html.match(/<a class="ui-external-link /g) || []).length, 2);
+  assert.match(html, /<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/663181" target="_blank" rel="noopener noreferrer"[^>]*><span class="ui-external-link__icon" aria-hidden="true"><\/span><span class="ui-external-link__text">Discogs</);
+  assert.match(html, /ui-external-link--musicbrainz"[^>]*>.*<span class="ui-external-link__text">MusicBrainz</);
+  assert.doesNotMatch(html, /<img|album-details-service-link[_"]/, 'no page-local copy of the link or its icon');
   assert.equal(context.buildAlbumServiceLinksHtml([]), '', 'no known release page, no link row');
 });
 
-test('AlbumTrackTable renders a named section as a shaded row before its first track', () => {
+test('any other site has one badge that goes by the name of the site, and only a plain https page gets it', () => {
+  const context = vm.createContext({ URL, ButtonComponent: require(path.join(runtimeRoot, '..', 'button-component.js')),
+    escapeHtml: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') });
+  vm.runInContext(read('album-details-components.js'), context);
+  const web = (url, name) => context.buildAlbumServiceLinkHtml({ provider: 'web', url, name });
+
+  for (const [url, name, shown] of [
+    ['https://www.metal-archives.com/albums/1', 'Metal Archives', 'Metal Archives'],
+    ['https://amberline.bandcamp.com/album/x', 'Bandcamp', 'Bandcamp'],
+    ['https://www.tapes.example/x', '', 'tapes.example'],
+    ['https://tapes.example/x', '<b>"', '&lt;b>&quot;'],
+  ]) {
+    const html = web(url, name);
+    assert.ok(html.includes(`<span class="album-details-service-link__label">${shown}</span>`), html);
+    assert.ok(html.includes(`title="${shown}"`));
+    assert.match(html, /target="_blank" rel="noopener noreferrer"/);
+    assert.match(html, /<svg class="ui-icon album-details-service-link__icon"/);
+  }
+  const known = context.buildAlbumServiceLinkHtml({ provider: 'web', url: 'https://metal-archives.com/a', name: 'Metal Archives',
+    icon: '/static/images/icons/metalarchives-favicon-16.png' });
+  assert.match(known, /<img class="album-details-service-link__icon" src="\/static\/images\/icons\/metalarchives-favicon-16\.png" alt=""/);
+  assert.match(known, /__label">Metal Archives</);
+  for (const icon of ['https://tapes.example/favicon.ico', '/static/images/icons/../x.png', '" onerror="x']) {
+    assert.doesNotMatch(context.buildAlbumServiceLinkHtml({ provider: 'web', url: 'https://tapes.example/a', icon }), /<img/);
+  }
+  for (const url of ['http://tapes.example/x', 'javascript:alert(1)', 'https://user:pass@tapes.example/x', '', null]) {
+    assert.equal(web(url, 'Tapes'), '', String(url));
+  }
+});
+
+test('AlbumTrackTable renders a sub-section as a shaded row where its tracks start', () => {
   const context = vm.createContext({ escapeHtml: (value) => String(value ?? ''), ButtonComponent: require(path.join(runtimeRoot, '..', 'button-component.js')) });
   vm.runInContext(read('compact-data-table.js'), context);
   vm.runInContext(read('player-track-source.js'), context);
   vm.runInContext(read('album-track-table.js'), context);
   const html = context.buildAlbumTrackTableHtml({
     groups: [{ discNumber: 1, tracks: [
-      { path: 'a', title: 'At the Fathomless Depths', trackNumber: 1, sectionTitle: "Storm of the Light's Bane" },
-      { path: 'b', title: "Night's Blood", trackNumber: 2 },
-      { path: 'c', title: 'Where Dead Angels Lie (Demo)', trackNumber: 3, sectionTitle: 'Where Dead Angels Lie' },
+      { path: 'a', title: 'At the Fathomless Depths', trackNumber: 1, section: "Storm of the Light's Bane" },
+      { path: 'b', title: "Night's Blood", trackNumber: 2, section: "Storm of the Light's Bane" },
+      { path: 'c', title: 'Where Dead Angels Lie (Demo)', trackNumber: 3, section: 'Where Dead Angels Lie' },
     ] }],
     totalLength: '1h 5m',
   });
@@ -205,6 +256,7 @@ test('AlbumTrackTable renders a named section as a shaded row before its first t
   const second = html.indexOf('>Where Dead Angels Lie<');
   assert.ok(first < html.indexOf('At the Fathomless Depths') && html.indexOf("Night's Blood") < second && second < html.indexOf('Where Dead Angels Lie (Demo)'));
   assert.match(html, /compact-data-table-row--full-span album-track-table__section-row"[^>]*aria-label="Where Dead Angels Lie"/);
+  assert.equal((html.match(/album-track-table__section-row"/g) || []).length, 2, 'one heading per sub-section, not per track');
   assert.equal((html.match(/class="album-track-table__total"/g) || []).length, 1, 'one Total Length for the album');
 });
 

@@ -46,7 +46,7 @@ function buildAlbumArtboxHtml(config = {}) {
 }
 
 function buildUtilityAlbumArtbox(album, {
-  label = 'Album artwork', interactive = false, source = '', deferPreview = false,
+  label = 'Album artwork', interactive = false, source = '', deferPreview = false, loading = interactive ? 'eager' : 'lazy',
 } = {}) {
   const preview = source || buildAlbumDisplayCoverUrl(album);
   const fullSource = buildAlbumLightboxCoverUrl(album) || preview;
@@ -55,7 +55,7 @@ function buildUtilityAlbumArtbox(album, {
     : `src="${escapeHtml(preview)}"`;
   const artbox = buildAlbumArtboxHtml({
     state: preview ? 'ready' : 'missing', label,
-    coverHtml: preview ? `<img class="utility-detail-cover-image" ${previewSourceAttributes} alt="${escapeHtml(label)}" loading="${interactive ? 'eager' : 'lazy'}" decoding="async" data-cover-ref="${escapeHtml(album?.cover_ref || '')}" data-remote-cover-url="${escapeHtml(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '')}" onerror="handleUtilityAlbumArtboxError(this)">` : '',
+    coverHtml: preview ? `<img class="utility-detail-cover-image" ${previewSourceAttributes} alt="${escapeHtml(label)}" loading="${loading}" decoding="async" data-cover-ref="${escapeHtml(album?.cover_ref || '')}" data-remote-cover-url="${escapeHtml(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '')}" onerror="handleUtilityAlbumArtboxError(this)">` : '',
   });
   return interactive && preview
     ? `<button type="button" class="utility-artbox-trigger" data-open-lightbox="1" data-cover-src="${escapeHtml(fullSource)}" data-cover-alt="${escapeHtml(label)}" aria-label="${escapeHtml(`Enlarge ${label}`)}">${artbox}</button>`
@@ -68,10 +68,9 @@ function handleUtilityAlbumArtboxError(image) {
   if (remoteUrl && image.dataset.remoteCoverTried !== '1') {
     image.dataset.remoteCoverTried = '1';
     // Through the app's remote-image proxy: the page never requests a provider's host itself.
-    const fallback = buildRemoteCoverLookupImageUrl(remoteUrl);
-    image.src = fallback;
+    image.src = buildRemoteCoverLookupImageUrl(remoteUrl, '', { preview: true });
     const trigger = image.closest('[data-open-lightbox]');
-    trigger?.setAttribute('data-cover-src', fallback);
+    trigger?.setAttribute('data-cover-src', buildRemoteCoverLookupImageUrl(remoteUrl));
     return;
   }
   const artbox = image.closest('.album-artbox');

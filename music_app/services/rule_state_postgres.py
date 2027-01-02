@@ -67,8 +67,19 @@ class RuleStatePostgresAdapter:
         return PendingIgnoredRepairs.fold(intents).apply(stored)
 
     def load_complete_legacy_album_exclusion_groups(self) -> list[dict[str, object]]:
+        """The albums whose every file has an old ``<path>::album`` rule. Runs at every start: it looks for old
+        rules first and reads only the files and albums they name, nothing of the library without one."""
+        with self._connect_to_database() as connection:
+            _ensure_bootstrap_context(connection)
+            legacy_keys = [
+                _row_mapping(row, ("repair_key",))["repair_key"]
+                for row in connection.execute(_legacy_album_exclusion_keys_sql()).fetchall()
+            ]
+            if not legacy_keys:
+                return []
+            rows = connection.execute(_complete_legacy_album_exclusion_groups_sql(), (legacy_keys,)).fetchall()
         groups: list[dict[str, object]] = []
-        for row in self._load_rows(_complete_legacy_album_exclusion_groups_sql()):
+        for row in rows:
             payload = _row_mapping(
                 row,
                 ("album_key", "album_title", "legacy_repair_keys"),
@@ -385,7 +396,7 @@ def pending_exception_override_payload_sql(library_id: str, track_key: str) -> s
 def _inventory_publication_lock_sql() -> str:
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 
-    return inventory_publication_advisory_lock_sql()
+    return inventory_publication_advisory_lock_sql(caller="rule_save")
 
 
 @dataclass(frozen=True)
@@ -854,44 +865,58 @@ def _insert_key_table_sql(table_name: str, key_column: str) -> str:
     )
 
 
-def _complete_legacy_album_exclusion_groups_sql() -> str:
+def _legacy_album_exclusion_keys_sql() -> str:
     return (
         _bootstrap_context_sql()
         + """
-        , active_album_files as (
+        select library.ignored_repairs.repair_key
+        from library.ignored_repairs
+        join bootstrap_context
+          on bootstrap_context.library_id = library.ignored_repairs.library_id
+        where right(library.ignored_repairs.repair_key, length('::album')) = '::album'
+        order by library.ignored_repairs.repair_key;
+    """
+    )
+
+
+def _complete_legacy_album_exclusion_groups_sql() -> str:
+    """Starts from the old rules it is given: each names one file by its unique path, that file its album."""
+    return (
+        _bootstrap_context_sql()
+        + """
+        , legacy_rows as materialized (
           select
-            bootstrap_context.library_id,
             library.local_albums.id as album_id,
             library.local_albums.album_key,
             library.local_albums.title as album_title,
-            library.local_track_files.private_path
-          from bootstrap_context
-          join library.local_albums
-            on library.local_albums.library_id = bootstrap_context.library_id
+            library.local_track_files.private_path,
+            legacy_keys.repair_key
+          from unnest(%s::text[]) as legacy_keys(repair_key)
+          cross join bootstrap_context
+          join library.local_track_files
+            on library.local_track_files.private_path = left(legacy_keys.repair_key, -length('::album'))
+           and library.local_track_files.scan_cache_stale is false
+           and library.local_track_files.scan_file_entry_is_object is true
           join library.local_tracks
-            on library.local_tracks.library_id = bootstrap_context.library_id
-           and library.local_tracks.album_id = library.local_albums.id
+            on library.local_tracks.id = library.local_track_files.track_id
+           and library.local_tracks.library_id = bootstrap_context.library_id
+          join library.local_albums
+            on library.local_albums.id = library.local_tracks.album_id
+           and library.local_albums.library_id = bootstrap_context.library_id
+        ), active_album_file_counts as (
+          select
+            legacy_albums.album_id,
+            count(distinct library.local_track_files.private_path) as active_file_count
+          from (select distinct legacy_rows.album_id from legacy_rows) as legacy_albums
+          cross join bootstrap_context
+          join library.local_tracks
+            on library.local_tracks.album_id = legacy_albums.album_id
+           and library.local_tracks.library_id = bootstrap_context.library_id
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
            and library.local_track_files.scan_cache_stale is false
            and library.local_track_files.scan_file_entry_is_object is true
-        ), active_album_file_counts as (
-          select
-            active_album_files.album_id,
-            count(distinct active_album_files.private_path) as active_file_count
-          from active_album_files
-          group by active_album_files.album_id
-        ), legacy_rows as (
-          select
-            active_album_files.album_id,
-            active_album_files.album_key,
-            active_album_files.album_title,
-            active_album_files.private_path,
-            library.ignored_repairs.repair_key
-          from library.ignored_repairs
-          join active_album_files
-            on active_album_files.library_id = library.ignored_repairs.library_id
-           and library.ignored_repairs.repair_key = active_album_files.private_path || '::album'
+          group by legacy_albums.album_id
         )
         select
           legacy_rows.album_key,

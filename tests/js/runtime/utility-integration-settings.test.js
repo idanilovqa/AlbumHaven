@@ -522,9 +522,9 @@ test('missing measured statistics are unavailable rather than invented zero or s
  assert.match(html,/Playback statistics/);assert.match(html,/Unavailable/);assert.doesNotMatch(html,/1,248|86 hours/);
 });
 
-test('playlist integration exposes only one disabled Import control',()=>{
+test('playlist integration exposes only one Import control',()=>{
  const html=load().buildUtilityIntegrationDetail({key:'local_playlist_import',target_options:[{title:'Album Top'}]});
- assert.equal((html.match(/<button\b/g)||[]).length,1);assert.match(html,/<button[^>]*disabled[^>]*>[\s\S]*Import/);
+ assert.equal((html.match(/<button\b/g)||[]).length,1);assert.match(html,/<button[^>]*data-local-playlist-import[^>]*>[\s\S]*Import/);assert.doesNotMatch(html,/disabled/);
  assert.doesNotMatch(html,/data-analyze-local-playlist|textarea|target_recommendation|Album Top/);
 });
 

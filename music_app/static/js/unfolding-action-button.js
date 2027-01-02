@@ -27,9 +27,10 @@
       let slot = 1;
       buttons.forEach(button => {
         const active = button === selected;
+        const toggle = button.dataset.actionToggle !== undefined;
         button.style?.setProperty?.('--unfolding-action-index', String(active ? 0 : button.hidden ? 0 : slot++));
         button.classList.toggle('is-active', active);
-        button.setAttribute('aria-pressed', String(active));
+        if (!toggle) button.setAttribute('aria-pressed', String(active));
         button.setAttribute('aria-expanded', String(expanded));
         button.tabIndex = !button.hidden && !button.disabled && (expanded || active) ? 0 : -1;
         button.setAttribute('aria-hidden', String(button.hidden || (!expanded && !active)));
@@ -54,7 +55,8 @@
       event.preventDefault();
       event.stopPropagation();
       if (!expanded) { open(event.detail === 0); return; }
-      selected = button;
+      // A toggle is switched by its owner and never becomes the action shown closed.
+      if (button.dataset.actionToggle === undefined) selected = button;
       close(true);
       config.onSelect?.(button.dataset.actionValue, button);
     }

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from music_app.routes import api_wave_a_asgi_routes as wave
-from music_app.services import current_actor_asgi, policy_asgi
+from music_app.services import current_actor_asgi, library_roots, policy_asgi
 from music_app.services.allowed_actions import AllowedActions
 
 
@@ -183,3 +183,55 @@ def test_picker_stops_at_the_child_directory_cap(monkeypatch,tmp_path):
     assert code==409
     assert counts.filesystem_enumerations==1
     assert counts.stat_calls<=2*502+10
+
+
+@pytest.mark.parametrize('added,allowed',[('inside',True),('../outside',False),('//files.example/share',False)])
+def test_a_new_root_must_be_inside_the_opened_folders(monkeypatch,tmp_path,added,allowed):
+    base=tmp_path/'music';base.mkdir()
+    request,effects,_actor=context(monkeypatch,tmp_path)
+    request.app.state.config['ALBUM_HAVEN_LIBRARY_BROWSE_BASES']=[str(base)]
+    visited=[];resolve=library_roots._resolved_path
+    monkeypatch.setattr(library_roots,'_resolved_path',lambda value:visited.append(str(value)) or resolve(value))
+    path=added if added.startswith('//') else str(base/added)
+    async def body():return {'settings':{'main_library_roots':[{'path':path}]}}
+    request.json=body
+    code,answer=invoke(wave.library_settings_write,request)
+    assert (code==200)==allowed and any(effect[0]=='save' for effect in effects)==allowed
+    if not allowed:
+        assert 'outside the folders opened' in answer['error']
+        assert path not in visited
+
+
+def test_saving_roots_contract_checks_only_the_submitted_folders_at_production_library_size(monkeypatch,tmp_path):
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    def run(album_count):
+        base=tmp_path/f'base-{album_count}';base.mkdir()
+        for index in range(album_count):(base/f'Album {index:04d}').mkdir()
+        request,effects,_actor=context(monkeypatch,base)
+        async def body():return {'settings':{'main_library_roots':[{'path':str(base)}]}}
+        request.json=body
+        counts=OperationCounts()
+        with count_filesystem_and_media(monkeypatch,counts):
+            code,_body=invoke(wave.library_settings_write,request)
+        assert code==200 and any(effect[0]=='save' for effect in effects)
+        return counts
+
+    small,production=measure_scale_pair(
+        interaction_id='py:routes/api_wave_a_asgi_routes.py#library_settings_write',
+        small=20,large=1_000,run=run,
+        budgets={'filesystem_enumerations':0,'path_resolves':2,'open_calls':0},
+        growth=('path_resolves',0),
+    )
+    assert small==production
+
+
+def test_a_root_saved_earlier_stays_valid_outside_the_opened_folders(tmp_path):
+    base,earlier=tmp_path/'music',tmp_path/'earlier'
+    saved={'hoarding_library_roots':[{'path':str(earlier)}]}
+    library_roots.refuse_new_roots_outside([str(base)],saved,{'main_library_roots':[str(base)],'hoarding_library_roots':[{'path':str(earlier)}]})
+    for outside in (saved,{'move_policy':{'preferred_main_write_root':'//files.example/share'}}):
+        with pytest.raises(ValueError):
+            library_roots.refuse_new_roots_outside([str(base)],{},outside)
+    library_roots.refuse_new_roots_outside([str(base)],{},{'move_policy':{'preferred_main_write_root':'main-library-root-1'}})

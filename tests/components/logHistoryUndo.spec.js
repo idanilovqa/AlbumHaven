@@ -1,0 +1,156 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+
+// Undo from Log History of an Edits Queue write, on the real Log History console, the shared Button, StatusBadge and
+// OnPageAlert, and the shared dialog (partials/app-form-modal.html, showAppFormDialog) with their own stylesheets.
+// Undo is hollow and small: the height of the Undone badge it becomes. Fictional sample entries only.
+const root = path.join(__dirname, '../..');
+const runtime = file => path.join(root, 'music_app/static/js/runtime', file);
+const dialogMarkup = fs.readFileSync(path.join(root, 'music_app/templates/partials/app-form-modal.html'), 'utf8')
+  .replace(/{%[^]*?%}|{{[^]*?}}/g, '');
+const tagWrite = { id: 'e41', action: 'MusicBrainz tags written', source: 'musicbrainz', artist: 'Fixture Band',
+  album: 'Harbor Lights', undo_ref: 'tags:41', timestamp: '2026-12-21T10:21:00Z' };
+const reason = 'Another file is already named 01 - Glass Stairwell.flac, so nothing was moved back.';
+const questions = [{ label: '01 - Lantern Song.flac',
+  message: "01 - Lantern Song.flac: Title was changed to 'Lantern Song (Live)' after this. Put back 'Lantern Sng'?" }];
+
+async function mountEntry(page, { assess, undo = { status: 200, body: { undone: true } } }) {
+  await page.setContent(`<!doctype html><html><body><section class="utility-detail" id="detail"></section>${dialogMarkup}</body></html>`);
+  for (const file of ['button-component.css', 'runtime/alert-components.css', 'dialog-component.css']) {
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
+  }
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/button-component.js') });
+  await page.evaluate(({ entry, assess, undo }) => {
+    window.escapeHtml = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    window.formatLogHistoryTimestamp = value => String(value || '');
+    window.state = { utility: { activeTab: 'log-history', logHistory: [], allowedActions: { 'library.logs.read': true } } };
+    window.getUtilityModalElements = () => ({ overlay: { hidden: false } });
+    window.showToast = () => {};
+    window.queueRefreshes = 0;
+    window.refreshEditsQueueAfterChange = () => { window.queueRefreshes += 1; };
+    window.undoPosts = [];
+    const reply = ({ status, body }) => Promise.resolve({ ok: status < 400, status, json: async () => body });
+    window.fetch = (url, options = {}) => {
+      if (url.startsWith('/utilities/log-history')) {
+        return reply({ status: 200, body: { ok: true, items: [entry], snapshot: 's', revision: '1', allowed_actions: { 'library.logs.read': true } } });
+      }
+      if (options.method === 'POST') { window.undoPosts.push(JSON.parse(options.body)); return reply(undo); }
+      return reply(assess);
+    };
+  }, { entry: tagWrite, assess, undo });
+  for (const file of ['alert-components.js', 'browser-dialog-helpers.js', 'utility-log-history-query.js', 'utility-log-history-ui.js']) {
+    await page.addScriptTag({ path: runtime(file) });
+  }
+  await page.evaluate(async (id) => {
+    window.renderUtilityLogHistory = () => {
+      document.getElementById('detail').innerHTML = buildUtilityLogHistoryConsole(getUtilityLogHistoryController().getState());
+    };
+    document.addEventListener('click', event => {
+      const action = event.target.closest('#detail [data-log-history-action]')?.getAttribute('data-log-history-action');
+      if (action === 'undo-write') handleUtilityLogHistoryAction(action);
+    });
+    await selectUtilityLogHistoryEvent(id);
+  }, tagWrite.id);
+}
+
+const box = locator => locator.evaluate(node => {
+  const rect = node.getBoundingClientRect();
+  return { left: rect.left, right: rect.right, height: Math.round(rect.height), width: window.innerWidth,
+    background: getComputedStyle(node).backgroundColor };
+});
+
+for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } }, { name: '390 px', viewport: { width: 390, height: 844 } }]) {
+  test.describe(`Log History Undo on ${client.name}`, () => {
+    test.use({ viewport: client.viewport });
+
+    test('a write is undone from its entry: hollow small Undo, then Undone at the same height', async ({ page }) => {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await mountEntry(page, { assess: { status: 200, body: { state: 'ready', questions: [] } } });
+      const undo = page.getByRole('button', { name: 'Undo this write', exact: true });
+      await expect(undo).toBeVisible();
+      await expect(undo).toHaveText('Undo');
+      await expect(undo).toBeEnabled();
+      await expect(undo).toHaveClass(/\bui-button--quiet\b/);
+      const shown = await box(undo);
+      expect(shown.height, 'the small size, as the Undone badge').toBe(26);
+      expect(shown.background, 'hollow, like Cancel').toBe('rgba(0, 0, 0, 0)');
+      expect(shown.left).toBeGreaterThanOrEqual(0);
+      expect(shown.right).toBeLessThanOrEqual(shown.width);
+
+      await undo.click();
+      const badge = page.locator('#detail .ui-status-badge', { hasText: 'Undone' });
+      await expect(badge).toBeVisible();
+      expect((await box(badge)).height).toBe(shown.height);
+      await expect(page.getByRole('button', { name: 'Undo this write' })).toHaveCount(0);
+      await expect(page.locator('#app-form-modal')).toBeHidden();
+      expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'tags:41' }]);
+      expect(await page.evaluate(() => window.queueRefreshes)).toBe(1);
+      expect(errors).toEqual([]);
+    });
+
+    test('changed since: the question lists the change, its buttons are small, and Undo goes ahead on its answer', async ({ page }) => {
+      await mountEntry(page, { assess: { status: 200, body: { state: 'ready', questions, token: 'a'.repeat(64) } } });
+      await page.getByRole('button', { name: 'Undo this write', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Put back these tags?' });
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("Title was changed to 'Lantern Song (Live)' after this. Put back 'Lantern Sng'?");
+      const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+      const confirm = dialog.getByRole('button', { name: 'Undo', exact: true });
+      for (const button of [cancel, confirm]) {
+        const shown = await box(button);
+        expect(shown.height, 'the small size, as the Undone badge').toBe(26);
+        expect(shown.right).toBeLessThanOrEqual(shown.width);
+      }
+      await expect(confirm).toHaveClass(/\bui-button--primary\b/);
+      await expect(cancel).toHaveClass(/\bui-button--quiet\b/);
+
+      await cancel.click();
+      await expect(dialog).toBeHidden();
+      expect(await page.evaluate(() => window.undoPosts)).toEqual([]);
+      await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeEnabled();
+
+      await page.getByRole('button', { name: 'Undo this write', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Put back these tags?' }).getByRole('button', { name: 'Undo', exact: true }).click();
+      await expect(page.locator('#detail .ui-status-badge', { hasText: 'Undone' })).toBeVisible();
+      expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'tags:41', confirm: 'a'.repeat(64) }]);
+      // The next dialog is medium again.
+      expect(await page.locator('#app-form-submit').getAttribute('class')).toMatch(/\bui-button--medium\b/);
+    });
+
+    test('refused: Undo is disabled with the exact reason beside it, within the screen', async ({ page }) => {
+      await mountEntry(page, { assess: { status: 200, body: { state: 'refused', reason } } });
+      const undo = page.getByRole('button', { name: 'Undo this write', exact: true });
+      await expect(undo).toBeDisabled();
+      const alert = page.locator('#detail .on-page-alert', { hasText: reason });
+      await expect(alert).toBeVisible();
+      const shown = await box(alert);
+      expect(shown.left).toBeGreaterThanOrEqual(0);
+      expect(shown.right).toBeLessThanOrEqual(shown.width);
+      await undo.click({ force: true });
+      expect(await page.evaluate(() => window.undoPosts)).toEqual([]);
+    });
+
+    test('refused at the click: the reason replaces the enabled Undo', async ({ page }) => {
+      await mountEntry(page, { assess: { status: 200, body: { state: 'ready', questions: [] } },
+        undo: { status: 409, body: { detail: reason } } });
+      await page.getByRole('button', { name: 'Undo this write', exact: true }).click();
+      await expect(page.locator('#detail .on-page-alert', { hasText: reason })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeDisabled();
+      expect(await page.evaluate(() => window.queueRefreshes)).toBe(0);
+    });
+
+    test('already undone shows Undone; an account that may not read it sees no Undo', async ({ page }) => {
+      await mountEntry(page, { assess: { status: 200, body: { state: 'undone' } } });
+      await expect(page.locator('#detail .ui-status-badge', { hasText: 'Undone' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Undo this write' })).toHaveCount(0);
+
+      await mountEntry(page, { assess: { status: 403, body: { detail: 'Forbidden' } } });
+      await expect(page.getByRole('heading', { name: 'MusicBrainz tags written' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Undo this write' })).toHaveCount(0);
+      await expect(page.locator('#detail .ui-status-badge')).toHaveCount(0);
+    });
+  });
+}

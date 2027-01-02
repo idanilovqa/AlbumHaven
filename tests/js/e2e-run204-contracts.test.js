@@ -77,13 +77,15 @@ for (const mode of ['regular', 'waveform']) {
     const height = waveformMode ? 100 : 76;
     const center = waveformMode ? 57 : 39;
     const timelineHeight = waveformMode ? 56 : 48;
+    // With the progress bar the text line and the bar both stand within the art's height (owner 2027-01-01).
+    const timelineCenter = waveformMode ? 57 : 51;
     const bounds = (x, y, width, h) => ({ x, y, width, height: h });
     const checkpoint = {
       presentation: mode, paddingLeft: 28, player: bounds(0, 0, 1000, height),
       collapse: bounds(0, center-10, 20, 20), cover: bounds(28, center-24, 48, 48),
-      play: bounds(90, center-24, 48, 48), timeline: bounds(156, center-timelineHeight/2, 800, timelineHeight),
-      metadata: bounds(waveformMode ? 28 : 156, waveformMode ? 7 : 10, 500, 20),
-      timestamp: bounds(900, waveformMode ? 8 : 11, 50, 20),
+      play: bounds(90, center-24, 48, 48), timeline: bounds(156, timelineCenter-timelineHeight/2, 800, timelineHeight),
+      metadata: bounds(waveformMode ? 28 : 156, waveformMode ? 7 : 18, 500, 20),
+      timestamp: bounds(900, waveformMode ? 8 : 19, 50, 20),
       waveform: bounds(156, center-(waveformMode ? 28 : 3.92), 800, waveformMode ? 56 : 7.84),
     };
     function expect(actual) {

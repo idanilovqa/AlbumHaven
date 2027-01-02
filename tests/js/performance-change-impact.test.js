@@ -41,7 +41,7 @@ test('sensitive browse, sidebar, modal, status, and mobile changes select their 
     ['music_app/services/http_compression.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
     // Every HTML document render reads the account's layout preferences.
     ['music_app/services/client_layout_preferences.py', ['app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-source-switch']],
-    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup', 'loose-tracks-open', 'search-during-scan']],
+    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup', 'loose-tracks-open', 'search-during-scan', 'series-tree-navigation']],
     ['music_app/static/js/runtime/cover-lookup-modal-and-drawer.js', ['cover-lookup']],
     ['music_app/services/cover_lookup_runtime.py', ['cover-lookup']],
     ['music_app/services/album_release_candidates.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
@@ -235,4 +235,20 @@ test('cover and track reference owners require the search, Problematic Files and
       assert.ok(targets.includes(target), `${changedPath} must require ${target}`);
     }
   }
+});
+
+// A case that judges a gate's measures is an owner of that gate's target: changing how it measures or reports
+// runs the target on the intermediate tier too.
+test('the Artist Tree and notification history cases select their own targets', () => {
+  const artistTree = 'tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js';
+  const history = 'tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js';
+  assert.deepEqual(resolveRequiredPerformanceTargets(contract, [artistTree]), ['artist-tree-scroll-navigation']);
+  assert.deepEqual(resolveRequiredPerformanceTargets(contract, [history]), ['notification-history']);
+  for (const owner of [artistTree, history]) assert.ok(contract.requiredPaths.includes(owner), owner);
+  assert.deepEqual(resolveRequiredPerformanceTargets(contract, ['tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js']), ['selected-artist']);
+  assert.deepEqual(resolveRequiredPerformanceTargets(contract, ['tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js']), ['all-artists', 'search-all-artists']);
+  assert.deepEqual(resolveRequiredPerformanceTargets(contract, ['tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js']), ['edit-tags-post-edit']);
+  assert.ok(contract.requiredPaths.includes('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js'));
+  assert.ok(contract.requiredPaths.includes('tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js'));
+  assert.ok(contract.requiredPaths.includes('tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js'));
 });

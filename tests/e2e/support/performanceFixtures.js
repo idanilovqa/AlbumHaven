@@ -3,11 +3,16 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test as base } from './baseFixtures.js';
+import { expect } from '../helpers/clockExpect.js';
+import { takeEndedClocks } from '../helpers/clockScope.js';
+import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
-import { selectedPerformanceContractName } from '../helpers/timingBudget.js';
+import {
+  evaluateTimingBudget, expectTimingBudget, performanceTimingBudget, selectedPerformanceContractName,
+} from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
+import { drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances } from '../helpers/interactionDisturbance.js';
 
 import {
   createPerformanceCheckpointRecorder,
@@ -411,6 +416,15 @@ function buildCoverLookupLocalSummaryCards(_checkpoints, metricsPayload) {
   ];
 }
 
+// A case that publishes only the timings it judges: one card a judged timing, as the case labelled it.
+function buildJudgedTimingSummaryCards(checkpoints) {
+  return checkpoints.map((checkpoint) => ({
+    label: checkpoint.label,
+    value: Number.isFinite(checkpoint.timingMs) ? `${Math.round(checkpoint.timingMs)} ms` : 'Not recorded',
+    note: '',
+  }));
+}
+
 function buildNotificationHistoryLocalSummaryCards(_checkpoints, metricsPayload) {
   return [
     ['Drawer Open', metricsPayload?.drawerOpenMs, 'First 50-row page'],
@@ -418,6 +432,7 @@ function buildNotificationHistoryLocalSummaryCards(_checkpoints, metricsPayload)
     ['Post-History Search', metricsPayload?.searchGalleryReadyMs, 'Search and decoded gallery'],
     ['Post-History Tree', metricsPayload?.treeGalleryReadyMs, 'Direct Artist Tree selection'],
     ['Notification Cover Lookup', metricsPayload?.coverLookupModalReadyMs, 'Correct task modal'],
+    ['Gallery Cover Lookup', metricsPayload?.galleryCoverLookupModalReadyMs, 'Album Details after the history'],
     ['Post-History Gallery Scroll', metricsPayload?.galleryScrollMs, 'Native wheel response'],
   ].map(([label, timingMs, note]) => ({
     label,
@@ -490,11 +505,29 @@ function buildLooseTracksOpenSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildSeriesTreeNavigationSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Series Tree Open', 'treeOpenMs', 'View rail click to every tree row, the slower of cold and warm'],
+    ['Series Gallery', 'seriesGalleryMs', 'Tree row click to the series name and its first card, the slowest of three opens'],
+  ]);
+}
+
+function buildEditsQueueLongAlbumsSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Edits Queue Usable', 'editsQueueUsableMs', 'Tab click to the first changes on screen, the slower of cold and warm'],
+    ['Redo', 'editsQueueRedoMs', 'Redo click to the row in its new state, the slower of an applied and an approved change'],
+    ['Settings Again', 'settingsReopenMs', 'Settings closed after a Redo and opened again until the changes are on screen'],
+  ]);
+}
+
 function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   return buildTimingSummaryCards(metricsPayload, [
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
     ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
     ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
+    ['Trivial Read While The Library Loads, 95th Percentile', 'loadPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
+    ['Trivial Read While Albums Are Grouped, 95th Percentile', 'groupingPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
+    ['Trivial Read While The Scan Publishes, 95th Percentile', 'publicationPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
   ]);
 }
 
@@ -748,17 +781,29 @@ function buildScanIncrementalSummaryCards(checkpoints, metricsPayload, label) {
   ];
 }
 
+// config.reportedTimings: [metricId, source, label] of each time the case reports anyway and judges nowhere else. The
+// source is its key in the metrics payload or its checkpoint's; as the case completes, the slowest value under it is
+// judged softly by the metric's budget and becomes a row. A value that is missing then fails.
 async function useSyntheticPerformanceReportFixture({ page, performanceReport }, use, config) {
   const recorder = createPerformanceCheckpointRecorder(config.runLabel);
   let metricsPayload = null;
   const terminalTimingOutcomes = [];
+  const reportedTimings = config.reportedTimings || [];
+  // What a case notes the moment it measures, before a hard judgement that may end it: one row a measure.
+  const measuredTimings = new Map();
   let contractComplete = false;
+  const timingRow = ({ metricId, key, outcome }) => ({
+    key, metricId, contractName: outcome.contractName,
+    units: 'ms', actual: outcome.actualMs, targetMaximum: outcome.targetMaximum,
+    graceMs: outcome.graceMs, hardCeiling: outcome.hardCeiling,
+  });
 
   await use({
     get checkpoints() {
       return recorder.checkpoints;
     },
     async recordTimingCheckpoint({ key, label, timingMs, details = null }) {
+      noteTimingCheckpoint(key, timingMs);
       const memorySample = await sampleMemoryPoint(page);
       return recorder.recordTimingCheckpoint({
         key,
@@ -812,13 +857,28 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
     recordTerminalTimingOutcome(metricId, key, outcome) {
       terminalTimingOutcomes.push({ metricId, key, outcome });
     },
+    // In memory only and nothing in the page, so it can sit between two measured steps. A later note of the same
+    // measure (a running maximum) replaces the earlier one.
+    recordMeasuredTiming(budget, key, timingMs) {
+      const outcome = evaluateTimingBudget(timingMs, budget);
+      measuredTimings.set(budget.metricId, { metricId: budget.metricId, key, outcome });
+      return outcome;
+    },
     recordContractCompletion() {
       contractComplete = true;
+      for (const [metricId, source, label] of reportedTimings) {
+        const taken = [metricsPayload?.[source], ...recorder.checkpoints.filter(({ key }) => key === source).map(({ timingMs }) => timingMs)]
+          .filter(Number.isFinite);
+        const outcome = expectTimingBudget(
+          expect.soft, taken.length ? Math.max(...taken) : null, performanceTimingBudget(metricId), label,
+        );
+        terminalTimingOutcomes.push({ metricId, key: metricId.split('.').at(-1), outcome });
+      }
     },
   });
 
   if (contractComplete && terminalTimingOutcomes.length > 0) {
-    const expectedMetricIds = config.expectedTimingMetricIds || [];
+    const expectedMetricIds = [...(config.expectedTimingMetricIds || []), ...reportedTimings.map(([metricId]) => metricId)];
     if (expectedMetricIds.length !== terminalTimingOutcomes.length) {
       throw new Error(`${config.reportId} did not record every declared terminal timing metric.`);
     }
@@ -829,14 +889,22 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
         functionalChecksComplete: true,
         nonTimingChecksComplete: true,
         expectedMetricIds,
-        results: terminalTimingOutcomes.map(({ metricId, key, outcome }) => ({
-          key, metricId, contractName: outcome.contractName,
-          units: 'ms', actual: outcome.actualMs, targetMaximum: outcome.targetMaximum,
-          graceMs: outcome.graceMs, hardCeiling: outcome.hardCeiling,
-          allowedMaximum: outcome.hardCeiling, performanceStatus: outcome.status,
-          passed: outcome.passed,
+        results: terminalTimingOutcomes.map((timing) => ({
+          ...timingRow(timing),
+          allowedMaximum: timing.outcome.hardCeiling, performanceStatus: timing.outcome.status,
+          passed: timing.outcome.passed,
         })),
       },
+    };
+  } else if (measuredTimings.size > 0) {
+    // The case ended before its contract was complete (a hard judgement threw). This teardown still runs and still
+    // publishes the run, so what was measured up to the failure is in the report: under a name of its own, never as
+    // benchmarkValidation, whose rows are a complete case's and the only ones a recorded maximum is taken from.
+    metricsPayload = {
+      ...(metricsPayload || {}),
+      timingsBeforeFailure: [...measuredTimings.values()].map((timing) => ({
+        ...timingRow(timing), performanceStatus: timing.outcome.status, passed: timing.outcome.passed,
+      })),
     };
   }
 
@@ -859,6 +927,19 @@ export const test = base.extend({
     const quarantined = findQuarantinedCase(testInfo);
     testInfo.skip(Boolean(quarantined), quarantined ? describeQuarantine(quarantined) : '');
     await use(quarantined);
+  }, { auto: true }],
+  // Per measured time: how late its end can be at most (`latestMs`), each wait it held and how many looks that took. The
+  // time read is the page's own time plus no more than `latestMs`.
+  clockEnds: [async ({}, use, testInfo) => {
+    takeEndedClocks();
+    await use();
+    const clocks = takeEndedClocks();
+    if (clocks.length) {
+      await testInfo.attach('clock-ends', { body: JSON.stringify(clocks, null, 1), contentType: 'application/json' });
+      // A passing run keeps no attachment, only its log.
+      console.log(`[clock-ends] at most this late, ms (-: no look failed): ${clocks
+        .map(({ at, latestMs }) => `${at} ${latestMs === null ? '-' : Math.ceil(latestMs)}`).join(', ')}`);
+    }
   }, { auto: true }],
   syntheticSearchInventory: [async ({}, use) => {
     await use(await loadSyntheticSearchInventory());
@@ -909,6 +990,7 @@ export const test = base.extend({
 
   performanceReport: async ({ stepLogger, testArtifacts }, use) => {
     let payload = null;
+    resetClockDisturbances();
 
     await use({
       publishRun(nextPayload) {
@@ -919,6 +1001,8 @@ export const test = base.extend({
     if (!payload) {
       return;
     }
+    // A diagnosis beside the rows: the forced collections of this test against the clocks timed around them.
+    payload = { ...payload, rawMetrics: { ...payload.rawMetrics, clockDisturbances: drainClockDisturbances() } };
 
     const declaredValidation = payload.rawMetrics?.benchmarkValidation;
     const terminalValidation = declaredValidation
@@ -1202,6 +1286,51 @@ export const test = base.extend({
     });
   },
 
+  // The Artist Tree target's judging cases. Each publishes only the timings it judges; the target itself has no
+  // report (scripts/run-performance-playwright.cjs extraReportIds).
+  artistTreeJumpsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-jumps-local',
+      reportId: 'artistTreeJumpsLocal',
+      caseId: 'FTC-GALLERY-NAV-032',
+      title: 'Artist Tree Jumps And Root HTML',
+      intro: 'The root HTML response at first load and after browsing, and the slowest artist jump of the case, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: [
+        'artist-tree-scroll-navigation.rootHtmlResponseMs',
+        'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs',
+        'artist-tree-scroll-navigation.jumpAlignedMs',
+      ],
+    });
+  },
+
+  artistTreeContinuationLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-continuation-local',
+      reportId: 'artistTreeContinuationLocal',
+      caseId: 'FTC-GALLERY-NAV-032',
+      title: 'Root Gallery Continuation And Root HTML',
+      intro: 'The root HTML response at first load and the root gallery continuation commit, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: [
+        'artist-tree-scroll-navigation.rootHtmlResponseMs',
+        'artist-tree-scroll-navigation.continuationCommittedMs',
+      ],
+    });
+  },
+
+  artistTreeWindowsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-windows-local',
+      reportId: 'artistTreeWindowsLocal',
+      caseId: 'FTC-GALLERY-NAV-052',
+      title: 'Artist Tree Windows Root HTML',
+      intro: 'The root HTML response at first load of the windowed Artist Tree case, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['artist-tree-scroll-navigation.rootHtmlResponseMs'],
+    });
+  },
+
   utilityProblematicFilesLocalReport: async ({ page, performanceReport }, use) => {
     await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
       runLabel: 'utility-problematic-files-local',
@@ -1243,7 +1372,41 @@ export const test = base.extend({
         'selected-artist.notificationDrawerCloseMs',
         'selected-artist.galleryReturnMs',
         'selected-artist.albumDetailsOpenMs',
+        'selected-artist.albumDetailsCloseMs',
+        'selected-artist.tagEditorFocusLongTaskMs',
+        'selected-artist.tagEditorTypingLongTaskMs',
+        'selected-artist.tagEditorCancelLongTaskMs',
+        'selected-artist.notificationDrawerOpenLongTaskMs',
+        'selected-artist.notificationDrawerCloseLongTaskMs',
+        'selected-artist.galleryReturnLongTaskMs',
+        'selected-artist.albumDetailsCloseLongTaskMs',
       ],
+    });
+  },
+
+  // The gallery artwork diagnostic's two hard-judged timings; the target itself has no report.
+  galleryArtworkDiversityLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'gallery-artwork-diversity-local',
+      reportId: 'galleryArtworkDiversityLocal',
+      caseId: 'FTC-GALLERY-NAV-036',
+      title: 'Gallery Artwork First Cover And Window Recovery',
+      intro: 'The first visible decoded gallery cover and the slowest decoded window of a sustained traversal, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['gallery-artwork-diversity.firstVisibleDecodedMs', 'gallery-artwork-diversity.windowRecoveryMs'],
+    });
+  },
+
+  // The target's stale-projection case: its two hard-judged timings, beside the target's own report.
+  selectedArtistColdLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'selected-artist-cold-local',
+      reportId: 'selectedArtistColdLocal',
+      caseId: 'FTC-GALLERY-STARTUP-005Q',
+      title: 'Selected Artist Cold Start With A Stale Projection',
+      intro: 'The selected-artist gallery of an app restarted with a stale relation projection, and the Home that supersedes its startup, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['selected-artist.coldSelectedGalleryMs', 'selected-artist.coldHomeMs'],
     });
   },
 
@@ -1263,6 +1426,10 @@ export const test = base.extend({
         'cover-lookup.reopenAfterSaveMs',
         'cover-lookup.localCardsShownMs',
         'cover-lookup.reopenAllCardsShownMs',
+        'cover-lookup.modalVisibleLongTaskMs',
+        'cover-lookup.candidateSelectionLongTaskMs',
+        'cover-lookup.saveAcceptedLongTaskMs',
+        'cover-lookup.reopenAfterSaveLongTaskMs',
       ],
     });
   },
@@ -1281,10 +1448,18 @@ export const test = base.extend({
         'notification-history.searchGalleryReadyMs',
         'notification-history.treeGalleryReadyMs',
         'notification-history.coverLookupModalReadyMs',
+        'notification-history.galleryCoverLookupModalReadyMs',
         'notification-history.galleryScrollMs',
         'notification-history.coverLookupShellMs',
         'notification-history.coverLookupContentMs',
         'notification-history.coverLookupDecodedArtMs',
+        'notification-history.drawerOpenLongTaskMs',
+        'notification-history.historyScrollLongTaskMs',
+        'notification-history.searchLongTaskMs',
+        'notification-history.treeSelectionLongTaskMs',
+        'notification-history.coverLookupLongTaskMs',
+        'notification-history.galleryCoverLookupLongTaskMs',
+        'notification-history.galleryScrollLongTaskMs',
       ],
     });
   },
@@ -1297,6 +1472,11 @@ export const test = base.extend({
       title: 'Repeated Edit Tags And Post-Edit Navigation Benchmark',
       intro: 'This synthetic performance report records four Edit Tags opens, three terminal tag saves, retained renderer state, clean notification dismissal, and same-session navigation against the complete library fixture.',
       buildSummaryCards: buildEditTagsPostEditSummaryCards,
+      reportedTimings: [
+        ['edit-tags-post-edit.searchResponseMs', 'post-edit-search-response', 'Post-edit search response'],
+        ['edit-tags-post-edit.searchCoverReadyMs', 'post-edit-search-cover-ready', 'Post-edit search visible covers'],
+        ['edit-tags-post-edit.treeCoverReadyMs', 'post-edit-tree-cover-ready', 'Post-edit tree visible covers'],
+      ],
       expectedTimingMetricIds: [
         'edit-tags-post-edit.tagEditorOpenMs',
         'edit-tags-post-edit.searchGalleryReadyMs',
@@ -1307,6 +1487,11 @@ export const test = base.extend({
         'edit-tags-post-edit.albumDetailsCoverMs',
         'edit-tags-post-edit.artistJumpAlignedMs',
         'edit-tags-post-edit.rootContinuationCommittedMs',
+        'edit-tags-post-edit.concurrentProbeMaximumMs',
+        'edit-tags-post-edit.saveCommitMs',
+        'edit-tags-post-edit.saveGalleryPatchMs',
+        'edit-tags-post-edit.typoSaveResponseToSavedMs',
+        'edit-tags-post-edit.saveResponseToSavedMaximumMs',
       ],
     });
   },
@@ -1359,6 +1544,13 @@ export const test = base.extend({
       title: 'Cold First Start After A Deploy Benchmark',
       intro: 'This synthetic performance report records the first start after a deploy (migrations and the deploy step only): the first page, its populated gallery and the first artist open through the real UI while the start-up builds relationships and gallery scopes once.',
       buildSummaryCards: buildColdStartSummaryCards,
+      reportedTimings: [
+        ['cold-start.htmlResponseMs', 'htmlResponseMs', 'Cold start root HTML response'],
+        ['cold-start.galleryPopulatedMs', 'galleryPopulatedMs', 'Cold start populated gallery'],
+        ['cold-start.firstArtistOpenMs', 'firstArtistOpenMs', 'Cold start first artist open'],
+        ['cold-start.relationBuildObservedMs', 'relationBuildObservedMs', 'Cold start relationship build'],
+        ['cold-start.relationsReadyAtMs', 'relationsReadyAtMs', 'Cold start relationships ready'],
+      ],
       expectedTimingMetricIds: ['cold-start.firstPageReadyMs'],
     });
   },
@@ -1376,6 +1568,25 @@ export const test = base.extend({
         'loose-tracks-open.libraryWideReopenMs',
         'loose-tracks-open.artistOpenMs',
         'loose-tracks-open.artistPhoneOpenMs',
+        'loose-tracks-open.libraryWideOpenLongTaskMs',
+        'loose-tracks-open.libraryWideReopenLongTaskMs',
+        'loose-tracks-open.artistOpenLongTaskMs',
+        'loose-tracks-open.artistPhoneOpenLongTaskMs',
+      ],
+    });
+  },
+
+  seriesTreeNavigationLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'series-tree-navigation-local',
+      reportId: 'seriesTreeNavigationLocal',
+      caseId: 'FTC-SERIES-NAV-001P',
+      title: 'Series Tree Navigation Benchmark',
+      intro: 'This synthetic performance report records opening the Series tree (cold and warm) and a series gallery from it (a list of 100 albums cold and warm, a series of five warm), over 3,000 decided albums in 410 series and lists.',
+      buildSummaryCards: buildSeriesTreeNavigationSummaryCards,
+      expectedTimingMetricIds: [
+        'series-tree-navigation.treeOpenMs',
+        'series-tree-navigation.seriesGalleryMs',
       ],
     });
   },
@@ -1386,12 +1597,24 @@ export const test = base.extend({
       reportId: 'searchDuringScanLocal',
       caseId: 'FTC-SEARCH-SCAN-001P',
       title: 'Search During Full Rescan Benchmark',
-      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search.',
+      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search, and a trivial signed-in read sampled at a fixed interval during the scan.',
       buildSummaryCards: buildSearchDuringScanSummaryCards,
       expectedTimingMetricIds: [
         'search-during-scan.idleSearchMs',
         'search-during-scan.scanSearchMs',
         'search-during-scan.scanArtistSearchMs',
+        'search-during-scan.idleSearchLongTaskMs',
+        'search-during-scan.scanSearchLongTaskMs',
+        'search-during-scan.scanArtistSearchLongTaskMs',
+        'search-during-scan.loadPressP50Ms',
+        'search-during-scan.loadPressP95Ms',
+        'search-during-scan.loadPressMaxMs',
+        'search-during-scan.groupingPressP50Ms',
+        'search-during-scan.groupingPressP95Ms',
+        'search-during-scan.groupingPressMaxMs',
+        'search-during-scan.publicationPressP50Ms',
+        'search-during-scan.publicationPressP95Ms',
+        'search-during-scan.publicationPressMaxMs',
       ],
     });
   },
@@ -1407,6 +1630,7 @@ export const test = base.extend({
       expectedTimingMetricIds: [
         'presses-during-scan-worker.scanSearchMs',
         'presses-during-scan-worker.scanArtistSearchMs',
+        'presses-during-scan-worker.pressP50Ms',
         'presses-during-scan-worker.pressP95Ms',
         'presses-during-scan-worker.pressMaxMs',
       ],
@@ -1450,6 +1674,9 @@ export const test = base.extend({
       title: 'Visible Search Browse Benchmark',
       intro: 'This synthetic performance report captures the visible search UI flow through the selected library_browse repository after choosing a query from the root sidebar. It is a focused seam checkpoint inside the broader synthetic performance suite.',
       buildSummaryCards: buildSearchBrowseFocusedLocalSummaryCards,
+      reportedTimings: [
+        ['search-browse.repeatedSearchCoversMs', 'warm-search-visible-covers', 'Repeated search visible covers'],
+      ],
       expectedTimingMetricIds: [
         'search-browse.searchBrowseReadyMs',
         'search-browse.searchPopulatedReadyMs',
@@ -1481,6 +1708,13 @@ export const test = base.extend({
       title: 'Gallery Sources Switch Benchmark',
       intro: 'This synthetic performance report times each Sources switch on the large library, from the click to a settled gallery showing the selected sources.',
       buildSummaryCards: buildGallerySourceSwitchSummaryCards,
+      reportedTimings: [
+        ['gallery-source-switch.firstAddedAlbumMs', 'firstAddedAlbumMs', 'First album of an added root shown'],
+        ['gallery-source-switch.lastAddedAlbumMs', 'lastAddedAlbumMs', 'Last album of the added roots shown'],
+        ['gallery-source-switch.removedRootGoneMs', 'removedRootGoneMs', 'Album of a removed root gone'],
+        ['gallery-source-switch.firstAlbumServedMs', 'firstAlbumServedMs', 'First album of an added root served'],
+        ['gallery-source-switch.lastAlbumServedMs', 'lastAlbumServedMs', 'Last album of the added roots served'],
+      ],
       expectedTimingMetricIds: ['gallery-source-switch.selectionReadyMs'],
     });
   },
@@ -1507,6 +1741,22 @@ export const test = base.extend({
     });
   },
 
+  editsQueueLongAlbumsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'edits-queue-long-albums-local',
+      reportId: 'editsQueueLongAlbumsLocal',
+      caseId: 'FTC-MBID-044',
+      title: 'Edits Queue Of Long Albums Benchmark',
+      intro: 'This synthetic performance report records opening the Edits Queue, cold and warm, a Redo in it, and Settings opened again after it, with 70,000 applied and 15,000 waiting changes in albums of 10 to 20 songs.',
+      buildSummaryCards: buildEditsQueueLongAlbumsSummaryCards,
+      expectedTimingMetricIds: [
+        'edits-queue-long-albums.editsQueueUsableMs',
+        'edits-queue-long-albums.editsQueueRedoMs',
+        'edits-queue-long-albums.editsQueueRedoLongTaskMs',
+      ],
+    });
+  },
+
   problematicFilesSearchLocalReport: async ({ page, performanceReport }, use) => {
     await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
       runLabel: 'problematic-files-search-local',
@@ -1527,6 +1777,18 @@ export const test = base.extend({
       title: 'Cold Scanner/Index/Cache Isolated Benchmark',
       intro: 'This isolated scanner/index/cache benchmark captures scanner startup, discovery, indexing, 100/300/500-folder thresholds, browse-during-scan responsiveness, and browse memory checkpoints against generated temporary media fixtures. Phase 6 requires this suite to use isolated Postgres-backed scan/cache/index state; it remains separate from real-app Postgres browse/load benchmarks because it measures scanner behavior.',
       buildSummaryCards: buildScanColdSummaryCards,
+      reportedTimings: [
+        ['scan-cold.loaderVisibleMs', 'loader-visible', 'Scan loader visible'],
+        ['scan-cold.discoveryVisibleMs', 'discovery-visible', 'Scan discovery visible'],
+        ['scan-cold.indexingVisibleMs', 'indexing-visible', 'Scan indexing visible'],
+        ['scan-cold.elapsedTimerStartedMs', 'elapsed-timer-started', 'Scan elapsed timer started'],
+        ['scan-cold.browseReadyMs', 'browse-button-visible', 'Browse button visible during the scan'],
+        ['scan-cold.browseLoadMs', 'browseLoadMs', 'Browse during the scan loaded'],
+        ['scan-cold.scanPageReturnMs', 'scan-page-return-visible', 'Return to the scan page'],
+        ['scan-cold.selectedArtistReadyMs', 'selected-artist-gallery-ready', 'Artist opened during the scan'],
+        ['scan-cold.allArtistsReturnMs', 'all-artists-return-ready', 'Return to All artists during the scan'],
+        ['scan-cold.scanCompleteMs', 'scan-complete', 'Cold scan complete'],
+      ],
       expectedTimingMetricIds: [
         'scan-cold.activeBackStableMs', 'scan-cold.activeBackReadyMs',
         'scan-cold.resumeBrowseStableMs', 'scan-cold.resumeBrowseReadyMs',
@@ -1554,6 +1816,9 @@ export const test = base.extend({
       title: 'Incremental New Album Scanner/Index/Cache Isolated Benchmark',
       intro: 'This isolated scanner/index/cache benchmark captures incremental scan timing from one new temporary album addition through visible UI appearance and settled idle memory. Phase 6 requires this suite to use isolated Postgres-backed scan/cache/index state; it remains separate from real-app Postgres browse/load benchmarks because it measures incremental scanner behavior.',
       buildSummaryCards: (checkpoints, metricsPayload) => buildScanIncrementalSummaryCards(checkpoints, metricsPayload, 'New album'),
+      reportedTimings: [
+        ['scan-add-album.scanStartedMs', 'incremental-scan-started', 'Quick scan for a new album started'],
+      ],
       expectedTimingMetricIds: ['scan-add-album.uiUpdatedMs'],
     });
   },
@@ -1566,6 +1831,10 @@ export const test = base.extend({
       title: 'Incremental Metadata Scanner/Index/Cache Isolated Benchmark',
       intro: 'This isolated scanner/index/cache benchmark captures incremental scan timing from one temporary metadata change through visible UI update and settled idle memory. Phase 6 requires this suite to use isolated Postgres-backed scan/cache/index state; it remains separate from real-app Postgres browse/load benchmarks because it measures incremental scanner behavior.',
       buildSummaryCards: (checkpoints, metricsPayload) => buildScanIncrementalSummaryCards(checkpoints, metricsPayload, 'Metadata change'),
+      reportedTimings: [
+        ['scan-metadata.scanStartedMs', 'metadata-scan-started', 'Quick scan for changed tags started'],
+        ['scan-metadata.uiUpdatedMs', 'metadata-visible', 'Changed album title visible'],
+      ],
       expectedTimingMetricIds: [
         'scan-metadata.cachedBrowseReadyMs', 'scan-metadata.cachedBrowseStableMs',
         'scan-metadata.searchReadyMs',

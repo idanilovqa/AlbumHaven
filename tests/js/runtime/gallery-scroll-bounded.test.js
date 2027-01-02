@@ -14,6 +14,7 @@ const RUNTIME_FILES = [
   'markup-format-helpers.js',
   'album-artbox.js',
   'gallery-main-components.js',
+  'gallery-album-types.js',
   'gallery-main-state.js',
   'gallery-main-interactions.js',
 ];
@@ -75,6 +76,7 @@ function loadGallery(artistCount) {
     ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     console,
     escapeHtml: value => String(value ?? ''),
+    resolveViewAlbumTop: () => '',
     cssEscape: value => String(value),
     state: {
       gallery: {},

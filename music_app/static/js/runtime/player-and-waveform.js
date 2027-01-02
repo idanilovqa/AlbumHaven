@@ -5,6 +5,7 @@ function getPlayerElements() {
     coverButton: document.getElementById('player-cover-button'),
     play: document.getElementById('player-play'),
     love: document.getElementById('player-love'),
+    savedList: document.getElementById('player-saved-list'),
     title: document.getElementById('player-title'),
     artist: document.getElementById('player-artist'),
     albumLink: document.getElementById('player-album-link'),
@@ -310,6 +311,17 @@ function getProblematicAlbumNavigationOptions(album, selected) {
       variant: 'wide', action: true, key: album.key, selected, label: album.name,
       subtitle: `${Number(album.song_count).toLocaleString('en-US')} songs · Not in your library`,
       artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: album.name }), artworkLabel: album.name,
+      count: null, countHidden: true,
+      attributes: { 'data-problematic-album-key': album.key },
+    };
+  }
+  if (album?.entity_kind === 'musicbrainz_relationship') {
+    const bandName = String(album.name || '').trim() || 'Unknown band';
+    const artworkLabel = `Artist ${bandName}`;
+    return {
+      variant: 'wide', action: true, key: album.key, selected, label: bandName,
+      subtitle: `${String(album.album_artist || '').trim() || 'Unknown artist'} · ${String(album.problem_reasons?.[0] || '')}`,
+      artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: artworkLabel }), artworkLabel,
       count: null, countHidden: true,
       attributes: { 'data-problematic-album-key': album.key },
     };

@@ -6,7 +6,7 @@ const vm = require('node:vm');
 function load(view, search = '') {
   const context = { state: { view, gallery: {} }, URL, window: { location: { href: `https://localhost/${search}` } } };
   vm.createContext(context);
-  for (const file of ['gallery-main-state.js', 'gallery-main-interactions.js']) {
+  for (const file of ['gallery-album-types.js', 'gallery-main-state.js', 'gallery-main-interactions.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime', file), 'utf8'), context);
   }
   return context;

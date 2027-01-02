@@ -6,15 +6,18 @@ creates its own accounts and libraries and removes only those; change rows casca
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import select
 import uuid
+from contextlib import contextmanager
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
 import pytest
 
+from music_app.services.library_change_broker import stream_library_changes
 from music_app.services.library_change_events_postgres import LibraryChangeEventRepository
 
 
@@ -240,6 +243,62 @@ def test_reader_must_resync_when_its_cursor_cannot_be_replayed(pg):
     assert pg.repository.read_since(library_id=library, account_id=account, since=since).resync is True
     page = pg.repository.read_since(library_id=library, account_id=account, since=head - 1)
     assert (page.resync, [event.revision for event in page.events]) == (False, [head])
+
+
+def test_a_library_quiet_past_the_retention_keeps_its_head_and_reloads_no_page(pg):
+    # CI 52122619089: every event of the restored library was older than a day, so the start pruned them all and the
+    # head fell to 0, below what was pruned. Each page then read a resync, on opening and again at every keepalive,
+    # and loaded its whole view again although nothing had changed.
+    library, account = pg.libraries[0], pg.accounts[0]
+    with pg.connect() as writer:
+        _bump_inventory(writer, library)
+    head = pg.repository.head()
+
+    with pg.connect(setup=True) as connection:
+        @contextmanager
+        def same_transaction(*_args, **_kwargs):
+            yield connection
+
+        # Every event of the database is aged in this one transaction, which is rolled back at the end.
+        repository = LibraryChangeEventRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "one"}, connect=same_transaction)
+        connection.execute("update library.change_events set created_at = now() - interval '25 hours'")
+        assert repository.prune() >= 1
+        assert connection.execute("select count(*) as n from library.change_events").fetchone()["n"] == 0
+
+        assert repository.head() == head
+        missed = repository.read_since(library_id=library, account_id=account, since=head - 1)
+        assert (missed.resync, missed.head) == (True, head)
+
+        for since in (head, None):  # a page that knows the head, and one drawn before the server knew it
+            assert _frames_of_a_quiet_stream(repository, library, account, since, keepalives=5) == []
+        connection.rollback()
+
+
+def _frames_of_a_quiet_stream(repository, library, account, since, *, keepalives):
+    """What an open page is sent, besides keepalives, while nothing changes."""
+    waits = []
+
+    async def scenario():
+        async def read_page(cursor):
+            return repository.read_since(library_id=library, account_id=account, since=cursor)
+
+        async def wait_for_change(_timeout):
+            waits.append(1)
+            return False
+
+        async def left():
+            return len(waits) >= keepalives
+
+        async def allowed():
+            return True
+
+        return [frame async for frame in stream_library_changes(
+            since=since, read_page=read_page, wait_for_change=wait_for_change, authorized=allowed, is_disconnected=left,
+        )]
+
+    frames = asyncio.run(scenario())
+    assert len(waits) == keepalives
+    return [frame for frame in frames if "event:" in frame]
 
 
 def test_a_transaction_that_suppresses_change_events_records_none(pg):

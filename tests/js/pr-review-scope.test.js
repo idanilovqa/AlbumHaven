@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { FUNCTIONAL_CASE_COUNT } = require('../../scripts/ci/validate-functional-shards.cjs');
 const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
 // A complete run selects every target of every profile; the planner (scripts/ci/plan-ci.cjs) makes the jobs.
 const ALL_PERFORMANCE = Object.fromEntries(Object.entries(PERFORMANCE_PROFILES).map(([profile, config]) => [profile, config.targets]));
@@ -749,7 +750,7 @@ test('the classifier records the change class and per-job flags of each class', 
   const ciOnly = run('3\t1\tscripts/ci/shard-plan.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(ciOnly.change_class, 'ci-only');
   assert.deepEqual(jobs(ciOnly), ['test_js', 'e2e_functional']);
-  assert.equal(ciOnly.functionalCases.length, 425, 'every functional case');
+  assert.equal(ciOnly.functionalCases.length, FUNCTIONAL_CASE_COUNT, 'every functional case');
   const selector = run('3\t1\tscripts/ci/performance-change-impact.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(selector.change_class, 'full');
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
@@ -878,8 +879,8 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
     assert.deepEqual(JSON.parse(output.performance_selection_json), ALL_PERFORMANCE);
-    assert.equal(output.functionalCases.length, 425, 'every functional case');
-    assert.equal(output.functional_case_count, '425');
+    assert.equal(output.functionalCases.length, FUNCTIONAL_CASE_COUNT, 'every functional case');
+    assert.equal(output.functional_case_count, String(FUNCTIONAL_CASE_COUNT));
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
   assert.equal(merged.mode, 'none', 'the merged head has no hosted review');

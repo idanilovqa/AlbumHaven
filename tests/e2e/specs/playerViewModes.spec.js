@@ -9,6 +9,8 @@ const ALBUM = {
   album: 'Signed Scrobble Journey',
   year: '2026',
 };
+// The tenth of the album's 18 songs: over three minutes of play after the first, which the case starts with.
+const UNREACHED_TRACK = 9;
 const REFLOW_ARTIST = 'ДДТ';
 
 // Owner 2026-12-07: while the artist tree's edge moves, the gallery resizes continuously to its final layout, as a
@@ -384,7 +386,10 @@ test(`${CASE_ID} switches expanded, docked, and floating player views without sh
   await stepLogger.step('A second tab keeps a pressable Play icon rather than a Locked label', async () => {
     await galleryActions.selectAlbumDetailsByIdentity(ALBUM);
     await trackModalActions.waitForLoadedSummary();
-    await trackModalActions.trackModal.trackTitleAt(0).dblclick();
+    // A song the case has not reached: a double click starts it from its beginning, whatever the player holds by now.
+    // The first song is 20 s long and has played since the first step: on a slow run the reload met its last moment,
+    // it came back paused there (no sound before a press), and a double click on its own row played 0.05 s to its end.
+    await trackModalActions.trackModal.trackTitleAt(UNREACHED_TRACK).dblclick();
     await globalPlayerActions.waitForPlaybackState({ paused: false });
     const peer = await page.context().newPage();
     try {

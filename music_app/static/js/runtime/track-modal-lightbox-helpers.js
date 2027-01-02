@@ -38,15 +38,36 @@ function albumRequiresHydration(album) {
   return declaredTrackCounts.length > 0 && !declaredTrackCounts.includes(tracks.length);
 }
 
+// The details request returns what only album details carry (MusicBrainz type, Series and
+// Featured In, a.k.a. titles); gallery payloads never do, even with every track.
+function albumHasLoadedDetails(album) {
+  return album?.album_details_loaded === true;
+}
+
+// MusicBrainz or Discogs data on album details (a provider type, series, a.k.a. titles, a correction, a
+// track's sub-section or Latin title), its release pages, the facts below its tracks (a web page may be the only one
+// with any) or a place apart in the track list (a joined bonus song, a song set on another edition's disc) that the
+// gallery copy never carries, so the page shows it only when drawn again.
+function albumDetailsCarryProviderData(album) {
+  const present = (value) => Boolean(value) && !(Array.isArray(value) && !value.length);
+  return Object.entries(album || {}).some(([field, value]) => /^(musicbrainz|discogs)_/.test(field) && present(value))
+    || Boolean(album?.display_title || album?.display_artist || album?.display_edition)
+    || present(album?.external_links) || Object.values(album?.facts || {}).some(present)
+    || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => (
+      row?.section || row?.title_transliteration || row?.edition_disc || row?.joined_bonus))
+    || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
+}
+
 function renderTrackModalLoadingState(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
-    els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album));
+    if (typeof watchAlbumDetailsTitle === 'function') watchAlbumDetailsTitle(els.header);
     els = getTrackModalElements();
   } else {
-    els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
+    els.title.textContent = [album.display_artist || album.album_artist || '', album.display_title || album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
   }
   els.subtitle.textContent = 'Loading album details...';
   if (els.folder) {
@@ -57,8 +78,9 @@ function renderTrackModalLoadingState(album) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = String(getAlbumRequestKey(album) || getAlbumIdentity(album) || album?.key || '');
   }
-  // The card's own preview is already in the browser cache and is the image Album Details renders,
-  // which then reuses this element, so the cover shows at once instead of after the details load.
+  // The card's own picture shows at once, not after the details load: the one the preview cache holds, else loaded
+  // through that cache. An image given the address itself requests the card's cover again (FTC-COVERS-014). The
+  // details' render then reuses this element.
   // Owner 2026-12-07: loading the details again after a multi-cover save "returned to one art": the album's
   // saved covers stay stacked behind it, at the previews the loaded details show.
   const slots = typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
@@ -77,11 +99,12 @@ function renderTrackModalLoadingState(album) {
     && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
   const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
     ? collectAlbumDetailsRearPictures(albumDetailsArtboxCoverStack(els.cover, 0)) : null;
+  const heldSrc = coverSrc && !keptFront ? decodedCoverDisplaySrc(coverSrc) : '';
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
-      label: `Album cover for ${album.name || 'Album'}`,
-      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
+      label: `Album cover for ${album.display_title || album.name || 'Album'}`,
+      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img${heldSrc ? ` src="${escapeHtml(heldSrc)}"` : ''} data-production-cover-src="${escapeHtml(coverSrc)}" data-loading-view-cover="1" alt="" decoding="async" data-cover-visual-state="ready" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
   const coverHtml = `
@@ -94,6 +117,13 @@ function renderTrackModalLoadingState(album) {
   if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
   else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
+  const front = coverSrc && !keptFront ? els.cover.querySelector?.('.track-modal-cover-visual img') : null;
+  if (front && !heldSrc) {
+    loadTrackModalCoverImage(front, coverSrc, () => front.isConnected && !els.overlay.hidden);
+  } else if (front && heldSrc !== coverSrc) {
+    // Kept until the image has loaded: the cache may drop the picture meanwhile.
+    galleryCoverPreviewCache.retainImageObjectUrl(front, heldSrc);
+  }
   if (keptRears) keepAlbumDetailsRearPictures(keptRears, albumDetailsArtboxCoverStack(els.cover, 0));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;
@@ -607,6 +637,7 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
     }
   }
   if (options.etag && response.status === 304) return { notModified: true };
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(payload?.artist_labels);
   if (response.ok && payload?.ok && payload?.album && isDeviceCopyAnswer(response)) {
     return { ...payload.album, fromDeviceCopy: true };
   }
@@ -616,6 +647,8 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
     if (Array.isArray(payload?.current_releases)) error.currentReleases = payload.current_releases;
     throw error;
   }
+  // Marked on the parsed response itself, which the details caches keep by identity.
+  payload.album.album_details_loaded = true;
   // Owner (2026-11-23): a save still finishing shows its values in the track table too.
   const pendingTagEdits = typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
   const album = pendingTagEdits?.overlayAlbumDetails ? pendingTagEdits.overlayAlbumDetails(payload.album) : payload.album;
@@ -623,12 +656,52 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
   return album;
 }
 
-// The album an open modal shows was split or merged meanwhile. The refreshed gallery shows every
-// current release as its own card, so the choice is made there, never in a chooser here. Only a
-// modal already open on the old album says so (owner, 2026-11-21).
+function sameAlbumTrackPaths(first, second) {
+  const paths = (album) => (Array.isArray(album?.tracks) ? album.tracks : [])
+    .map((track) => String(track?.path || '')).sort();
+  const [left, right] = [paths(first), paths(second)];
+  return left.length === right.length && left.every((path, index) => path === right[index]);
+}
+
+// The album an open modal shows is gone and no current album descends from it: the refreshed
+// gallery's cards are where it is chosen again.
 function closeTrackModalForChangedAlbum() {
   closeTrackModal();
   showToast('This album changed—choose it again in the gallery.', 'info', 4200);
+}
+
+// The album an open modal shows was regrouped elsewhere; its lineage decides what opens. The one album it
+// became opens at once. Split into several, the stale album closes and a chooser asks which to open
+// (closing the chooser leaves the refreshed gallery). With no descendant, it goes back to the gallery.
+async function followRegroupedOpenAlbum(albumKey, album) {
+  let successor = null;
+  let releases = [];
+  try {
+    successor = await fetchTrackModalAlbumDetails(albumKey, {
+      albumId: album?.album_id || album?.id,
+      resolveLineage: true,
+    });
+  } catch (error) {
+    releases = Array.isArray(error.currentReleases) ? error.currentReleases : [];
+  }
+  if (successor) {
+    openTrackModal(successor);
+    return;
+  }
+  if (releases.length < 2 || typeof chooseCurrentAlbumRelease !== 'function') {
+    closeTrackModalForChangedAlbum();
+    return;
+  }
+  closeTrackModal();
+  const chosen = await chooseCurrentAlbumRelease(releases, {
+    title: 'Album regrouped',
+    message: `This album was regrouped and is now split into ${releases.length} albums. Choose the one you want to open.`,
+    submitLabel: 'Open album',
+    ariaLabel: 'Current releases',
+  });
+  if (!chosen) return;
+  const key = chosen.album_key || chosen.key;
+  openTrackModal({ ...chosen, key, preview_only: true, tracks: [] });
 }
 
 function albumDetailsAnswerIsComplete(album) {
@@ -707,6 +780,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
       getTrackModalAlbumKeyAliases(normalizedAlbumKey, album).forEach((alias) => {
         trackModalAlbumDetailsLoads.set(alias, load);
       });
+      if (typeof refreshTagEditorMusicBrainzRelease === 'function') refreshTagEditorMusicBrainzRelease(normalizedAlbumKey, album);
       return album;
     })
     .finally(() => {
@@ -793,6 +867,13 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     )
   ) return false;
   if (loadError?.status === 404) {
+    // A card clicked after the change is still loading its details: that open gives way to the refreshed
+    // gallery when its own request is answered. Only Album Details that had opened is followed or asked.
+    if (String(state.ui?.pendingTrackModalLoadAlbumKey || '').trim() === albumKey) return false;
+    if (trackModalOpenedOutOfContactAlbumKey === albumKey) {
+      giveWayToRefreshedGallery();
+      return false;
+    }
     const release = await findLocallyEditedSplitRelease(albumKey, openAlbum);
     if (els.overlay.hidden || state.modalReleases?.[state.modalReleaseIndex] !== currentAlbum) return false;
     if (release) {
@@ -802,12 +883,31 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     // This session's own save rebinds the modal when it completes; a key derived before the server
     // added a release discriminator (::year::) is not an album that changed elsewhere.
     if (editedLocally) return false;
-    // Otherwise the view that triggered this refresh already shows the current releases.
-    closeTrackModalForChangedAlbum();
+    await followRegroupedOpenAlbum(albumKey, openAlbum);
     return true;
   }
   if (loadError) throw loadError;
+  trackModalOpenedOutOfContactAlbumKey = '';
   refreshOpenTrackModalVersionState(albumKey, refreshedAlbum);
+  return true;
+}
+
+let trackModalPrewarmsHeldBy = null;
+
+// While the Problematic Files list is read, no new prefetch leaves: the list's slowest first answers were the ones with
+// two prefetches sent beside the request. They wait in the queue, which a scroll or a navigation still clears, and
+// leave once the list has answered or failed. Requests already sent finish, and opening an album never waits here.
+function trackModalPrewarmsAreHeld() {
+  const listLoad = state?.utility?.loading ? state.utility.loadPromise : null;
+  if (!listLoad) return false;
+  if (trackModalPrewarmsHeldBy !== listLoad) {
+    trackModalPrewarmsHeldBy = listLoad;
+    const release = () => {
+      if (trackModalPrewarmsHeldBy === listLoad) trackModalPrewarmsHeldBy = null;
+      drainQueuedTrackModalAlbumDetailsPrewarms();
+    };
+    listLoad.then(release, release);
+  }
   return true;
 }
 
@@ -834,7 +934,7 @@ function queueTrackModalAlbumDetailsPrewarm(albumKey) {
     existingLoad.catch(() => {});
     return;
   }
-  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT) {
+  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT || trackModalPrewarmsAreHeld()) {
     // The latest intent (a hover, then the visible cards in screen order) goes first once a slot frees.
     trackModalQueuedPrewarmKeys = [normalizedAlbumKey, ...trackModalQueuedPrewarmKeys.filter(
       (key) => key !== normalizedAlbumKey,
@@ -862,6 +962,7 @@ function drainQueuedTrackModalAlbumDetailsPrewarms() {
   while (
     trackModalQueuedPrewarmKeys.length
     && trackModalActiveSpeculativePrewarms < TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT
+    && !trackModalPrewarmsAreHeld()
   ) {
     queueTrackModalAlbumDetailsPrewarm(trackModalQueuedPrewarmKeys.shift());
   }
@@ -974,7 +1075,9 @@ const ALBUM_DETAILS_FULL_SIZE_ART_LIMIT = 4;
 const GALLERY_FULL_SIZE_ART_CARD_LIMIT = 24;
 // `base` is what Album Details or the gallery last planned; the viewer's plan keeps it and adds the shown picture's
 // neighbours, and closing the viewer returns to it.
-const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [] };
+// `opened` are the last pictures the viewer downloaded itself: one opened again shows at once (owner 2026-12-29).
+const FULL_SIZE_ART_OPENED_LIMIT = 4;
+const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [], opened: new Set() };
 
 function cancelFullSizeArtPreloadIdle() {
   const idle = fullSizeArtPreload.idle;
@@ -1025,7 +1128,7 @@ function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL
   if (!viewer) fullSizeArtPreload.base = wanted;
   const kept = viewer ? [...wanted, ...fullSizeArtPreload.base] : wanted;
   fullSizeArtPreload.entries.forEach((entry, url) => {
-    if (kept.includes(url)) return;
+    if (kept.includes(url) || fullSizeArtPreload.opened.has(url)) return;
     fullSizeArtPreload.entries.delete(url);
     if (!entry.settled) entry.image.removeAttribute('src');
     settleFullSizeArtPreload(entry, false);
@@ -1068,10 +1171,27 @@ function claimFullSizeArtPreload(url) {
   return startFullSizeArtPreload(key, 'high');
 }
 
+function rememberOpenedFullSizeArt(key) {
+  const { opened } = fullSizeArtPreload;
+  opened.delete(key);
+  opened.add(key);
+  if (opened.size > FULL_SIZE_ART_OPENED_LIMIT) opened.delete(opened.values().next().value);
+}
+
+// Art about to open: its full size starts now, so one the browser holds has decoded before the viewer shows.
+function prepareFullSizeArt(url) {
+  const key = String(url || '').trim();
+  if (!key || typeof Image !== 'function') return;
+  rememberOpenedFullSizeArt(key);
+  if (!claimFullSizeArtPreload(key)) startFullSizeArtPreload(key, 'high');
+}
+
 // The viewer keeps the full size it downloaded and decoded itself like a preloaded one.
 function adoptFullSizeArtPreload(url, image) {
   const key = String(url || '').trim();
-  if (!key || fullSizeArtPreload.entries.has(key)) return;
+  if (!key) return;
+  rememberOpenedFullSizeArt(key);
+  if (fullSizeArtPreload.entries.has(key)) return;
   fullSizeArtPreload.entries.set(key, {
     image, decoded: true, settled: true, resolve: null, ready: Promise.resolve(true),
   });
@@ -1193,9 +1313,26 @@ function markAlbumOpenPhase(phase) {
   performance.mark(`album-haven:album-open:${phase}`);
 }
 
+// The album a card opened at once, from details in memory, while the status connection was lost: the page had
+// not heard of a change made meanwhile, so that open is a card opened after the change. Emptied when the server
+// answers for the album or Album Details closes.
+let trackModalOpenedOutOfContactAlbumKey = '';
+
+// A card opened after its album changed gives way to the refreshed gallery.
+function giveWayToRefreshedGallery() {
+  closeTrackModal();
+  if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+    refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
+      console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
+    });
+  }
+}
+
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
+  const opensFromGallery = els.overlay.hidden;
+  if (opensFromGallery) trackModalOpenedOutOfContactAlbumKey = '';
   // The gallery card Album Details was opened from keeps its hover frame until it closes; an
   // edition switch or a refresh of the open Album Details keeps it.
   if ((options.originCardKey || els.overlay.hidden) && typeof setAlbumCardSurface === 'function') {
@@ -1235,10 +1372,11 @@ function openTrackModal(album, options = {}) {
     const loadToken = invalidatePendingTrackModalLoad();
     state.ui.pendingTrackModalLoadAlbumKey = albumKey;
     markAlbumOpenPhase('shell');
+    // Before the loading view: suspending cancels every cover load under way, and the view may start its own.
+    const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     openTrackModalShell(albumWithPlaybackContext, options.releaseSet);
     // Already offline: Offline at once instead of loading rows; an answer still replaces it.
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
-    const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     markAlbumOpenPhase('details-requested');
     const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
@@ -1268,12 +1406,7 @@ function openTrackModal(album, options = {}) {
         }
         // Owner (2026-11-21): "This album changed" belongs only to a modal that was already open on
         // the old identity. A card opened after the change just gives way to the refreshed gallery.
-        closeTrackModal();
-        if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
-          refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
-            console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
-          });
-        }
+        giveWayToRefreshedGallery();
         return;
       }
       if (error?.serverUnreachable) {
@@ -1288,6 +1421,9 @@ function openTrackModal(album, options = {}) {
     return;
   }
   invalidatePendingTrackModalLoad();
+  if (opensFromGallery && state.status?.status_connection_lost === true) {
+    trackModalOpenedOutOfContactAlbumKey = String(getAlbumRequestKey(albumWithPlaybackContext) || '').trim();
+  }
   // Edition hydration must not rebuild the tabs around a different base name.
   const preserved = options.releaseSet;
   const preservedAlbum = preserved?.releases?.[preserved.selectedIndex];
@@ -1311,37 +1447,54 @@ function openTrackModal(album, options = {}) {
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
   revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
-  completeTrackModalTrackRows(albumWithPlaybackContext);
+  completeOpenTrackModalAlbumDetails(albumWithPlaybackContext);
 }
 
 // INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
-// gallery payload small. An album opened from one still renders at once, and its keyed, shared
-// /album-details request adds the rows in place when it answers. The gallery copy can also predate a
-// cover the server has applied since (an automatic provider cover): when the page shows no cover and the
-// server's details have one, the page is drawn again with it (FTC-COVERS-018). Details from the device
-// copy, or a held copy, never replace a cover the page already shows.
-function completeTrackModalTrackRows(album) {
-  if (Array.isArray(album?.track_rows)) return;
+// gallery payload small, and every gallery copy lacks what only album details carry (MusicBrainz
+// type, Series and Featured In, a.k.a. titles, sub-sections, Latin titles, corrections). An album
+// opened from one still renders at once, and its keyed, shared /album-details request completes it
+// when it answers, if the album is still the one open:
+// - details with MusicBrainz or Discogs data draw the page again with them (it recomposes the phone
+//   page too), never with other tracks than the open album's: details cached
+//   before a move or split still list the old tracks;
+// - otherwise the track rows are added in place. The gallery copy can also predate a cover the
+//   server has applied since (an automatic provider cover): when the page shows no cover and the
+//   server's details have one, the page is drawn again with it (FTC-COVERS-018).
+// Details from the device copy, or a held copy, never replace a cover the page already shows.
+function completeOpenTrackModalAlbumDetails(album) {
   const albumKey = String(getAlbumRequestKey(album) || '').trim();
   // A shared key alone can name several releases: only a copy that carries its own album id asks.
   const albumId = Number(album?.album_id || album?.id || 0);
   if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  if (albumHasLoadedDetails(album) || album.inventory_status === 'missing') return;
+  const generation = trackModalCleanupGeneration;
   const detailsAtOnce = trackModalAlbumDetailsAtOnce(albumKey, albumId);
   (detailsAtOnce ? Promise.resolve(detailsAtOnce) : loadTrackModalAlbumDetails(albumKey, { albumId })).then((details) => {
     const els = getTrackModalElements();
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
-    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+    if (generation !== trackModalCleanupGeneration || !els.overlay || els.overlay.hidden
       || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
     const coverArrived = !details.fromDeviceCopy && !albumHasDisplayCover(openAlbum) && albumHasDisplayCover(details);
-    const coverFields = coverArrived
-      ? Object.fromEntries(Object.entries(details).filter(([field]) => field.includes('cover')))
-      : {};
-    const updated = { ...openAlbum, ...coverFields, track_rows: details.track_rows };
+    const coverFieldsOf = (source) => Object.fromEntries(Object.entries(source).filter(([field]) => field.includes('cover')));
+    if (albumHasLoadedDetails(details) && !albumRequiresHydration(details)
+      && sameAlbumTrackPaths(details, openAlbum) && albumDetailsCarryProviderData(details)) {
+      const withContext = attachGalleryPlaybackContextToAlbum(coverArrived ? details : { ...details, ...coverFieldsOf(openAlbum) });
+      // An edition tab keeps its label.
+      const completed = openAlbum.tabLabel === undefined ? withContext : { ...withContext, tabLabel: openAlbum.tabLabel };
+      state.modalReleases[state.modalReleaseIndex] = completed;
+      renderTrackModalRelease(completed);
+      rememberShownTrackModalAlbumDetails(completed);
+      return;
+    }
+    if (!Array.isArray(details?.track_rows) || Array.isArray(album?.track_rows)) return;
+    const updated = { ...openAlbum, ...(coverArrived ? coverFieldsOf(details) : {}), track_rows: details.track_rows };
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
     if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
     rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
+    // The album stays as the gallery showed it; opening it again retries.
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });
 }
@@ -1600,7 +1753,8 @@ function openImageLightbox(src, alt, options = {}) {
   els.overlay.setAttribute?.('aria-modal', 'true');
   els.overlay.setAttribute?.('aria-label', 'Full-size album cover');
   document.body.classList.add('modal-open');
-  els.close?.focus?.();
+  // The viewer itself takes the focus: no button of it looks chosen (owner 2026-12-29).
+  els.overlay.focus?.({ preventScroll: true });
 }
 
 function closeImageLightbox() {
@@ -1632,6 +1786,7 @@ function closeImageLightbox() {
   els.image.onload = null;
   els.image.onerror = null;
   if (els.loading) els.loading.hidden = true;
+  if (els.waiting) els.waiting.hidden = true;
   if (els.error) els.error.hidden = true;
   if (els.retry) els.retry.hidden = true;
   els.image.hidden = true;
@@ -1688,6 +1843,7 @@ function closeTrackModal() {
   els.overlay.hidden = true;
   els.overlay.classList.remove('is-above-settings');
   invalidatePendingTrackModalLoad();
+  trackModalOpenedOutOfContactAlbumKey = '';
   state.modalReleases = [];
   state.modalReleaseIndex = 0;
   // A copy chosen in Album Details lasts while it is open; the next open follows its card.
@@ -1773,6 +1929,8 @@ function handleModalEscapeKeydown(event) {
   if (event.defaultPrevented) return;
   event.preventDefault?.();
   if (event.repeat || event.isComposing) return;
+  // A dropdown lies over the dialog it was opened in, and closes first.
+  if (typeof closeUtilityChoiceDropdown === 'function' && closeUtilityChoiceDropdown()) return;
   if (modal.id === 'tag-editor-modal') {
     if (state.tagEditor.reorder) {
       clearTagEditorReorderCue();
@@ -1795,6 +1953,7 @@ function handleModalEscapeKeydown(event) {
       els.problemFilterButton.focus();
       return;
     }
+    if (state.utility.activeTab === 'edits-queue' && typeof closeEditsQueueFilter === 'function' && closeEditsQueueFilter({ focus: true })) return;
     if (typeof cancelActiveSavedLoopCreation === 'function' && cancelActiveSavedLoopCreation()) return;
     const editor = typeof getBackgroundAppearanceEditor === 'function' ? getBackgroundAppearanceEditor() : null;
     if (editor?.allowLeave(() => true) === false) return;
@@ -1805,6 +1964,8 @@ function handleModalEscapeKeydown(event) {
 }
 
 function dismissForegroundModal(modal) {
+  // A form that holds work already done closes by its own buttons only.
+  if (modal.dataset?.closesByButtonOnly) return;
   if (modal.id === 'tag-editor-modal') { closeTagEditorFromBackdrop(); return; }
   if (modal.id === 'utility-modal') { closeUtilityModal(); return; }
   const close = {
@@ -1828,6 +1989,9 @@ function attachModalEvents() {
   if (!els.overlay || els.overlay.dataset.bound === '1') return;
   els.overlay.dataset.bound = '1';
   bindOverlayPointerOrigin(els.overlay);
+  // The table outlives its rows, and only a playlist's rows have the handles.
+  const songs = document.getElementById('non-album-modal-table');
+  if (songs) globalThis.letSongsMove?.(songs);
   els.overlay.addEventListener('click', (event) => {
     if (els.overlay.hidden) return;
     if (overlayClickStartedOnOverlay(els.overlay, event) || event.target.closest('[data-close-track-modal="1"]')) {
@@ -1845,7 +2009,7 @@ function attachModalEvents() {
       const first = controls[0];
       const last = controls[controls.length - 1];
       if (!first) return;
-      const outside = !lightboxEls.overlay.contains(document.activeElement);
+      const outside = document.activeElement === lightboxEls.overlay || !lightboxEls.overlay.contains(document.activeElement);
       if (outside || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();

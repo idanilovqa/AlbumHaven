@@ -600,6 +600,7 @@ def apply_cover_selection_for_tracks(
     cover_revision: str | None = None,
     persist_cache_update: bool = True,
     manual_selection: bool = False,
+    automatic_selection: bool = False,
     local_cover_dimensions: tuple[int | None, int | None] | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, object] | None]:
     file_cache = library_state.get("file_cache") or {}
@@ -617,10 +618,10 @@ def apply_cover_selection_for_tracks(
     remote_source_label_value = str(remote_cover_source_label or "").strip() or None
     remote_album_url_value = str(remote_cover_album_url or "").strip() or None
     selection_authority = {
-        "cover_selection_origin": "user" if cover_value or remote_url_value else None,
-        "cover_selection_provenance": "explicit" if cover_value or remote_url_value else None,
-    } if manual_selection else {}
-    if manual_selection:
+        "cover_selection_origin": ("user" if manual_selection else "automatic") if cover_value or remote_url_value else None,
+        "cover_selection_provenance": "explicit" if manual_selection and (cover_value or remote_url_value) else None,
+    } if manual_selection or automatic_selection else {}
+    if manual_selection or automatic_selection:
         width, height = local_cover_dimensions if local_cover_dimensions is not None else (image_dimensions(cover_path) if cover_path else (None, None))
         selection_authority.update(local_cover_width=width or None, local_cover_height=height or None)
     for track_path in track_paths:
@@ -679,7 +680,7 @@ def apply_cover_selection_for_tracks(
         for track in album_tracks:
             if str(getattr(track, "path", "") or "") not in updated_entries:
                 continue
-            if manual_selection:
+            if selection_authority:
                 track.local_cover_width = selection_authority["local_cover_width"]
                 track.local_cover_height = selection_authority["local_cover_height"]
             setattr(track, "selected_local_cover_source_path", selected_source_value)

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import datetime, timezone
+from decimal import Decimal
 from inspect import isawaitable
 from pathlib import Path
 import threading
@@ -78,6 +81,9 @@ _CAPABILITY_GROUPS = (
             ("library.playlists.create", "Create playlists"),
             ("library.playlists.manage", "Edit own playlists"),
             ("library.playlists.items.manage", "Manage playlist items"),
+            ("library.album_tops.create", "Create Album Tops"),
+            ("library.album_tops.manage", "Edit own Album Tops"),
+            ("library.album_tops.items.manage", "Manage Album Top albums"),
             ("library.track_preferences.manage", "Track preferences"),
             ("library.album_preferences.manage", "Rate albums"),
             ("library.discovery.read", "Discovery and listening views"),
@@ -104,6 +110,7 @@ _LISTENER_DEFAULTS = frozenset(
         "library.media.read",
         "library.resources.read",
         "library.playlists.create",
+        "library.album_tops.create",
         "library.discovery.read",
     }
 )
@@ -132,12 +139,373 @@ _PREVIEW_STORAGE_ACTIVE_STATES = frozenset({"queued", "running", "cancel_request
 
 @router.get("/admin/server", response_class=HTMLResponse)
 async def admin_server(request: Request) -> Response:
+    from music_app.services.album_research_keys import KEY_LABELS
+
     return await _render_admin(
         request,
         "admin-server.html",
+        ai_keys=[{"provider": name.split(":")[0], "label": label} for name, label in KEY_LABELS.items()],
         allowed_actions=_allowed_actions(request),
         can_browse_server_folders=_can_browse_server_folders(request),
     )
+
+
+@router.get("/admin/server/album-research")
+def get_album_research_spending(request: Request) -> Response:
+    """Whether AI is on and may start runs by itself, each key's spending this month and why it rests, what waits, what each
+    run would cost, each switch's first run and the approved runs. Never the key."""
+    from music_app.services.ai_first_runs import FirstRuns
+    from music_app.services.ai_notices import AiNotices
+    from music_app.services.ai_runs import AiRuns, starts_by_itself
+    from music_app.services.album_research_keys import KEY_LABELS, MONTHLY_CAP_USD, configured_keys
+    from music_app.services.album_research_ledger_postgres import ResearchLedger
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+    from music_app.services.album_research_runs import run_plans
+
+    config = _app_config(request)
+    try:
+        keys = tuple(configured_keys(config).values())
+        now = datetime.now(timezone.utc)
+        ledger, runs = ResearchLedger(config), AiRuns(config)
+        months = ledger.month(keys, now=now) if keys else []
+        notices = AiNotices(config).open(None, now=now)
+        settings = AlbumResearchPostgresRepository(config).settings()
+        plans, enabled, recent, first = run_plans(settings, ledger, config), runs.enabled(), runs.recent(), FirstRuns(config).states()
+    except Exception:
+        return JSONResponse({"detail": "Album research spending is temporarily unavailable."}, status_code=503)
+    shown = {name: settings[name] for name in ("unmatched", "doubtful_matches", "extra_tracks", "second_search", "genres", "genres_checking", "genres_checked",
+                                               "genres_waiting", "groups", "free_waiting", "without_lengths", "discogs_matched", "discogs_open", "page_lists")}
+    return JSONResponse({**shown, "enabled": enabled, "automatic": starts_by_itself(config), "first_runs": first, "plans": plans, "runs": [{
+        "kind": run["kind"], "state": run["state"], "item_limit": run["item_limit"], "items": run["items"], "finished": run["finished"],
+        "cost_limit_usd": float(run["cost_limit_usd"]), "used_usd": float(run["used_usd"]), "held_usd": float(run["held_usd"])} for run in recent],
+        "notices": [notice["message"] for notice in notices], "cap_usd": float(MONTHLY_CAP_USD), "keys": [{
+            "name": KEY_LABELS[f"{key['provider']}:{key['slot']}"], "spent_usd": float(key["spent_usd"]),
+            "call_count": key["call_count"], "paused_reason": key["paused_reason"],
+            "paused_until": key["paused_until"].isoformat() if key["paused_until"] else None} for key in months]})
+
+
+@router.get("/admin/server/album-research/steps")
+def get_album_research_steps(request: Request) -> Response:
+    """What the questions about one album did on the web, by its key: each search with the links it returned, and each
+    page with whether it opened. Addresses only."""
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+
+    album_key = request.query_params.get("album_key", "")
+    if not 0 < len(album_key) <= 2_048:
+        return JSONResponse({"detail": "Name one album by its key."}, status_code=400)
+    try:
+        steps = AlbumResearchPostgresRepository(_app_config(request)).steps(album_key)
+    except Exception:
+        return JSONResponse({"detail": "Album research is temporarily unavailable."}, status_code=503)
+    return JSONResponse({"steps": [{**step, "asked_at": step["asked_at"].isoformat()} for step in steps]})
+
+
+@router.put("/admin/server/album-research")
+async def update_album_research(request: Request) -> Response:
+    """``enabled``: whether AI may be used at all; ``second_search``: whether a stronger model searches again after a first
+    look that found no proof; the others: which groups a run covers. Turning a group or AI on schedules the group's first
+    run where the server lets runs start by themselves (``ai_first_runs``), and turning it off ends that run."""
+    from music_app.services.ai_first_runs import FIRST_KINDS, on_switch
+    from music_app.services.ai_runs import AiRuns
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+    from music_app.services.album_research_runs import payable_groups
+
+    payload = await _bounded_json_object(request)
+    if payload is None or not payload or not payload.keys() <= {"enabled", "unmatched", "doubtful_matches", "extra_tracks", "second_search", "genres"} \
+            or "enabled" in payload and len(payload) > 1 or not all(isinstance(value, bool) for value in payload.values()):
+        return JSONResponse({"detail": "Album research request was invalid."}, status_code=400)
+    config = _app_config(request)
+    now, account_id = datetime.now(timezone.utc), request.state.current_actor.account_id
+
+    def save() -> None:
+        payable = payable_groups(config)
+        before = [statement for name, on in payload.items() if name == "enabled" or name in FIRST_KINDS
+                  for statement in on_switch(name, on, config, payable=payable, account_id=account_id, now=now)]
+        if "enabled" in payload:
+            AiRuns(config).switch(payload["enabled"], before=before)
+        else:
+            AlbumResearchPostgresRepository(config).save_settings(**payload, before=before)
+    try:
+        await run_in_threadpool(save)
+    except Exception:
+        return JSONResponse({"detail": "The album research setting could not be saved."}, status_code=503)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/ai-runs")
+async def start_ai_run(request: Request) -> Response:
+    """Approves one run: its kind, how many albums (or tags) at most, and the most it may cost in USD. A run for albums can
+    name the one ``group`` it is about; without it, it covers every switched one."""
+    from music_app.services.ai_runs import AiRuns
+    from music_app.services.album_research_postgres import GROUPS, AlbumResearchPostgresRepository
+    from music_app.services.album_research_runs import ALBUMS, KINDS, least_limit_usd, run_items
+
+    payload = await _bounded_json_object(request)
+    group = (payload or {}).get("group")
+    kind, items, cost = ((payload or {}).get(name) for name in ("kind", "item_limit", "cost_limit_usd"))
+    if payload is None or set(payload) - {"group"} != {"kind", "item_limit", "cost_limit_usd"} or not isinstance(kind, str) or kind not in KINDS \
+            or "group" in payload and (kind != ALBUMS or not isinstance(group, str) or group not in GROUPS) \
+            or type(items) is not int or type(cost) is not int or not 0 < items <= 100_000 or not 0 < cost <= 10_000:
+        return JSONResponse({"detail": "The number of albums and the cost limit must be whole numbers above zero."}, status_code=400)
+    config = _app_config(request)
+    try:
+        least = await run_in_threadpool(least_limit_usd, kind, config)
+        if least is None:
+            return JSONResponse({"detail": "There is no API key for this run."}, status_code=409)
+        if cost < least:
+            return JSONResponse({"detail": f"The cost limit must be at least ${least}: one question can cost that much."}, status_code=400)
+        started = await run_in_threadpool(
+            AiRuns(config).start, kind, item_limit=items, cost_limit_usd=Decimal(cost),
+            account_id=request.state.current_actor.account_id, items=run_items(kind, AlbumResearchPostgresRepository(config), group))
+    except Exception:
+        return JSONResponse({"detail": "The run could not be started."}, status_code=503)
+    if started is None:
+        return JSONResponse({"detail": "Nothing was started: AI is off, such a run is going on, nothing waits, or this server starts no research by itself."}, status_code=409)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/ai-first-runs")
+async def start_first_ai_run(request: Request) -> Response:
+    """'Start now': the first run of one switch, or what is left of it, starts at the worker's next look."""
+    from music_app.services.ai_first_runs import FIRST_KINDS, FirstRuns
+    from music_app.services.album_research_runs import payable_groups
+
+    payload = await _bounded_json_object(request)
+    group = (payload or {}).get("group")
+    if not isinstance(group, str) or group not in FIRST_KINDS or set(payload) != {"group"}:
+        return JSONResponse({"detail": "Album research request was invalid."}, status_code=400)
+    config, account_id = _app_config(request), request.state.current_actor.account_id
+    try:
+        started = await run_in_threadpool(lambda: group in payable_groups(config) and FirstRuns(config).start_now(
+            group, account_id=account_id, now=datetime.now(timezone.utc)))
+    except Exception:
+        return JSONResponse({"detail": "The search could not be started."}, status_code=503)
+    if not started:
+        return JSONResponse({"detail": "Nothing was started: this server starts no research by itself, there is no API key, or the search is off, going on or finished."},
+                            status_code=409)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/album-research/free-steps")
+async def search_free_steps_again(request: Request) -> Response:
+    """'Repeat free searches': every album without a match goes through the steps that cost nothing once more."""
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+
+    config = _app_config(request)
+    try:
+        albums = await run_in_threadpool(lambda: AlbumResearchPostgresRepository(config).search_free_again())
+    except Exception:
+        return JSONResponse({"detail": "The free searches could not be started again."}, status_code=503)
+    return JSONResponse({"albums": albums})
+
+
+@router.post("/admin/server/album-research/page-lists/try-again")
+async def try_page_list_again(request: Request) -> Response:
+    """'Try again': a site that stayed left out after its refusals is asked for one page more."""
+    from music_app.services.album_page_lists import PAGE_LISTS
+    from music_app.services.album_page_lists_postgres import AlbumPageListStore
+
+    payload = await _bounded_json_object(request)
+    site = payload.get("site") if isinstance(payload, dict) else None
+    if site not in PAGE_LISTS:
+        return JSONResponse({"detail": "Name a site whose list is kept here."}, status_code=400)
+    database_url = str(_app_config(request)["ALBUM_HAVEN_APP_DATABASE_URL"])
+    try:
+        tried = await run_in_threadpool(lambda: AlbumPageListStore(database_url).try_again(site))
+    except Exception:
+        return JSONResponse({"detail": "The site could not be tried again."}, status_code=503)
+    return JSONResponse({"site": site, "tried": tried})
+
+
+@router.post("/admin/server/ai-runs/stop")
+async def stop_ai_run(request: Request) -> Response:
+    """Ends the running run of one kind: the question being asked is its last."""
+    from music_app.services.ai_runs import AiRuns
+    from music_app.services.album_research_runs import KINDS
+
+    payload = await _bounded_json_object(request)
+    if payload is None or set(payload) != {"kind"} or not isinstance(payload["kind"], str) or payload["kind"] not in KINDS:
+        return JSONResponse({"detail": "Album research request was invalid."}, status_code=400)
+    try:
+        await run_in_threadpool(AiRuns(_app_config(request)).stop, payload["kind"])
+    except Exception:
+        return JSONResponse({"detail": "The run could not be stopped."}, status_code=503)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/ai-notices/seen")
+async def see_ai_notice(request: Request) -> Response:
+    """This admin was shown the notice's pop-up: no later page shows it again."""
+    from music_app.services.ai_notices import AiNotices
+
+    payload = await _bounded_json_object(request)
+    key = (payload or {}).get("key")
+    if not isinstance(key, str) or not 0 < len(key) <= 64 or set(payload) != {"key"}:
+        return JSONResponse({"detail": "AI notice request was invalid."}, status_code=400)
+    try:
+        await run_in_threadpool(AiNotices(_app_config(request)).mark_seen, key, request.state.current_actor.account_id)
+    except Exception:
+        return JSONResponse({"detail": "The AI notice could not be saved."}, status_code=503)
+    return JSONResponse(payload)
+
+
+@router.get("/admin/server/cover-checks")
+def get_cover_checks(request: Request) -> Response:
+    """The switch for paid cover checks, the albums that wait for one, about what they would cost and the most they could,
+    and the number of albums and the cost limit that turning it on approves."""
+    from music_app.services.cover_check_approval import offered_scope
+    from music_app.services.cover_judgment import covers_are_judged
+    from music_app.services.cover_judgment_cost import highest_waiting_cost, waiting_cost
+    from music_app.services.cover_judgment_postgres import cover_check_settings
+
+    config = _app_config(request)
+    try:
+        settings = cover_check_settings(config)
+    except Exception:
+        return JSONResponse({"detail": "The cover check setting is temporarily unavailable."}, status_code=503)
+    existing = settings["existing"]
+    # One that was asked for may have a cover, which can take more questions than none.
+    waiting = settings["missing"], settings["unsettled"] + settings["asked"], existing
+    albums, cost_limit = offered_scope(config, *waiting)
+    share = existing.wrong_share
+    # Each group's part of the expected cost, which they add up to.
+    by_group = {"missing": (settings["missing"], 0), "unsettled": (0, settings["unsettled"]), "asked": (0, settings["asked"]),
+                "existing": (0, 0, existing)}
+    return JSONResponse({**settings, "existing": {**asdict(existing), "wrong_share": None if share is None else float(share)},
+                         "available": covers_are_judged(config), "expected_usd": round(float(waiting_cost(*waiting)), 2),
+                         "expected_by_group": {name: round(float(waiting_cost(*counts)), 2) for name, counts in by_group.items()},
+                         "highest_usd": round(float(highest_waiting_cost(config, *waiting)), 2),
+                         "offer": {"albums": albums, "cost_limit_usd": cost_limit}})
+
+
+@router.put("/admin/server/cover-checks")
+async def update_cover_checks(request: Request) -> Response:
+    """Turned on only with the number of albums and the cost limit the administrator was shown."""
+    from music_app.services.ai_runs import NotApproved
+    from music_app.services.cover_judgment_postgres import approve_cover_checks, stop_cover_checks
+
+    refused, scope = _approved_scope(request, await _bounded_json_object(request))
+    if refused is not None:
+        return refused
+    try:
+        await run_in_threadpool(approve_cover_checks if scope else stop_cover_checks, _app_config(request), **scope)
+    except NotApproved:
+        return _ai_is_off()
+    except Exception:
+        return JSONResponse({"detail": "The cover check setting could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_cover_checks, request)
+
+
+@router.get("/admin/server/title-translations")
+def get_title_translations(request: Request) -> Response:
+    """Whether titles are being translated by a machine, how many wait, about what they would cost, and the number of
+    titles and the cost limit that turning it on approves."""
+    from music_app.services.title_translations import TitleTranslations
+
+    try:
+        return JSONResponse(TitleTranslations(_app_config(request)).state())
+    except Exception:
+        return JSONResponse({"detail": "The title translation setting is temporarily unavailable."}, status_code=503)
+
+
+@router.put("/admin/server/title-translations")
+async def update_title_translations(request: Request) -> Response:
+    """Turned on only with the number of titles and the cost limit the administrator was shown."""
+    from music_app.services.ai_runs import NotApproved
+    from music_app.services.album_research_keys import has_claude_key
+    from music_app.services.title_translations import MOST_TITLES, TitleTranslations
+
+    payload = await _bounded_json_object(request) or {}
+    scope = {name: value for name, value in payload.items() if name != "enabled"}
+    approved = set(scope) == {"albums", "cost_limit_usd"} and all(type(value) is int and value > 0 for value in scope.values()) \
+        and scope["albums"] <= MOST_TITLES and scope["cost_limit_usd"] <= 10_000
+    if not (payload.get("enabled") is True and approved or payload.get("enabled") is False and not scope):
+        return JSONResponse({"detail": "Title translation request was invalid."}, status_code=400)
+    config = _app_config(request)
+    if scope and not has_claude_key(config):
+        return JSONResponse({"detail": "Title translations need a Claude key."}, status_code=409)
+    titles = TitleTranslations(config)
+    try:
+        if scope:
+            await run_in_threadpool(lambda: titles.approve(**scope, account_id=request.state.current_actor.account_id))
+        else:
+            await run_in_threadpool(titles.stop)
+    except NotApproved:
+        return JSONResponse({"detail": "Nothing was started: AI is off, or no title waits."}, status_code=409)
+    except Exception:
+        return JSONResponse({"detail": "The title translation setting could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_title_translations, request)
+
+
+@router.put("/admin/server/title-translations/languages")
+async def update_title_translation_languages(request: Request) -> Response:
+    """The languages whose titles are never translated and show no translation: the whole list."""
+    from music_app.services.title_translations import TitleTranslations
+
+    payload = await _bounded_json_object(request) or {}
+    languages = payload.get("excluded")
+    if set(payload) != {"excluded"} or not isinstance(languages, list) or not all(isinstance(code, str) for code in languages):
+        return JSONResponse({"detail": "Title language request was invalid."}, status_code=400)
+    try:
+        await run_in_threadpool(TitleTranslations(_app_config(request)).exclude, languages)
+    except ValueError:
+        return JSONResponse({"detail": "Title language request was invalid."}, status_code=400)
+    except Exception:
+        return JSONResponse({"detail": "The languages could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_title_translations, request)
+
+
+def _ai_is_off() -> Response:
+    return JSONResponse({"detail": "Nothing was started: AI is off."}, status_code=409)
+
+
+def _approved_scope(request: Request, payload: dict | None) -> tuple[Response | None, dict[str, int]]:
+    """The refusal of a request to start or end paid cover work, or what it approves: nothing for an end."""
+    from music_app.services.cover_judgment import covers_are_judged
+
+    scope = {name: value for name, value in (payload or {}).items() if name != "enabled"}
+    approved = set(scope) == {"albums", "cost_limit_usd"} and all(
+        type(value) is int and 0 < value < 1_000_000 for value in scope.values())
+    if payload is None or not (payload.get("enabled") is True and approved or payload.get("enabled") is False and not scope):
+        return JSONResponse({"detail": "Cover check request was invalid."}, status_code=400), {}
+    if scope and not covers_are_judged(_app_config(request)):
+        # A key added later would start paid checks at once.
+        return JSONResponse({"detail": "Cover checks need a Claude key and MusicBrainz lookups turned on."}, status_code=409), {}
+    return None, scope
+
+
+@router.get("/admin/server/edition-covers")
+def get_edition_covers(request: Request) -> Response:
+    """The switch for paid checks of other editions' covers, the albums that have different ones, about what telling
+    them apart costs, and the number of albums and the cost limit that turning it on approves."""
+    from music_app.services.cover_judgment import covers_are_judged
+    from music_app.services.edition_covers_postgres import edition_cover_settings
+
+    config = _app_config(request)
+    try:
+        settings = edition_cover_settings(config)
+    except Exception:
+        return JSONResponse({"detail": "The setting for covers of other editions is temporarily unavailable."}, status_code=503)
+    return JSONResponse({**settings, "has_key": covers_are_judged(config),
+                         "available": covers_are_judged(config) and settings["albums"] > 0})
+
+
+@router.put("/admin/server/edition-covers")
+async def update_edition_covers(request: Request) -> Response:
+    """Turned on only with the number of albums and the cost limit the administrator was shown."""
+    from music_app.services.ai_runs import NotApproved
+    from music_app.services.edition_covers_postgres import approve_edition_covers, stop_edition_covers
+
+    refused, scope = _approved_scope(request, await _bounded_json_object(request))
+    if refused is not None:
+        return refused
+    try:
+        await run_in_threadpool(approve_edition_covers if scope else stop_edition_covers, _app_config(request), **scope)
+    except NotApproved:
+        return _ai_is_off()
+    except Exception:
+        return JSONResponse({"detail": "The setting for covers of other editions could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_edition_covers, request)
 
 
 @router.get("/admin/server/library-watch-recovery")
@@ -218,8 +586,15 @@ async def get_preview_storage(request: Request) -> Response:
             status_code=503,
         )
     # The last album-folder cleanup of a move is kept by the worker that ran it (counts only, no paths).
-    cleanup = getattr(getattr(request.app.state, "generated_preview_relocation", None), "cleanup_summary", None)
-    return _preview_storage_response({**state, **({"cache_cleanup": dict(cleanup)} if cleanup else {})})
+    worker = getattr(request.app.state, "generated_preview_relocation", None)
+    cleanup = getattr(worker, "cleanup_summary", None)
+    # A recorded failure needs the library owner only while relocation runs (Retry does nothing otherwise); it stays in
+    # the state either way, for diagnostics.
+    return _preview_storage_response({
+        **state,
+        "relocation_enabled": bool(getattr(worker, "running", False)),
+        **({"cache_cleanup": dict(cleanup)} if cleanup else {}),
+    })
 
 
 @router.put("/admin/server/preview-storage", status_code=202)

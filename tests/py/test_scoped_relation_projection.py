@@ -23,9 +23,11 @@ def test_relation_proof_ignores_only_unordered_member_order():
     reordered['artists_sidebar'].reverse()
     assert not scoped._relation_views_equal(original, reordered)
     missing_section = deepcopy(original)
-    missing_section.pop('folder_related')
+    missing_section.pop('canonical_to_aliases')
     assert not scoped._relation_views_equal(original, missing_section)
     assert not scoped._relation_views_equal(original, {**original, 'unknown': []})
+    # A copy captured while the folder family was still published proves the same artists and aliases.
+    assert scoped._relation_views_equal({**original, 'folder_related': {'Known': ['Ange']}}, original)
     assert not scoped._relation_views_equal({**original, 'unknown': []}, {**original, 'unknown': []})
     extra_field = deepcopy(original)
     extra_field['artists_sidebar'][0]['unexpected'] = True
@@ -87,7 +89,7 @@ def test_scoped_publication_rejects_concurrent_legacy_generation_changes(
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: publications.append(kwargs))
     # No membership baseline: the generation and its owner come from the state row read below.
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection, **_kwargs: None)
     monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: True)
 
     class Cursor:
@@ -125,8 +127,8 @@ def source(album_id, artist, folder, *, member=None):
     }
 
 
-def test_normalized_folder_relations_use_canonical_order_for_legacy_comparison():
-    entries = scoped._view_entries({'folder_related': {'Owner': {'Zulu', 'Alpha'}}})
+def test_normalized_aliases_use_canonical_order_for_legacy_comparison():
+    entries = scoped._view_entries({'canonical_to_aliases': {'Owner': {'Zulu', 'Alpha'}}})
     assert entries[0]['payload'] == ['Alpha', 'Zulu']
 
 
@@ -151,27 +153,13 @@ def test_common_unknown_and_various_artists_do_not_join_unrelated_album_componen
     ]
 
 
-def test_projection_entries_do_not_expand_all_families_through_unknown_artist():
-    views = build_postgres_relation_views([
-        source(1, 'Unknown Artist', 'Family/Unknown'), source(2, 'Known Artist', 'Family/Known'),
-    ])
-    entries = scoped._view_entries(views)
-    family = next(entry for entry in entries if entry['section'] == 'family_to_artists')
-    assert family['artist_names'] == ['Known Artist']
-    assert family['connection_keys'] == ['container:["1","rock","family"]']
-    assert family['low_value_keys'] == ['unknown artist']
-    known = next(entry for entry in entries if entry['section'] == 'folder_related' and entry['entry_key'] == 'Known Artist')
-    assert known['artist_names'] == ['Known Artist']
-    assert known['low_value_keys'] == ['unknown artist']
-
-
 def test_projection_entry_sort_keys_use_python_casefold_including_unicode():
     views = build_postgres_relation_views([source(1, 'Straße', 'One'), source(2, 'ёж', 'Two')])
     entries = scoped._view_entries(views)
     assert next(entry for entry in entries if entry['section'] == 'artists' and entry['entry_key'] == 'Straße')['sort_key'] == 'strasse'
 
 
-def test_committed_delta_preserves_unrelated_artists_aliases_counts_and_families():
+def test_committed_delta_preserves_unrelated_artists_aliases_and_counts():
     current = build_postgres_relation_views([
         source(1, 'Old', 'Old'), source(2, 'Unrelated', 'Unrelated/One'),
         source(3, 'Other', 'Unrelated/Two'),
@@ -186,8 +174,6 @@ def test_committed_delta_preserves_unrelated_artists_aliases_counts_and_families
     assert result['artists_sidebar'] == [
         {'artist': 'New', 'count': 1}, {'artist': 'Other', 'count': 1}, {'artist': 'Unrelated', 'count': 1},
     ]
-    assert result['family_to_artists'] == original['family_to_artists']
-    assert result['folder_related']['Unrelated'] == original['folder_related']['Unrelated']
     assert result['alias_to_canonical']['Unrelated'] == 'Unrelated'
     assert 'Old' not in result['alias_to_canonical']
 
@@ -217,15 +203,6 @@ def test_revision_gap_reloads_current_view_instead_of_losing_another_instances_e
     assert calls == [config]
     assert state['relation_views']['artists'] == ['First Instance', 'Second Instance']
     assert state['relation_patch_revision'] == 4
-
-
-def test_scoped_family_publication_deletes_only_affected_owner_links():
-    from music_app.services.artist_family_postgres import _replace_artist_family_projection_sql
-    sql = _replace_artist_family_projection_sql()
-    delete_clause = sql[sql.index('delete_existing as'):sql.index('input_row as')]
-    assert 'artist_key=any(%(affected_keys)s::text[])' in delete_clause
-    assert 'library_id=bootstrap_context.library_id' in delete_clause
-    assert 'source_family = %(relationship_source)s' in delete_clause
 
 
 def test_scoped_source_query_restricts_album_ids_before_locations_and_artist_aggregation():
@@ -259,33 +236,6 @@ def test_a_component_relation_build_of_no_rows_reads_nothing_and_is_empty():
     assert views['artists'] == [] and views['alias_to_canonical'] == {}
 
 
-@pytest.mark.parametrize('artist', ['VA', 'Unknown Artist', 'Various Artists'])
-def test_low_value_count_restoration_does_not_manufacture_folder_relations(artist):
-    key = artist.casefold()
-    class Cursor:
-        def __init__(self, rows):
-            self.rows = rows
-        def fetchall(self):
-            return self.rows
-    class Connection:
-        def execute(self, sql, *_args):
-            return Cursor([{'name': artist, 'key': key, 'count': 1}]
-                          if 'jsonb_to_recordset' in sql else [])
-    views = build_postgres_relation_views([
-        source(1, artist, 'Separate'), source(2, 'Known', 'Family/One'),
-        source(3, 'Other', 'Family/Two'),
-    ])
-    expected_related = deepcopy(views['folder_related'])
-    assert artist not in expected_related
-    assert expected_related['Known'] == {'Other'}
-    canonical_names = scoped._restore_low_value_counts(Connection(), 1, views, {key})
-    scoped._refresh_low_value_family_references(Connection(), 1, views, canonical_names)
-    assert views['folder_related'] == expected_related
-    assert views['alias_to_canonical'][artist] == artist
-    assert views['canonical_to_aliases'][artist] == [artist]
-    assert next(row['count'] for row in views['artists_sidebar'] if row['artist'] == artist) == 1
-
-
 def test_low_value_counts_restore_global_display_without_rebuilding_other_sources():
     class Cursor:
         def fetchall(self):
@@ -304,8 +254,6 @@ def test_low_value_counts_restore_global_display_without_rebuilding_other_source
     canonical = scoped._restore_low_value_counts(Connection(), 1, views, {'unknown artist'})
     assert canonical == {'unknown artist': 'Unknown Artist'}
     assert next(row['count'] for row in views['artists_sidebar'] if row['artist'] == 'Unknown Artist') == 21
-    assert views['folder_related']['Known'] == {'Unknown Artist'}
-    assert next(iter(views['family_to_artists'].values())) == {'Known', 'Unknown Artist'}
 
 
 class IndexedFactsConnection:
@@ -321,11 +269,10 @@ class IndexedFactsConnection:
             def fetchall(self):
                 return self.rows
         if 'local_relation_projection_entries' in sql:
-            _, names, connections = params
+            _, names = params
             return Cursor([row for row in self.entries
-                           if row['section'] in {'canonical_to_aliases', 'family_to_artists'}
-                           and (set(row['artist_names']).intersection(names)
-                                or set(row['connection_keys']).intersection(connections))])
+                           if row['section'] == 'canonical_to_aliases'
+                           and set(row['artist_names']).intersection(names)])
         assert 'local_relation_album_facts' in sql
         _, keys = params
         rows = [row for row in self.records if set(row['connection_keys']).intersection(keys)]
@@ -350,22 +297,67 @@ def test_compilation_coappearance_does_not_traverse_guest_discographies():
     assert names == {'A'}
     assert views['artists_sidebar'] == [{'artist': 'A', 'count': 2}]
     assert views['alias_to_canonical'] == {'A': 'A'}
-    assert views['family_to_artists'] == {}
 
 
-def test_actual_folder_family_expands_and_preserves_complete_artist_counts():
-    rows = [source(1, 'A', 'Family/A'), source(2, 'B', 'Family/B'), source(3, 'B', 'Solo'),
-            source(4, 'Various Artists', 'Soundtrack', member='B'),
-            source(4, 'Various Artists', 'Soundtrack', member='C'), source(5, 'C', 'C')]
-    records = scoped._fact_records(rows, {row['album_id']: str(row['album_id']) for row in rows})
-    current = build_postgres_relation_views(rows)
-    connection = IndexedFactsConnection(records, current)
-    _, names, _, views = scoped._load_affected_component(connection, 1, [records[0]], [records[0]], None)
-    assert connection.loaded_ids == {1, 2, 3, 4}
-    assert names == {'A', 'B'}
-    assert views['artists_sidebar'] == [{'artist': 'A', 'count': 1}, {'artist': 'B', 'count': 3}]
-    assert views['family_to_artists'] == current['family_to_artists']
-    assert views['folder_related'] == current['folder_related']
+def _published_after(before, after, changed):
+    """The entries a scoped publication of the ``changed`` albums leaves over the ones ``before`` published."""
+    keys = {row['album_id']: str(row['album_id']) for row in [*before, *after]}
+    published = {(entry['section'], entry['entry_key']): entry
+                 for entry in scoped._view_entries(build_postgres_relation_views(before))}
+    connection = IndexedFactsConnection(scoped._fact_records(after, keys), build_postgres_relation_views(before))
+    old, new = (scoped._fact_records([row for row in rows if row['album_id'] in changed], keys)
+                for rows in (before, after))
+    _, names, _, views = scoped._load_affected_component(connection, 1, old, new, None)
+    for entry in [entry for entry in published.values() if names.intersection(entry['artist_names'])]:
+        names.update(entry['artist_names'])
+    kept = {key: entry for key, entry in published.items() if not names.intersection(entry['artist_names'])}
+    kept.update({(entry['section'], entry['entry_key']): entry for entry in scoped._view_entries(views)})
+    return kept
+
+
+def _entries_of(rows):
+    return {(entry['section'], entry['entry_key']): entry
+            for entry in scoped._view_entries(build_postgres_relation_views(rows))}
+
+
+@pytest.mark.parametrize(('changed', 'kept', 'arrived'), [
+    # The neighbour that joined two spellings elsewhere leaves: the credit both carried is decided anew.
+    ([source(1, 'Tarnn', 'Live/One', member='Mornign Lark')],
+     [source(2, "Rim's Lark", 'Solo', member='Tarn Xylo feat. Rim'), source(2, "Rim's Lark", 'Solo', member='TARN'),
+      source(3, 'Morning Lark feat. Rim', 'Live/One', member='Tarn Xylo feat. Rim'),
+      source(3, 'Morning Lark feat. Rim', 'Live/One', member='Tarn Xylo')], []),
+    # A neighbour arrives whose name also starts the credit's: it is no longer clear whose the credit is.
+    ([source(1, 'Tarn', 'Era/One', member='TARN')],
+     [source(2, 'Rim', 'Solo', member='Tarn Xylo'),
+      source(3, 'Morning Lark feat. Rim', 'Solo', member='Tarn Xylo feat. Rim')], [source(1, 'TARN', 'Solo')]),
+])
+def test_a_folder_neighbour_that_comes_or_goes_updates_the_aliases_of_the_others(changed, kept, arrived):
+    after = [*arrived, *kept]
+
+    assert _published_after([*changed, *kept], after, {1}) == _entries_of(after)
+
+
+def test_random_edits_publish_the_same_aliases_as_a_full_rebuild():
+    import random
+
+    names = ['Tarn', 'Tarn Xylo', 'Tarn Xylo feat. Rim', 'Tarn feat. Rim', 'Rim', 'Tarnn', 'Morning Lark',
+             'Mornign Lark', 'Morning Lark feat. Rim', "Rim's Lark", 'TARN']
+    folders = ['Era/One', 'Era/Two', 'Live/One', 'Solo']
+    draw = random.Random(7)
+
+    def album(album_id):
+        artist, folder = draw.choice(names), draw.choice(folders)
+        return [source(album_id, artist, folder, member=member)
+                for member in draw.sample(names, draw.choice([0, 1, 2])) or [None]]
+
+    for _ in range(300):
+        library = {album_id: album(album_id) for album_id in range(1, draw.randint(4, 12))}
+        changed = draw.choice([*library, 99])
+        edited = {**library, changed: album(changed)}
+        if changed != 99 and draw.random() < 0.3:
+            del edited[changed]
+        before, after = ([row for rows in albums.values() for row in rows] for albums in (library, edited))
+        assert _published_after(before, after, {changed}) == _entries_of(after), (before, after)
 
 
 def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
@@ -393,10 +385,12 @@ def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
                 return Cursor([{'legacy_semantics': scoped.LEGACY_ALIAS_POLICY,
                                 'current_semantics': scoped.CURRENT_ALIAS_POLICY,
                                 'source_fingerprint': 'source', 'publication_xid': '1'}])
+            if 'from library.local_relation_album_facts' in sql:
+                # The facts read (its copy-link steps read local_albums too) ends with the batch's row of copy
+                # links and separation tracks, its facts null.
+                return Cursor([{'copy_linked_ids': [], 'separation_tracks': []}])
             if 'from library.local_albums' in sql:
                 return Cursor([{'id': 1, 'album_key': 'one'}])
-            if 'from library.local_relation_album_facts' in sql:
-                return Cursor([])
             if 'select album_id,album_keys from library.local_relation_dirty_albums' in sql:
                 return Cursor([])
             if 'select 1 from library.local_relation_dirty_albums' in sql:
@@ -466,21 +460,19 @@ def _typo_correction_component(before, corrected):
     _, names, _, views = scoped._load_affected_component(
         connection, 1, scoped._fact_records(before[:1], keys), scoped._fact_records([corrected], keys), None)
     full = build_postgres_relation_views(after)
-    for section in ('artists_sidebar', 'family_to_artists', 'folder_related', 'sidebar_families'):
-        assert views[section] == (full[section] if section != 'artists_sidebar' else [
-            entry for entry in full[section] if entry['artist'] in names]), section
+    assert views['artists_sidebar'] == [entry for entry in full['artists_sidebar'] if entry['artist'] in names]
     return connection.loaded_ids, names, views
 
 
-def test_a_typo_in_a_folder_family_corrected_to_the_real_artist_is_republished_from_its_component_only():
+def test_a_typo_corrected_to_the_real_artist_is_republished_from_its_component_only():
     loaded, names, views = _typo_correction_component(
         [source(1, 'Ovderhead', 'Live/One'), source(2, 'Studio Band', 'Live/Two'),
          source(3, 'Overhead', 'Overhead/One'), source(4, 'Overhead', 'Overhead/Two')],
         source(1, 'Overhead', 'Live/One'))
     assert loaded == {1, 2, 3, 4}
-    assert names == {'Ovderhead', 'Overhead', 'Studio Band'}
-    assert views['family_to_artists'] == {'["1","rock","live"]': {'Overhead', 'Studio Band'}}
-    assert views['artists_sidebar'] == [{'artist': 'Overhead', 'count': 3}, {'artist': 'Studio Band', 'count': 1}]
+    # The other artist of the folder is untouched: sharing a folder relates nobody.
+    assert names == {'Ovderhead', 'Overhead'}
+    assert views['artists_sidebar'] == [{'artist': 'Overhead', 'count': 3}]
     assert sorted(names - set(views['alias_to_canonical'])) == ['Ovderhead']
 
 
@@ -492,7 +484,7 @@ def test_a_corrected_typo_still_credited_elsewhere_keeps_its_own_entry():
         source(1, 'Overhead', 'Live/One'))
     assert loaded == {1, 2, 3, 4, 5}
     assert views['artists_sidebar'] == [
-        {'artist': 'Ovderhead', 'count': 1}, {'artist': 'Overhead', 'count': 3}, {'artist': 'Studio Band', 'count': 1},
+        {'artist': 'Ovderhead', 'count': 1}, {'artist': 'Overhead', 'count': 3},
     ]
     assert names - set(views['alias_to_canonical']) == set()
 
@@ -563,7 +555,8 @@ def test_support_gallery_artist_keeps_existing_canonical_alias_without_source_ex
                     {'entry_key': 'guest alias', 'payload': 'Guest Canonical'}]
 
     class Connection:
-        def execute(self, sql, params):
+        def execute(self, sql, params, *, prepare):
+            assert prepare is False, "planned for its own names, not kept for every list of names"
             assert 'local_relation_projection_entries' in sql
             assert "section='alias_to_canonical'" in sql
             assert 'entry_key=any' in sql
@@ -627,7 +620,7 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_catches_one_b
                         lambda _connection, library_id, generation, ids, keys: logged.append((generation, ids, keys)))
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: exact.append(kwargs))
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection, **_kwargs: None)
     monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: False)
     monkeypatch.setattr(gallery, 'gallery_membership_headers_behind', lambda *args, **kwargs: True)
     monkeypatch.setattr(gallery, 'patch_membership_per_header_in_transaction',

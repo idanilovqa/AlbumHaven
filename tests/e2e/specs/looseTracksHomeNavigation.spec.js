@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { setNextLibraryLooseTracksAnswerDeferred } from '../helpers/coverLookupProviderHelpers.js';
+import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
   PERFORMANCE_AUTH_PASSWORD,
@@ -80,7 +81,7 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
 
   let collectionMutated = false;
   // Both tracks go back on their album from the artist's Loose Tracks page. Edit Tags takes that page's place (as on
-  // main, f4ac22797), so the saved notice is read on the Status page, as main's Loose Tracks saves read it.
+  // main, f4ac22797), so the saved notice is read over the gallery.
   const restoreFixture = async () => {
     await page.setViewportSize(DESKTOP_VIEWPORT);
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
@@ -92,7 +93,7 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
     // The Album tag goes back, which removes the Custom Collection exception after the shared confirm.
     await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
     await tagEditorActions.clearException();
-    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     collectionMutated = false;
   };
 
@@ -113,8 +114,8 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
     }
     collectionMutated = true;
     await tagEditorActions.applyAndWaitForSavedFiles({
-      savedNotificationDelivery: 'status-page',
-      beforeSavedNotification: () => trackModalActions.close(),
+      savedNotificationDelivery: 'where-shown',
+      afterSavedNotification: () => trackModalActions.close(),
     });
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -278,12 +279,15 @@ test.describe('desktop library navigation inactivity', () => {
     const fourth = await rows.nth(3).boundingBox();
     const table = await looseTracks.nonAlbumTrackTable.boundingBox();
 
-    await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+    // Off the text, between the titles and the paths: a drag that starts on text highlights it instead.
+    const ui = new GalleryRegressions(page);
+    const x = 24 + Math.max(await ui.titleTextRight(rows.nth(0)), await ui.titleTextRight(rows.nth(1)));
+    await page.mouse.move(x, first.y + first.height / 2);
     await page.mouse.down();
-    await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2);
+    await page.mouse.move(x, second.y + second.height / 2);
     await page.mouse.move(Math.max(1, table.x - 8), second.y + second.height / 2);
     await page.mouse.up();
-    await page.mouse.move(fourth.x + fourth.width / 2, fourth.y + fourth.height / 2);
+    await page.mouse.move(x, fourth.y + fourth.height / 2);
 
     await expect(looseTracks.selectedNonAlbumTrackRows).toHaveCount(2);
     await expect(rows.nth(3)).not.toHaveClass(/album-track-table__row--selected/);

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import logging
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -86,6 +87,22 @@ def _disable_preview_storage_database_by_default(monkeypatch):
         "is_generated_preview_storage_postgres_available",
         lambda _config: False,
     )
+
+
+@pytest.fixture(autouse=True)
+def correction_refreshes(monkeypatch):
+    """The databases whose stored corrections an app start refreshed; none is really refreshed, nor stays
+    enabled for a later test."""
+    from music_app.services import musicbrainz_corrections_postgres as corrections
+
+    refreshed = []
+    monkeypatch.setattr(corrections, "_REFRESH_ENABLED", set())
+    monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
+    monkeypatch.setattr(corrections, "_ON_CHANGE", {})
+    monkeypatch.setattr(corrections, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(corrections.MusicBrainzCorrectionsPostgresRepository, "refresh",
+                        lambda self, **_options: refreshed.append(self._database_url) or 0)
+    return refreshed
 
 
 @pytest.fixture(autouse=True)
@@ -245,7 +262,7 @@ def migrated_empty_library(monkeypatch):
 
 
 def _run_asgi_http_get(app, path: str) -> tuple[int, dict[str, str], bytes]:
-    return run_asgi_request(app, "GET", path)
+    return run_asgi_request(app, "GET", path, stays_connected=True)
 
 
 def _hold_the_warm_up_thread_at_its_start(monkeypatch):
@@ -1091,6 +1108,55 @@ def test_create_asgi_app_lifespan_starts_when_background_relation_projection_fai
         {"type": "lifespan.shutdown.complete"},
     ]
     assert retry_calls == ["started"]
+
+
+@pytest.mark.usefixtures("migrated_empty_library")
+@pytest.mark.parametrize("enrichment", [False, True])
+def test_an_app_start_settles_the_waiting_corrections_with_enrichment_on_or_off(
+        monkeypatch, correction_refreshes, enrichment):
+    from config import Config
+    from music_app import create_asgi_app
+    from music_app.services import (
+        cover_preview_backfill,
+        lastfm_retry,
+        musicbrainz_corrections_postgres as corrections,
+        musicbrainz_enrichment_triggers,
+        postgres_connections,
+        state,
+    )
+
+    database_url = "postgresql://album_haven_app@127.0.0.1:1/app"
+    monkeypatch.setattr(Config, "ALBUM_HAVEN_APP_DATABASE_URL", database_url)
+    monkeypatch.setattr(Config, "MUSICBRAINZ_ENRICHMENT_ENABLED", enrichment)
+    monkeypatch.setattr(Config, "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED", False, raising=False)
+    monkeypatch.setattr(musicbrainz_enrichment_triggers, "schedule_startup_backfill", lambda _scheduler: None)
+    monkeypatch.setattr(state, "hydrate_runtime_scan_metadata_on_startup", lambda _runtime: None)
+    monkeypatch.setattr(state, "hydrate_runtime_library_state_on_startup", lambda _runtime: True)
+    monkeypatch.setattr(state, "ensure_runtime_relation_projection_ready", lambda _runtime, **_kwargs: None)
+    monkeypatch.setattr(postgres_connections, "prewarm_connection_pool", lambda _database_url, **_kwargs: None)
+    monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "start", lambda _self: None)
+    monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "stop", lambda _self: None)
+    monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda _runtime: None)
+    import music_app
+
+    waits = []
+    monkeypatch.setattr(corrections, "sleep", waits.append)
+
+    assert _run_asgi_lifespan(create_asgi_app()) == [
+        {"type": "lifespan.startup.complete"},
+        {"type": "lifespan.shutdown.complete"},
+    ]
+
+    for _ in range(100):
+        if not corrections._REFRESH_RUNNING:
+            break
+        threading.Event().wait(0.05)
+    assert correction_refreshes == [database_url]
+    # After the first pages, like the relation warm-up.
+    assert waits == [music_app._POSTGRES_RELATION_WARMUP_DELAY_SECONDS] and waits[0] >= 5
+    # A later tag change is followed too, and the changed albums' caches are dropped.
+    assert corrections._REFRESH_ENABLED == {database_url}
+    assert set(corrections._ON_CHANGE) == {database_url}
 
 
 @pytest.mark.usefixtures("migrated_empty_library")
@@ -2105,6 +2171,41 @@ def test_library_warmup_preloads_tag_formats_before_it_reports_complete(monkeypa
     assert runtime.library_state["startup_warmup_complete"] is True
 
 
+@pytest.mark.parametrize("fails", (False, True))
+def test_library_warmup_loads_the_cover_certificates_after_the_relations(monkeypatch, fails):
+    """The first remote cover after a start would otherwise wait for them, and the first page must not."""
+    import music_app
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0.0)
+    seen = []
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+        logger=logging.getLogger("test-library-warmup-certificates"),
+        library_state={},
+    )
+
+    def load():
+        seen.append(("certificates", runtime.library_state.get("startup_warmup_complete")))
+        if fails:
+            raise OSError("the certificate file cannot be read now")
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: None,
+        lambda _runtime, **_options: seen.append(("relations", None)),
+        lambda *_args, **_options: None,
+        lambda _database_url: None,
+        freeze_startup_objects=lambda: seen.append(("frozen", None)) or 0,
+        preload_cover_certificates=load,
+    )
+    handle._worker.join(timeout=5)
+
+    assert not handle._worker.is_alive()
+    assert seen == [("relations", None), ("certificates", None), ("frozen", None)]
+    assert runtime.library_state["startup_warmup_complete"] is True
+
+
 def test_preload_tag_formats_imports_the_formats_mutagen_file_loads_lazily():
     script = (
         "import sys\n"
@@ -2119,7 +2220,7 @@ def test_preload_tag_formats_imports_the_formats_mutagen_file_loads_lazily():
     assert result.returncode == 0, result.stderr
 
 
-def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch):
+def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch, caplog):
     import music_app
     from music_app import _start_library_warmup
 
@@ -2146,8 +2247,12 @@ def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(m
         lambda _database_url: None,
         freeze_startup_objects=freeze_startup_objects,
     )
-    handle._worker.join(timeout=5)
+    with caplog.at_level(logging.INFO, logger=runtime.logger.name):
+        handle._worker.join(timeout=5)
 
     assert not handle._worker.is_alive()
     assert seen_during == [("relations", None), ("freeze", None)]
     assert runtime.library_state["startup_warmup_complete"] is True
+    frozen_lines = [record.getMessage() for record in caplog.records if "Start-up objects frozen" in record.getMessage()]
+    assert len(frozen_lines) == 1
+    assert re.fullmatch(r"Start-up objects frozen for garbage collection: 0 elapsed_ms=\d+", frozen_lines[0])

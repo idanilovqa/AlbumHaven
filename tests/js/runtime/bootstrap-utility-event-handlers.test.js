@@ -248,7 +248,6 @@ function createContext(stateOverrides = {}) {
     handleLibrarySettingsIntegrationSelection() {
       return false;
     },
-    handleLocalPlaylistImportFileSelection() {},
     hideRepairAlert() {},
     exportBrowserLogHistory() {},
     loadProblematicFiles() {},
@@ -288,7 +287,7 @@ function createContext(stateOverrides = {}) {
     scheduleProblematicServerSearch() {
       calls.serverQueries += 1;
     },
-    runLocalPlaylistImportAnalysis() {},
+    choosePlaylistFiles() {},
     saveLastfmIntegration() {},
     saveLastfmTimeZone() {},
     scheduleBrowserTimeout(callback) {
@@ -398,6 +397,20 @@ test('Cover Lookup opens from the current album without waiting for hydration', 
   assert.strictEqual(openedAlbum, compactAlbum);
 });
 
+test('the action of a wrong cover\u2019s detail opens Cover Look Up for the selected album', async () => {
+  const { context } = createContext();
+  const selected = { key: 'musicbrainz-album:lanterns' };
+  const opened = [];
+  context.getSelectedProblematicAlbum = () => selected;
+  context.openProblematicCoverLookup = async (album) => { opened.push(album); };
+  const click = createEvent({ '[data-open-problematic-cover-lookup="1"]': createElement({ 'data-open-problematic-cover-lookup': '1' }) });
+
+  await context.handleUtilityBootstrapClick(click.event);
+
+  assert.equal(click.wasPrevented(), true);
+  assert.deepEqual(opened, [selected]);
+});
+
 test('Fast Cover Search hydrates its album and passes its clicked control to immediate busy feedback', async () => {
   const { context } = createContext();
   const album = {
@@ -503,6 +516,19 @@ test('switching Settings tabs paints selected navigation before loading panel co
   frames.shift()();
   await completion;
   assert.deepEqual(events, ['select:rules', 'shell', 'load', 'render']);
+});
+
+test('opening the Edits Queue lets one render show it, not the loader and the tab one after the other', async () => {
+  const events = [];
+  const { context } = createContext({ activeTab: 'problematic-files' });
+  context.scheduleBrowserAnimationFrame = callback => { callback(); return 1; };
+  context.setUtilityActiveTab = nextTab => { context.state.utility.activeTab = nextTab; return nextTab; };
+  context.renderUtilityModalContent = options => events.push(options?.shellOnly ? 'shell' : 'render');
+  context.loadUtilityEditsQueue = (force, options) => events.push(['load', force, options?.render]);
+  await context.handleUtilityBootstrapClick(createEvent({
+    '[data-utility-tab]': createElement({ 'data-utility-tab': 'edits-queue' }),
+  }).event);
+  assert.deepEqual(events, ['shell', ['load', true, false], 'render']);
 });
 
 test('switching from Rules clears its tree before Problematic Files data arrives', () => {
@@ -786,20 +812,21 @@ test('Problematic Files uses the selected missing album for shared recovery acti
     selectedProblematicKey: album.key,
   });
   context.getSelectedProblematicAlbum = () => album;
-  const rescanButton = createElement({ 'data-rescan-missing-album': '1' });
-  const rescanClick = createEvent({
-    '#utility-modal [data-rescan-missing-album="1"]': rescanButton,
-  });
-  await context.handleUtilityBootstrapClick(rescanClick.event);
-  assert.equal(rescanClick.wasPrevented(), true);
-  assert.deepEqual(calls.rescannedMissingAlbums, [{ album, button: rescanButton }]);
-
+  const reloads = [];
+  context.loadProblematicFiles = (force) => { reloads.push(force); };
   const keepClick = createEvent({
     '#utility-modal [data-keep-missing-album="1"]': createElement({ 'data-keep-missing-album': '1' }),
   });
   await context.handleUtilityBootstrapClick(keepClick.event);
   assert.equal(keepClick.wasPrevented(), true);
   assert.deepEqual(calls.keptMissingAlbums, [album]);
+  await Promise.resolve();
+  assert.deepEqual(reloads, [true], 'the kept album leaves the list');
+
+  context.keepMissingAlbum = () => Promise.resolve(false);
+  await context.handleUtilityBootstrapClick(keepClick.event);
+  await Promise.resolve();
+  assert.deepEqual(reloads, [true], 'a refused Keep changes nothing');
 });
 
 test('Problematic Files handler leaves Album Details missing-album actions to the gallery handler', async () => {
@@ -1137,24 +1164,24 @@ test('clicking a non-library integration still selects it when the library helpe
   assert.equal(calls.filterRenders, 1, 'outside dismissal refreshes only the filter controls');
 });
 
-test('clicking analyze on the local playlist import surface runs the analyze action', async () => {
+test('Import on the local playlist surface opens the file choice', async () => {
   const { context } = createContext({
     selectedIntegrationKey: 'local_playlist_import',
   });
-  let analyzeCalls = 0;
-  context.runLocalPlaylistImportAnalysis = async () => {
-    analyzeCalls += 1;
+  let choices = 0;
+  context.choosePlaylistFiles = () => {
+    choices += 1;
   };
   const { event, wasPrevented } = createEvent({
-    '[data-analyze-local-playlist="1"]': createElement({
-      'data-analyze-local-playlist': '1',
+    '[data-local-playlist-import="1"]': createElement({
+      'data-local-playlist-import': '1',
     }),
   });
 
   await context.handleUtilityBootstrapClick(event);
 
   assert.equal(wasPrevented(), true);
-  assert.equal(analyzeCalls, 1);
+  assert.equal(choices, 1);
 });
 
 test('applying the base incomplete-order filter preserves a selection after detail hydration', () => {
@@ -1260,6 +1287,32 @@ test('Album Details interactions do not close Notifications behind it', async ()
 
   assert.equal(context.state.coverLookup.drawerOpen, true);
   assert.equal(renders, 0);
+});
+
+test('the drawer asks for the MusicBrainz lookups once its first page is in, and not when it closed meanwhile', async () => {
+  for (const closedMeanwhile of [false, true]) {
+    const { context } = createContext();
+    const asked = [];
+    let showFirstPage;
+    context.state.coverLookup = { ...context.state.coverLookup, drawerOpen: false };
+    context.toggleCoverLookupDrawer = () => {
+      context.state.coverLookup.drawerOpen = !context.state.coverLookup.drawerOpen;
+      return context.state.coverLookup.drawerOpen ? new Promise((resolve) => { showFirstPage = resolve; }) : null;
+    };
+    context.refreshMusicBrainzLookupNotifications = (options) => { asked.push({ ...options }); };
+    const button = createElement();
+    const click = () => context.handleUtilityBootstrapClick(createEvent({
+      '#cover-lookup-drawer, [data-toggle-cover-lookup-drawer="1"], #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #image-lightbox, #track-modal, #tag-editor-modal, #tag-edit-confirm-modal, #app-form-modal': button,
+      '[data-toggle-cover-lookup-drawer="1"]': button,
+    }, { detail: 1 }).event);
+
+    await click();
+    assert.deepEqual(asked, [], 'nothing is asked while the drawer opens');
+    if (closedMeanwhile) await click();
+    showFirstPage();
+    await new Promise(setImmediate);
+    assert.deepEqual(asked, closedMeanwhile ? [] : [{ drawerOpened: true }]);
+  }
 });
 
 test('keyboard activation opens a selectable cover lookup task trigger', () => {
@@ -1525,34 +1578,6 @@ test('keyboard activation opens a cover lookup task while unrelated page text re
   assert.equal(wasPrevented(), true);
   assert.equal(context.state.coverLookup.drawerOpen, true);
   assert.equal(modalOpenCount, 1);
-});
-
-test('changing the local playlist import file input stores the selected file through the feature helper', () => {
-  const { context } = createContext();
-  let receivedFile = null;
-  context.handleLocalPlaylistImportFileSelection = (file) => {
-    receivedFile = file;
-  };
-  const playlistFile = { name: '2026.fpl', size: 3 };
-
-  context.handleUtilityBootstrapInput({
-    target: {
-      closest(selector) {
-        if (selector !== '[data-local-playlist-import-file]') {
-          return null;
-        }
-        return {
-          files: [playlistFile],
-          value: 'C:\\\\temp\\\\2026.fpl',
-          getAttribute() {
-            return '';
-          },
-        };
-      },
-    },
-  });
-
-  assert.equal(receivedFile, playlistFile);
 });
 
 test('clicking Export displayed logs invokes the scoped snapshot download action', async () => {

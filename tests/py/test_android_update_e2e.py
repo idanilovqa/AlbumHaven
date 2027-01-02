@@ -189,3 +189,60 @@ def test_a_failed_case_prints_its_downloads_and_a_size_mismatch_prints_the_bytes
     assert 'print("  downloads:' in failure
     assert 'failed:size_mismatch' in failure and "served_coverage()" in failure
     assert "DownloadManager|DownloadProvider" in source
+
+
+# ---- An update the app gave up on fails its case at once, with the app's own reason ----
+
+
+def _pressing(monkeypatch, states, button=None):
+    """An update pressed once, whose app reported [states]; no device answers and no time passes."""
+    origin = e2e.Origin({}, b"apk")
+    origin.server_close()
+    origin.reports = [(1.0, "pressed", "updates.download"), *((2.0, "state", state) for state in states)]
+    device = FakeDevice([])
+    monkeypatch.setattr(device, "shell", lambda command, check=True: "")
+    monkeypatch.setattr(e2e, "installer_button", lambda _device: button)
+    clock = [1000.0]
+    monkeypatch.setattr(e2e.time, "time", lambda: clock[0])
+    monkeypatch.setattr(e2e.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    return device, origin, clock
+
+
+@pytest.mark.parametrize("failed", ["failed", "failed:hash_mismatch"])
+@pytest.mark.parametrize("decline_overlay", [False, True])
+def test_a_failed_update_ends_the_wait_at_once_with_the_apps_own_state(monkeypatch, failed, decline_overlay):
+    device, origin, clock = _pressing(monkeypatch, ["available", "downloading", "verifying", failed])
+    with pytest.raises(AssertionError, match=rf"the update failed before .*: {failed}; states: .*'verifying'"):
+        e2e.press_update_once(device, origin, decline_overlay)
+    assert clock[0] == 1000.0
+
+
+def test_an_installer_that_never_shows_still_gets_its_180_seconds(monkeypatch):
+    device, origin, clock = _pressing(monkeypatch, ["available", "downloading"])
+    with pytest.raises(AssertionError, match="Timed out waiting for Android's install confirmation"):
+        e2e.press_update_once(device, origin, False)
+    assert clock[0] == 1180.0
+
+
+def test_a_failure_reported_as_the_installer_shows_fails_the_case(monkeypatch):
+    states = ["available", "downloading", "verifying", "installing"]
+    device, origin, _clock = _pressing(monkeypatch, states, button="[0,0][1,1]")
+    assert e2e.press_update_once(device, origin, False) == "[0,0][1,1]"
+
+    def shown_as_it_fails(_device):
+        origin.reports.append((3.0, "state", "failed:insufficient_storage"))
+        return "[0,0][1,1]"
+
+    monkeypatch.setattr(e2e, "installer_button", shown_as_it_fails)
+    with pytest.raises(AssertionError, match="the update failed.*failed:insufficient_storage"):
+        e2e.press_update_once(device, origin, False)
+
+
+def test_the_failure_extract_keeps_the_download_lines_config_updater_would_crowd_out(monkeypatch):
+    wanted = "12-24 14:16:14.296 V/DownloadManager( 1814): Deleting /files/updates/update-1.apk via provider delete"
+    noise = "12-24 14:16:34.225 D/ConfigUpdater( 3499): Got DownloadManager service"
+    device = FakeDevice([])
+    monkeypatch.setattr(device, "run", lambda *args, check=True: "\n".join([wanted, *[noise] * 300]) if "logcat" in args else "")
+    monkeypatch.setattr(device, "shell", lambda command, check=True: "")
+    details = e2e.failure_details(device)
+    assert wanted in details and "ConfigUpdater" not in details

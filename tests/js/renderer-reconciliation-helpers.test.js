@@ -72,3 +72,30 @@ test('effectiveArtistGroups falls back to split selected-artist groups', async (
     [...primary, ...family],
   );
 });
+
+test('readRendererView takes from the page only what the inventory reads', async () => {
+  const { effectiveArtistGroups, normalizeAlbum, readRendererView } = await import(helperUrl);
+  const album = {
+    cover: 'x'.repeat(1000),
+    name: 'Studio Records',
+    track_count: 9,
+    tracks: [{ path: 'one.flac' }, { path: 'two.flac' }],
+    year: '1988',
+  };
+  const preview = { name: 'Preview', preview_only: true, track_count_preview: 13, tracks: [{}], year: '1999' };
+  const view = { album_count: 2, artist_groups: [{ albums: [album, preview], artist: 'Artist' }], sidebar: ['x'] };
+  assert.equal(readRendererView(), null);
+  globalThis.state = { view };
+  try {
+    const read = JSON.parse(JSON.stringify(readRendererView()));
+    assert.equal(read.album_count, 2);
+    assert.equal(read.artist_groups[0].artist, 'Artist');
+    assert.deepEqual(
+      effectiveArtistGroups(read)[0].albums.map(normalizeAlbum),
+      view.artist_groups[0].albums.map(normalizeAlbum),
+    );
+    assert.doesNotMatch(JSON.stringify(read), /flac|xxx|sidebar/);
+  } finally {
+    delete globalThis.state;
+  }
+});

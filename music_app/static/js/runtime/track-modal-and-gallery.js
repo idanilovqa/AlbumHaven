@@ -55,6 +55,11 @@ function attachUtilityModalEvents() {
       scheduleSearchRender(filterUtilityLoopViews);
       return;
     }
+    if (state.utility.activeTab === 'contributions') {
+      state.utility.contributionsSearchQuery = els.search.value || '';
+      scheduleSearchRender(searchContributions);
+      return;
+    }
     if (state.utility.activeTab === 'rules') state.utility.rulesSearchQuery = els.search.value || '';
     else if (state.utility.activeTab === 'problematic-files') {
       state.utility.searchQuery = els.search.value || '';
@@ -76,6 +81,11 @@ function attachUtilityModalEvents() {
     if (state.utility.activeTab === 'loops') {
       state.utility.loopsSearchQuery = els.search.value || '';
       filterUtilityLoopViews();
+      return;
+    }
+    if (state.utility.activeTab === 'contributions') {
+      state.utility.contributionsSearchQuery = els.search.value || '';
+      void searchContributions();
       return;
     }
     if (state.utility.activeTab === 'rules') state.utility.rulesSearchQuery = els.search.value || '';

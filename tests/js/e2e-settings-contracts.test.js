@@ -126,6 +126,24 @@ test('unavailable-root scenario acknowledges the visible watcher warning using i
   assert.deepEqual(calls, ['visible', 'click', 'hidden']);
 });
 
+for (const [width, expected] of [[390, ['section button', 'Library in the menu']], [900, ['section button', 'Library in the menu']], [901, ['Library in the list']]]) {
+  test(`a Settings subsection opens by the ${width} px layout, also before that layout is drawn`, async () => {
+    const calls = [];
+    // Nothing is visible yet: a helper that asks the page instead of the width takes the wrong way here.
+    const control = name => ({ isVisible: async () => false, click: async () => calls.push(name) });
+    const Pom = loadPom('settingsIntegrations.js', 'SettingsIntegrations', {
+      expect: () => ({ async toBeVisible() {}, async toBeHidden() {} }),
+    });
+    const ui = Object.create(Pom.prototype);
+    ui.page = { viewportSize: () => ({ width, height: 844 }) };
+    ui.mobileSubsectionButton = control('section button');
+    ui.mobileSubsectionMenu = { getByRole: (role, { name }) => control(`${name} in the menu`) };
+    ui.navigation = label => control(`${label} in the list`);
+    await ui.openNavigationSection('Library');
+    assert.deepEqual(calls, expected);
+  });
+}
+
 test('library root values use locator primitives supported by the pinned Playwright version', async () => {
   const Pom = loadPom('settingsIntegrations.js', 'SettingsIntegrations', {
     BasePage: class {},
@@ -194,7 +212,7 @@ test('Problems readers include both album and file reasons while excluding propo
   }
   const Pom = loadPom('utilityProblematicFilesTab.js', 'UtilityProblematicFilesTab', {
     BasePage: class {},
-    UtilityMainBody: class { constructor(page) { this.detail = page; } },
+    UtilityMainBody: class { constructor(page) { this.detail = page; this.detailCover = page; } },
     UtilitySearchSection: class {},
     UtilitySidebarSection: class {},
   });

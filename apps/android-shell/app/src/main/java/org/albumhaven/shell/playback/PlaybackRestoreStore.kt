@@ -20,6 +20,7 @@ data class RestorableItem(
     val queueGroup: Int = 0,
     val resumeToken: String? = null,
     val year: String = "",
+    val displayArtist: String = "",
 )
 
 /**
@@ -47,7 +48,7 @@ data class RestorableQueue(
                 snapshot.items.map { item ->
                     RestorableItem(
                         item.title, item.artist, item.album, item.artworkUrl, item.durationMs,
-                        item.trackNumber, item.listenKey, item.queueGroup, item.resumeToken, item.year,
+                        item.trackNumber, item.listenKey, item.queueGroup, item.resumeToken, item.year, item.displayArtist,
                     )
                 },
             )
@@ -85,7 +86,8 @@ class PlaybackRestoreStore(private val storage: RestoreStorage) {
                     .put("listenKey", item.listenKey)
                     .put("queueGroup", item.queueGroup)
                     .put("resumeToken", item.resumeToken ?: JSONObject.NULL)
-                    .apply { if (item.year.isNotEmpty()) put("year", item.year) },
+                    .apply { if (item.year.isNotEmpty()) put("year", item.year) }
+                    .apply { if (item.displayArtist.isNotEmpty()) put("displayArtist", item.displayArtist) },
             )
         }
         storage.write(
@@ -130,7 +132,7 @@ class PlaybackRestoreStore(private val storage: RestoreStorage) {
     private fun decodeItem(raw: Any?): RestorableItem? {
         val item = raw as? JSONObject ?: return null
         val fields = item.fieldNames()
-        if (fields != ITEM_KEYS && fields != ITEM_KEYS + "year") return null
+        if (!fields.containsAll(ITEM_KEYS) || !OPTIONAL_ITEM_KEYS.containsAll(fields - ITEM_KEYS)) return null
         val artwork = when (val value = item.opt("artworkUrl")) {
             JSONObject.NULL -> null
             is String -> value.takeIf(QueueItem::isArtworkPath) ?: return null
@@ -152,6 +154,7 @@ class PlaybackRestoreStore(private val storage: RestoreStorage) {
             queueGroup = (item.opt("queueGroup") as? Int)?.takeIf { it in 0..MAX_ITEMS } ?: return null,
             resumeToken = resumeToken,
             year = if ("year" in fields) text(item.opt("year")) ?: return null else "",
+            displayArtist = if ("displayArtist" in fields) text(item.opt("displayArtist")) ?: return null else "",
         )
     }
 
@@ -167,5 +170,6 @@ class PlaybackRestoreStore(private val storage: RestoreStorage) {
         val ITEM_KEYS = setOf(
             "title", "artist", "album", "artworkUrl", "durationMs", "trackNumber", "listenKey", "queueGroup", "resumeToken",
         )
+        val OPTIONAL_ITEM_KEYS = setOf("year", "displayArtist")
     }
 }

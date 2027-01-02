@@ -109,7 +109,7 @@ def test_edit_tags_puts_the_written_record_in_the_save_intent(monkeypatch):
     record = {"track_file_id": 7, "text_corrections": {"artist": {}}}
     payload = {"confirmed": True, "updates": {"/m/a.mp3": {"artist": "A"}}}
     asyncio.run(routes.run_edit_tags_payload(
-        SimpleNamespace(), payload, history_scope=None, text_correction_writes={"/m/a.mp3": record},
+        SimpleNamespace(state=SimpleNamespace()), payload, history_scope=None, text_correction_writes={"/m/a.mp3": record},
     ))
     assert prepared == [[{"path": "/m/a.mp3", "text_correction_write": record}, {"path": "/m/b.mp3"}]]
 

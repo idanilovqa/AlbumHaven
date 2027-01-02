@@ -14,8 +14,9 @@ function getAlbumCardVersionKey(album) {
 }
 
 function albumCardHtml(album, options = {}) {
-  const displayName = album?.display_name || album?.name || '';
-  const displayYear = album?.display_year || album?.year || '';
+  // An applied MusicBrainz data correction (display_title, S4) shows in place of the tag.
+  const displayName = album?.display_title || album?.display_name || album?.name || '';
+  const displayYear = albumShownYear(album);
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const summary = getAlbumCardSummary(album);
   const ratingMarkup = buildAlbumRatingHtml(album);
@@ -65,12 +66,12 @@ function albumCardHtml(album, options = {}) {
       })
       : '<div class="cover-placeholder">No cover art</div>');
   const actionHtml = albumMissing
-    ? buildSmallAlertHtml({ severity: 'error', message: 'Album not found' })
+    ? buildSmallAlertHtml({ severity: 'error', message: 'Files missing' })
     : '';
   const artboxHtml = buildAlbumArtboxHtml({
     state: albumMissing ? 'missing' : (albumHasDisplayCover(album) ? 'ready' : 'empty'),
     label: albumMissing
-      ? `${displayName} artwork unavailable. Album not found.`
+      ? `${displayName} artwork unavailable. Files missing.`
       : `Album cover for ${displayName}`,
     coverHtml,
     actionHtml,
@@ -81,10 +82,19 @@ function albumCardHtml(album, options = {}) {
     albumKey,
     albumVersionKey,
     albumFallback,
-    openLabel: `Open ${displayName} tracklist${albumMissing ? '. Album not found' : ''}`,
+    openLabel: `Open ${displayName} tracklist${albumMissing ? '. Files missing' : ''}`,
     title: displayName,
-    artist: album.album_artist,
+    position: albumTopPosition(album),
+    positionOnCover: Boolean(state?.view?.album_top?.positions_on_cover),
+    positionShaded: state?.view?.album_top?.shade_positions !== false,
+    edition: albumTitleEdition(album, album?.card_edition || ''),
+    titleLatin: galleryLatinFormShown(album?.title_latin_language) ? album?.title_latin : '',
+    titleLatinLanguage: album?.title_latin_language,
+    artist: album.display_artist || album.album_artist,
+    artistCredit: album.artist_credit_links,
     year: displayYear,
+    genres: album?.musicbrainz_genres,
+    artistRomanized: galleryRomanizedArtistName(album.display_artist || album.album_artist),
     ratingHtml: ratingMarkup,
     trackCount: summary.trackCount,
     lengthDisplay: summary.lengthDisplay,
@@ -93,6 +103,11 @@ function albumCardHtml(album, options = {}) {
     hasDuplicateFiles: album?.has_duplicate_files === true,
     displayMode: options.displayMode || state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
   });
+}
+
+// Its place in the Album Top on screen, when that top shows the numbers.
+function albumTopPosition(album) {
+  return typeof state !== 'undefined' && state?.view?.album_top?.show_positions ? Number(album?.album_top_number) || 0 : 0;
 }
 
 function getAlbumCardSourceCategories(album) {
@@ -124,11 +139,19 @@ function getAlbumCardRenderKey(album) {
   return JSON.stringify([
     getAlbumCardNodeIdentity(album),
     getAlbumCardVersionKey(album),
+    albumTopPosition(album),
+    Boolean(state?.view?.album_top?.positions_on_cover),
+    state?.view?.album_top?.shade_positions !== false,
     String(album?.name || ''),
     String(album?.display_name || ''),
     String(album?.album_artist || ''),
     String(album?.year || ''),
     String(album?.display_year || ''),
+    String(album?.display_edition_year || ''),
+    Array.isArray(album?.musicbrainz_genres) ? album.musicbrainz_genres : [],
+    String(album?.card_edition || ''),
+    String(album?.title_latin || ''),
+    galleryRomanizedArtistName(album?.display_artist || album?.album_artist),
     getAlbumCardRating(album),
     Number(summary.trackCount || 0),
     String(summary.lengthDisplay || ''),
@@ -587,6 +610,7 @@ class VirtualArtistGrid {
     this._touchScrollGestureTarget = null;
     this._scrollAnchorVisualPhase = 0;
     this._userScrollIntentGeneration = 0;
+    this._restingPlace = null;
     this._wheelIntentAt = -Infinity;
     this._deferredSetGroups = null;
     this._deferredAppends = [];
@@ -1172,15 +1196,18 @@ class VirtualArtistGrid {
     mountedSections.forEach((node, key) => {
       const section = this.pinchSection(preview, key);
       if (!section || section.kind === 'label') return;
-      const featured = section.blocksData.find(block => block.kind === 'subheading');
-      if (featured && !node.querySelector('.artist-subsection-label')) {
-        const labelSection = { ...section, blocksData: [featured], blockOffsets: [0],
+      const mountedHeadings = new Set([...node.querySelectorAll('.artist-subsection-label')].map(label => label.dataset.heading));
+      section.blocksData.forEach(block => {
+        if (block.kind !== 'subheading' || mountedHeadings.has(String(block.heading))) return;
+        const positions = endpoints.map((layout, column) => layout.sections.get(key).labels[block.heading] - offsets[column]);
+        if (Math.min(...positions) > maxY || Math.max(...positions) + this.subsectionLabelHeight < minY) return;
+        const labelSection = { ...section, blocksData: [block], blockOffsets: [0],
           blockHeights: [this.subsectionLabelHeight], blocksHeight: this.subsectionLabelHeight };
         const label = this.createRenderedSectionNode({ key,
           html: this.renderSection(labelSection, 0, this.totalHeight) }).querySelector('.artist-subsection-label');
         node.querySelector('.artist-rows').appendChild(label);
         preview.added.push(label);
-      }
+      });
       this.setPinchStyle(node, { display: 'contents' });
       node.querySelectorAll('.artist-rows, .album-row').forEach(row => this.setPinchStyle(row, { display: 'contents' }));
       node.querySelectorAll('.artist-rows-spacer').forEach(spacer => this.setPinchStyle(spacer, { display: 'none' }));
@@ -1330,7 +1357,8 @@ class VirtualArtistGrid {
         this.placePinchBlock(preview, header, mix(first.top, second.top) + (first.inset || 0) + shift, width,
           { foldsTopMargin: section.kind === 'label' });
       }
-      node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
+      node.querySelectorAll('.artist-subsection-label').forEach(label => {
+        const index = Number(label.dataset.heading);
         this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]) + shift, width);
       });
     });
@@ -1491,6 +1519,7 @@ class VirtualArtistGrid {
         anchorBox: anchorCard ? 'card' : 'trigger',
         sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(anchorCardTrigger, this.containerEl),
         offsetTop: anchorRect.top - scrollRect.top,
+        ...(options.asShareOfCard ? this.cardShareAbove(anchorRect, scrollRect) : {}),
       };
     }
     const rows = Array.from(this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]'));
@@ -1508,17 +1537,54 @@ class VirtualArtistGrid {
     };
   }
 
+  // How much of a card is above the gallery's top as a share of its height: cards of another size keep the share,
+  // where the same distance could take the whole card out of sight.
+  cardShareAbove(cardRect, scrollRect) {
+    const above = scrollRect.top - cardRect.top;
+    const height = cardRect.bottom - cardRect.top;
+    return above > 0 && height > 0 ? { artworkFraction: above / height, offsetTop: 0 } : { artworkFraction: 0 };
+  }
+
+  // The place the gallery came to rest at, read once after a scroll and kept until the next, or until the app itself
+  // brings the gallery to another (an album page closed, a place in the history). A change between the
+  // wide and the phone layout has already given the cards their new size when scripts hear of it: read then, the
+  // place is another album's.
+  keepRestingPlace() {
+    if (!(this.scrollEl?.scrollTop > 0) || this.isAtRestingPlace()) return;
+    const place = this.captureScrollAnchor({ asShareOfCard: true });
+    if (place?.albumKey) this._restingPlace = place;
+  }
+
+  // The kept card is still the one across the gallery's top edge, or first below it. A hidden gallery has not moved.
+  isAtRestingPlace() {
+    const place = this._restingPlace;
+    if (!place) return false;
+    const { top, height } = this.scrollEl.getBoundingClientRect();
+    if (!height) return true;
+    const card = this.anchoredCard(place)?.getBoundingClientRect();
+    return Boolean(card) && card.bottom >= top + 1 && card.top <= top + place.offsetTop + 2;
+  }
+
+  // None once the album has left its section: the change of layout then follows what stands at the top.
+  getRestingPlace() {
+    const place = this._restingPlace;
+    const albums = place && this.sectionByRenderedKey?.get(place.sectionOccurrenceKey)?.group?.albums;
+    return albums?.some(album => getAlbumRequestKey(album) === place.albumKey || getAlbumIdentity(album) === place.albumKey)
+      ? place : null;
+  }
+
   applyScrollAnchorVisualPhase(nextPhase) {
     const normalizedPhase = Math.round((Number(nextPhase) || 0) * 64) / 64;
     this._scrollAnchorVisualPhase = normalizedPhase;
     this.containerEl.style.translate = normalizedPhase ? `0 ${normalizedPhase}px` : '';
   }
 
-  applyAnchoredScrollTop(requestedScrollTop, { clampToScrollRange = false } = {}) {
-    if (clampToScrollRange && Number.isFinite(this.scrollEl.scrollHeight)
-      && Number.isFinite(this.scrollEl.clientHeight)) {
-      // A pinch can make its focal point unreachable at a scroll boundary.
-      // Clamp that target before compensating for subpixel scroll quantization.
+  // The visual phase makes up only for the subpixels the browser rounds off a scroll position. A target outside the
+  // scroll range (a pinch's focal point, or an anchor near the end while the rows are shorter than their estimates)
+  // is brought inside it first: booked as a phase, the unreachable rest shifted the whole gallery away from its
+  // modeled place, and the rows on screen were not the rows drawn (a return to a series' end left its last row blank).
+  applyAnchoredScrollTop(requestedScrollTop) {
+    if (Number.isFinite(this.scrollEl.scrollHeight) && Number.isFinite(this.scrollEl.clientHeight)) {
       const maximumScrollTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
       requestedScrollTop = Math.max(0, Math.min(maximumScrollTop, requestedScrollTop));
     }
@@ -1626,9 +1692,7 @@ class VirtualArtistGrid {
             : resolvedAnchorCardTrigger;
         const anchorRect = anchorElement.getBoundingClientRect();
         const delta = (anchorRect.top + Number(anchor.artworkFraction || 0) * Number(anchorRect.height || 0) - scrollRect.top) - Number(anchor.offsetTop || 0);
-        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta, {
-          clampToScrollRange: Number.isFinite(anchor.artworkFraction),
-        });
+        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta);
         return;
       }
       if (sectionOccurrenceKey && anchorAlbumName) {
@@ -1660,7 +1724,6 @@ class VirtualArtistGrid {
             this.applyAnchoredScrollTop(
               Math.max(0, modeledCardTop + Number(anchor.artworkInset || 0)
                 + Number(anchor.artworkFraction || 0) * (this.cardTrackWidth - Number(anchor.artworkTrim || 0)) - Number(anchor.offsetTop || 0)),
-              { clampToScrollRange: Number.isFinite(anchor.artworkFraction) },
             );
             return;
           }
@@ -1925,6 +1988,10 @@ class VirtualArtistGrid {
       ? (semanticScrollAnchorIsCurrent ? options.semanticScrollAnchor : this.captureScrollAnchor())
       : null;
     this._absoluteScrollRestore = preservedAbsoluteScroll;
+    // A render that goes to a place of its own leaves the one the gallery rested at.
+    if (!preservedAnchor || (semanticScrollAnchorIsCurrent && preservedAnchor.albumKey !== this._restingPlace?.albumKey)) {
+      this._restingPlace = null;
+    }
     this._pinchSettlementAnchor = Number.isFinite(preservedAnchor?.artworkFraction) ? preservedAnchor : null;
     // Only a root gallery with earlier or later pages still to load can hold
     // empty space above or below its sections.
@@ -2235,37 +2302,55 @@ class VirtualArtistGrid {
         // A split release belongs to each of its equally main artists, never under Featured On.
         const isFeaturedOnly = (album) => album?.artist_relationship === 'featured'
           && !(typeof isGallerySplitAlbum === 'function' && isGallerySplitAlbum(album));
-        const ownedAlbums = uniqueAlbums.filter((album) => !isFeaturedOnly(album));
-        const featuredAlbums = uniqueAlbums.filter(isFeaturedOnly);
+        const sectioned = showsGalleryAlbumSections(state?.view);
+        const orderedAlbums = sectioned ? galleryAlbumsByShownYear(uniqueAlbums) : uniqueAlbums;
+        const ownedAlbums = orderedAlbums.filter((album) => !isFeaturedOnly(album));
+        const featuredAlbums = orderedAlbums.filter(isFeaturedOnly);
         // Separate: split albums leave the artist's own rows for one section per release type.
         const splitAlbums = state?.gallery?.mainState?.splitAlbums === 'separate'
           ? ownedAlbums.filter((album) => isGallerySplitAlbum(album)) : [];
         const artistAlbums = splitAlbums.length ? ownedAlbums.filter((album) => !splitAlbums.includes(album)) : ownedAlbums;
     const blocks = [];
+        let headings = 0;
+        const appendHeading = (title, count, extra = {}) => {
+            blocks.push({ kind: 'subheading', title, count, heading: headings, ...extra });
+            headings += 1;
+        };
         const appendRows = (rowAlbums) => {
             for (let start = 0; start < rowAlbums.length; start += columns) {
                 blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + columns) });
             }
         };
-        // With split sections present, the artist's own releases are labelled by type too ("Studio Albums").
-        if (splitAlbums.length) {
-            GALLERY_RELEASE_TYPES.forEach((type) => {
-                const typedAlbums = artistAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
-                if (!typedAlbums.length) return;
-                blocks.push({ kind: 'subheading', title: GALLERY_RELEASE_TYPE_SECTION_TITLES[type], count: typedAlbums.length });
-                appendRows(typedAlbums);
+        // An artist's page, and any artist with split sections, lists the artist's own releases by section.
+        const albumSections = sectioned || splitAlbums.length
+          ? groupGalleryAlbumsBySection(artistAlbums, sectioned ? galleryArtistSections(state.view) : null) : [];
+        if (splitAlbums.length || albumSections.length > 1 || albumSections[0]?.subsections.length) {
+            albumSections.forEach(({ title, albums: ownAlbums, subsections }) => {
+                appendHeading(title, subsections.reduce((total, subsection) => total + subsection.albums.length, ownAlbums.length));
+                appendRows(ownAlbums);
+                subsections.forEach((subsection) => {
+                    appendHeading(subsection.title, subsection.albums.length, { nested: true });
+                    appendRows(subsection.albums);
+                });
             });
         } else {
             appendRows(artistAlbums);
         }
-        GALLERY_RELEASE_TYPES.forEach((type) => {
-            const typedSplits = splitAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
+        // A split with a type of its own (a live split) is under that type; every other one is under one heading.
+        const plainSplitTypes = ['', 'split', 'unknown'];
+        GALLERY_ALBUM_TYPES.forEach(({ key, label }) => {
+            const typedSplits = plainSplitTypes.includes(key) ? [] : splitAlbums.filter((album) => galleryAlbumType(album) === key);
             if (!typedSplits.length) return;
-            blocks.push({ kind: 'subheading', title: `${GALLERY_RELEASE_TYPE_LABELS[type]} Split`, count: typedSplits.length });
+            appendHeading(`${label} Split`, typedSplits.length);
             appendRows(typedSplits);
         });
+        const plainSplits = splitAlbums.filter((album) => plainSplitTypes.includes(galleryAlbumType(album)));
+        if (plainSplits.length) {
+            appendHeading('Split Albums', plainSplits.length);
+            appendRows(plainSplits);
+        }
         if (featuredAlbums.length) {
-            blocks.push({ kind: 'subheading', title: 'Featured On', count: featuredAlbums.length });
+            appendHeading('Featured On', featuredAlbums.length);
             appendRows(featuredAlbums);
         }
     return blocks.length ? blocks : [];
@@ -2275,8 +2360,14 @@ class VirtualArtistGrid {
     if (!block || block.kind !== 'row') {
       return `static:${block?.kind || 'unknown'}:${block?.title || ''}`;
     }
+    // What decides whether the row has a genre line (fitGalleryCardGenres): genres that arrive later, or a rating given
+    // on a phone, whose label shares the genres' line, measure it again.
+    const genreKey = (album = {}) => {
+      const genres = album.musicbrainz_genres;
+      return Array.isArray(genres) && genres.length ? `~${genres[0]}+${genres.length - 1}*${getAlbumCardRating(album) || ''}` : '';
+    };
     const albumKey = Array.isArray(block.albums)
-      ? block.albums.map((album) => getAlbumIdentity(album)).join('|')
+      ? block.albums.map((album) => `${getAlbumIdentity(album)}${genreKey(album)}`).join('|')
       : '';
     return `row:${this.columns}:${albumKey}`;
   }
@@ -2537,6 +2628,10 @@ class VirtualArtistGrid {
           : height;
       });
     }
+    this.reflowSectionBlocks(section);
+  }
+
+  reflowSectionBlocks(section) {
     const previousHeight = section.height;
     this.layoutSectionBlocks(section);
     const delta = section.height - previousHeight;
@@ -2581,6 +2676,7 @@ class VirtualArtistGrid {
     const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
       this._pinchSettlementAnchor = null;
+      this._restingPlace = null;
       this._userScrollIntentGeneration += 1;
     }
     // A page request keeps the place the user sees, so it is made in this scroll's render frame, after the
@@ -2762,6 +2858,7 @@ class VirtualArtistGrid {
         this.stabilizeReflowAnchor(deferredReflowAnchor);
         return;
       }
+      this.keepRestingPlace();
       if (deferredSetGroups) return;
       // Renders during the scroll skipped the prefetch; the cards the user stopped on get it now.
       // A render that changes the range after measuring reschedules it for the new cards.
@@ -3093,7 +3190,8 @@ class VirtualArtistGrid {
         return range ? `${section.sectionKey}:${range.firstIndex}:${range.lastIndex}` : `${section.sectionKey}:label`;
       })
       .join('|');
-    const rangeKey = `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const keyOfRange = () => `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const rangeKey = keyOfRange();
     if (!force && rangeKey === this.lastKey) {
       const skippedRender = {
         bottomSpacerHeight: Number.parseFloat(this.bottomSpacerEl?.style?.height || '0') || 0,
@@ -3116,6 +3214,11 @@ class VirtualArtistGrid {
     }
     this.lastKey = rangeKey;
 
+    // A scroll draws rows the gallery has not measured yet at their real height, and one above the view that is
+    // taller than its estimate would push the view down. The card in view is held across such a draw.
+    const heldCard = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
+      ? this.captureCardInView()
+      : null;
     this.topSpacerEl.style.height = `${visible.length ? visible[0].top : 0}px`;
     const bottomHeight = visible.length
       ? Math.max(0, Math.max(this.totalHeight, this._heldContentBottom) - visible[visible.length - 1].bottom)
@@ -3140,6 +3243,11 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
+    if (heldCard) {
+      this.keepDrawnRowHeights();
+      this.lastKey = keyOfRange();
+      this.holdCardInView(heldCard);
+    }
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -3217,7 +3325,9 @@ class VirtualArtistGrid {
   }
 
   activateGalleryCoverImages(rootEl = this.containerEl) {
+    if (typeof fitGalleryCardEditions === 'function') fitGalleryCardEditions(rootEl);
     if (typeof syncGalleryCardMetadataMotion === 'function') syncGalleryCardMetadataMotion(rootEl);
+    if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(rootEl);
     if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
     const images = Array.from(rootEl.querySelectorAll('img[data-gallery-cover-src]'));
     images.sort((left, right) => (
@@ -3728,15 +3838,8 @@ class VirtualArtistGrid {
     });
   }
 
-  measureRenderedRows(reflowAnchor = undefined) {
-    if (this._pinchPreview) return;
-    if (!this.hasMeasurableScrollSurface()) return;
-    const absoluteScrollActive = (
-      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
-    );
-    const preservedAnchor = absoluteScrollActive
-      ? null
-      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+  // Takes the real height of every drawn row not measured yet into its section's row heights.
+  readDrawnRowHeights() {
     const changedSections = new Set();
     const rowMeasurements = [];
     const rows = this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]');
@@ -3775,6 +3878,28 @@ class VirtualArtistGrid {
         changedSections.add(section);
       }
     });
+    return { rows, changedSections, rowMeasurements };
+  }
+
+  // A row drawn by a scroll takes its real height at once. Left at its estimate until the scroll rests, a taller one
+  // that leaves the window first would leave a space of the estimated height, and the view would jump by the rest.
+  // The rows not drawn keep their estimates, so the space above the drawn ones stays what it is.
+  keepDrawnRowHeights() {
+    const { changedSections, rowMeasurements } = this.readDrawnRowHeights();
+    changedSections.forEach((section) => this.reflowSectionBlocks(section));
+    this.recordDiagnosticEvent('drawn-rows-measured', { rowMeasurements: rowMeasurements.slice(0, 32) });
+  }
+
+  measureRenderedRows(reflowAnchor = undefined) {
+    if (this._pinchPreview) return;
+    if (!this.hasMeasurableScrollSurface()) return;
+    const absoluteScrollActive = (
+      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
+    );
+    const preservedAnchor = absoluteScrollActive
+      ? null
+      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+    const { rows, changedSections, rowMeasurements } = this.readDrawnRowHeights();
     const changed = changedSections.size > 0;
     const measurement = {
       changed,
@@ -3845,6 +3970,54 @@ class VirtualArtistGrid {
     }
   }
 
+  // Whether the window to draw holds a row above the view that has not been measured: only the window's own rows
+  // above the view are looked at.
+  drawsUnmeasuredRowAboveView(visible, start, end, viewportTop) {
+    return visible.some((section) => {
+      const range = this.getVisibleBlockRange(section, start, end);
+      if (!range) return false;
+      const contentTop = section.top + this.sectionHeaderHeight;
+      for (let index = range.firstIndex; index <= range.lastIndex; index += 1) {
+        if (contentTop + (section.blockOffsets[index] || 0) >= viewportTop) return false;
+        const measureKey = String(section.blockMeasureKeys?.[index] || '');
+        if (!measureKey || section.measuredBlockKeys?.[index] !== measureKey) return true;
+      }
+      return false;
+    });
+  }
+
+  // The first card showing in the view, and where it stands on screen. After a jump (the scroll bar, End) the cards
+  // still drawn are the ones left behind, none of them in view: there is nothing to hold then.
+  captureCardInView() {
+    const view = this.scrollEl.getBoundingClientRect();
+    for (const card of this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')) {
+      const { top, bottom } = card.getBoundingClientRect();
+      if (bottom < view.top + 1) continue;
+      if (top >= view.bottom) return null;
+      return {
+        cardKey: card.getAttribute('data-gallery-card-key'),
+        sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(card, this.containerEl),
+        top,
+      };
+    }
+    return null;
+  }
+
+  // Puts that card back where it stood, by the scroll position alone. The target is kept inside the scroll range, so
+  // at the gallery's end the content settles against the end. What the browser rounds off the scroll position is
+  // the whole visual phase afterwards: an earlier remainder is taken into the target, never added to.
+  holdCardInView(held) {
+    const card = Array.from(this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')).find((candidate) => (
+      candidate.getAttribute('data-gallery-card-key') === held.cardKey
+      && this.getRenderedSectionOccurrenceKey(candidate, this.containerEl) === held.sectionOccurrenceKey
+    ));
+    const moved = card ? card.getBoundingClientRect().top - held.top : 0;
+    if (Math.abs(moved) < 1 / 64) return;
+    const phase = Number(this._scrollAnchorVisualPhase || 0);
+    this.applyScrollAnchorVisualPhase(0);
+    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved);
+  }
+
   getVisibleBlockRange(section, start, end) {
     if (section.kind !== 'artist') return null;
     const blocks = Array.isArray(section.blocksData) ? section.blocksData : [];
@@ -3911,7 +4084,7 @@ class VirtualArtistGrid {
       if (block.kind === 'subheading') {
                 const count = Math.max(0, Number(block.count || 0));
                 const countLabel = `${count} ${count === 1 ? 'album' : 'albums'}`;
-                return `<div class="artist-subsection-label"><span class="artist-subsection-title">${escapeHtml(block.title || 'Non-Album Tracks')}</span><span class="gallery-divider__line" aria-hidden="true"></span><span class="artist-subsection-count">${escapeHtml(countLabel)}</span></div>`;
+                return `<div class="artist-subsection-label${block.nested ? ' artist-subsection-label--nested' : ''}" data-heading="${block.heading || 0}"><span class="artist-subsection-title">${escapeHtml(block.title || 'Non-Album Tracks')}</span><span class="gallery-divider__line" aria-hidden="true"></span><span class="artist-subsection-count">${escapeHtml(countLabel)}</span></div>`;
       }
       const blockTop = Number(section.top || 0) + Number(section.blockOffsets?.[blockIndex] || 0);
       const blockBottom = blockTop + Number(section.blockHeights?.[blockIndex] || 0);
@@ -3934,7 +4107,7 @@ class VirtualArtistGrid {
 
     return `
       <section class="artist-section ${section.sectionType}">
-        ${this.sectionHeaderHeight > 0 ? buildFamilyArtistHeaderHtml({ artist: group.artist_display || group.artist, infoArtist: group.artist, albumCount: group.albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(group).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(group).state }) : ''}
+        ${this.sectionHeaderHeight > 0 ? buildFamilyArtistHeaderHtml({ artist: group.artist_display || group.artist, infoArtist: group.artist, series: group.series, displayName: galleryGroupCardArtistNames(group), albumCount: group.albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(group).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(group).state }) : ''}
         <div class="artist-rows">${topSpacer}${rowBlocks}${bottomSpacer}</div>
       </section>
     `;
@@ -3942,6 +4115,8 @@ class VirtualArtistGrid {
 }
 
 const virtualGrid = new VirtualArtistGrid();
+// The settled layout after a side bar move waits while the gallery is still being scrolled.
+function isGallerySettlementPostponed() { return Boolean(virtualGrid._deferredArtistTreeSettlement); }
 
 function buildArtistSectionRowsHtml(
   albums,
@@ -3980,7 +4155,7 @@ function buildArtistSectionHtml(
   const showHeader = virtualGrid.showArtistSectionHeaders;
   return `
     <section class="artist-section ${sectionType}">
-      ${showHeader ? buildFamilyArtistHeaderHtml({ artist: safeGroup.artist_display || safeGroup.artist || 'Artist', infoArtist: safeGroup.artist, albumCount: albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(safeGroup).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(safeGroup).state }) : ''}
+      ${showHeader ? buildFamilyArtistHeaderHtml({ artist: safeGroup.artist_display || safeGroup.artist || 'Artist', infoArtist: safeGroup.artist, series: safeGroup.series, displayName: galleryGroupCardArtistNames(safeGroup), albumCount: albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(safeGroup).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(safeGroup).state }) : ''}
       <div class="artist-rows">${buildArtistSectionRowsHtml(albums, columns, layoutConfig, cardTrackWidth)}</div>
     </section>
   `;
@@ -4107,7 +4282,11 @@ function renderArtistGroups(options = {}) {
   if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
-    showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
+    // An Album Top shows its albums alone, or under their artists. A series shows its albums alone.
+    showArtistSectionHeaders: String(state.view.selected_album_top || '').trim()
+      ? Boolean(state.view.album_top?.group_artists) && state.view.album_top.order === 'artist'
+      : !String(state.view.selected_series || '').trim()
+        && (!String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily()),
   };
   modeConfig.renderer(
     { primaryGroups: model.primaryGroups, familyGroups: model.familyGroups },

@@ -1721,38 +1721,6 @@ def _build_live_selected_artist_group_payloads(
     }
 
 
-def _build_query_artist_groups(
-    *,
-    filtered_albums: list[object],
-    direct_match_artists_ordered: list[str],
-    related_match_artists_ordered: list[str],
-    alias_to_canonical: dict[str, str],
-    canonical_to_aliases: dict[str, set[str]],
-    album_payload_cache: dict[str, dict[str, object]],
-    album_serializer,
-) -> list[dict[str, object]]:
-    """Build merged direct-match and related-match artist groups for query views."""
-    direct_groups = artist_group_helpers._build_artist_membership_groups(
-        filtered_albums,
-        direct_match_artists_ordered,
-        alias_to_canonical,
-        canonical_to_aliases,
-        album_payload_cache=album_payload_cache,
-        album_serializer=album_serializer,
-    )
-    related_groups = artist_group_helpers._build_artist_membership_groups(
-        filtered_albums,
-        related_match_artists_ordered,
-        alias_to_canonical,
-        canonical_to_aliases,
-        album_payload_cache=album_payload_cache,
-        album_serializer=album_serializer,
-    )
-    return membership_merge_duplicate_artist_groups(
-        direct_groups + related_groups
-    )
-
-
 def _resolve_root_browse_artist_groups(
     *,
     cached_root_browse: object,
@@ -2003,14 +1971,12 @@ def build_view_payload(
         for album_key, album in sorted(filtered_album_lookup.items())
     )
     direct_match_artists = set(search_buckets["direct_artists"])
-    related_match_artists = set(search_buckets["related_artists"])
     direct_match_artist_keys = {
         artist_display_dedupe_key(artist)
         for artist in direct_match_artists
         if artist_display_dedupe_key(artist)
     }
     direct_match_artists_ordered = list(search_buckets.get("direct_artists_ordered", []))
-    related_match_artists_ordered = list(search_buckets.get("related_artists_ordered", []))
     direct_album_keys = {
         str(album_key or "").strip()
         for album_key in search_buckets.get("direct_album_keys", set())
@@ -2056,10 +2022,7 @@ def build_view_payload(
             viewer_opinion_preference_signature=viewer_opinion_preference_signature,
         )
         cached_root_browse = root_browse_cache.get(root_browse_cache_key)
-    ordered_query_artists = list(dict.fromkeys([
-        *[artist for artist in direct_match_artists_ordered if artist],
-        *[artist for artist in related_match_artists_ordered if artist],
-    ]))
+    ordered_query_artists = [artist for artist in direct_match_artists_ordered if artist]
     if query and ordered_query_artists:
         query_artist_group_index, query_group_cache_key = _resolve_query_artist_group_index(
             st,
@@ -2189,6 +2152,33 @@ def build_view_payload(
             },
         }
 
+    def collect_family_albums(
+        albums: list[object],
+        visible_family_artists: set[str],
+        primary_album_keys: set[str],
+    ) -> list[object]:
+        family_albums: dict[str, object] = {}
+        for album in albums:
+            album_key = str(getattr(album, "key", "") or "")
+            if (
+                not album_key
+                or album_key in primary_album_keys
+                or album_key in family_albums
+                or is_various_album(album)
+            ):
+                continue
+            if any(
+                membership_cached_album_matches_group_artist(
+                    album,
+                    family_artist,
+                    alias_to_canonical,
+                    album_group_match_cache,
+                )
+                for family_artist in visible_family_artists
+            ):
+                family_albums[album_key] = album
+        return list(family_albums.values())
+
     def collect_selected_artist_album_sets(
         target_artist: str,
         visible_family_artists: set[str],
@@ -2218,23 +2208,12 @@ def build_view_payload(
                 for album in target_primary_albums
                 if str(getattr(album, "key", "") or "")
             }
-            target_family_albums = []
-            seen_family_album_keys: set[str] = set()
-            if not content_match_only:
-                for artist in visible_family_artists:
-                    for album in query_artist_group_index.get(artist, []):
-                        if not album_is_in_selected_search_scope(album):
-                            continue
-                        album_key = str(getattr(album, "key", "") or "")
-                        if (
-                            not album_key
-                            or album_key in target_primary_album_keys
-                            or album_key in seen_family_album_keys
-                            or is_various_album(album)
-                        ):
-                            continue
-                        seen_family_album_keys.add(album_key)
-                        target_family_albums.append(album)
+            # An artist opened by name shows its whole family, whatever of it the search found.
+            target_family_albums = [] if content_match_only else collect_family_albums(
+                [album for album in all_albums if album_visible_in_categories(album, visible_library_categories)],
+                visible_family_artists,
+                target_primary_album_keys,
+            )
             primary_elapsed_ms = round((time.perf_counter() - primary_started_at) * 1000, 2)
             return target_primary_albums, target_primary_album_keys, target_family_albums, {
                 "selected_artist_primary_album_collection_ms": primary_elapsed_ms,
@@ -2243,11 +2222,8 @@ def build_view_payload(
 
         target_primary_albums: list[object] = []
         target_primary_album_keys: set[str] = set()
-        target_family_albums: list[object] = []
-        seen_family_album_keys: set[str] = set()
 
         for album in filtered_albums:
-            album_key = str(getattr(album, "key", "") or "")
             if membership_cached_album_matches_group_artist(
                 album,
                 target_artist,
@@ -2255,27 +2231,12 @@ def build_view_payload(
                 album_group_match_cache,
             ):
                 target_primary_albums.append(album)
+                album_key = str(getattr(album, "key", "") or "")
                 if album_key:
                     target_primary_album_keys.add(album_key)
-                continue
-            if (
-                not album_key
-                or album_key in seen_family_album_keys
-                or is_various_album(album)
-            ):
-                continue
-            if not any(
-                membership_cached_album_matches_group_artist(
-                    album,
-                    family_artist,
-                    alias_to_canonical,
-                    album_group_match_cache,
-                )
-                for family_artist in visible_family_artists
-            ):
-                continue
-            seen_family_album_keys.add(album_key)
-            target_family_albums.append(album)
+        target_family_albums = collect_family_albums(
+            filtered_albums, visible_family_artists, target_primary_album_keys,
+        )
         total_elapsed_ms = round((time.perf_counter() - primary_started_at) * 1000, 2)
         return target_primary_albums, target_primary_album_keys, target_family_albums, {
             "selected_artist_primary_album_collection_ms": total_elapsed_ms,
@@ -2366,8 +2327,7 @@ def build_view_payload(
 
     if query and not requested_all_artists:
         preferred_selection_order.extend(direct_match_artists_ordered)
-        preferred_selection_order.extend(related_match_artists_ordered)
-        visible_artist_names = set(direct_match_artists) | set(related_match_artists)
+        visible_artist_names = direct_match_artists
         visible_sidebar_artists_ordered = [
             str(item.get("artist") or "")
             for item in build_artists_sidebar(filtered_albums, relation_views, preferred_selection_order)
@@ -2392,22 +2352,11 @@ def build_view_payload(
         ]
     elif query:
         query_terms = split_search_terms(query_raw)
-        search_sidebar_artists_ordered = list(
-            dict.fromkeys(
-                [
-                    *[
-                        artist
-                        for artist in direct_match_artists_ordered
-                        if artist_alias_matches_query(
-                            artist,
-                            canonical_to_aliases.get(artist, []),
-                            query_terms,
-                        )
-                    ],
-                    *related_match_artists_ordered,
-                ]
-            )
-        )
+        search_sidebar_artists_ordered = [
+            artist
+            for artist in direct_match_artists_ordered
+            if artist_alias_matches_query(artist, canonical_to_aliases.get(artist, []), query_terms)
+        ]
         selected_artist_key = artist_display_dedupe_key(selected_artist)
         if (
             selected_artist_key
@@ -2494,21 +2443,13 @@ def build_view_payload(
                 )
             )
         elif query:
-            direct_groups = artist_group_helpers._build_artist_membership_groups(
+            artist_groups = membership_merge_duplicate_artist_groups(artist_group_helpers._build_artist_membership_groups(
                 filtered_albums,
                 direct_match_artists_ordered,
                 alias_to_canonical,
                 canonical_to_aliases,
                 album_serializer=serialize_album_preview,
-            )
-            related_groups = artist_group_helpers._build_artist_membership_groups(
-                filtered_albums,
-                related_match_artists_ordered,
-                alias_to_canonical,
-                canonical_to_aliases,
-                album_serializer=serialize_album_preview,
-            )
-            artist_groups = membership_merge_duplicate_artist_groups(direct_groups + related_groups)
+            ))
         else:
             artist_groups = membership_merge_duplicate_artist_groups(
                 artist_group_helpers.build_artist_groups(
@@ -2614,14 +2555,15 @@ def build_view_payload(
             artist_groups = list(live_selected_artist_groups["artist_groups"])
     else:
         if query:
-            artist_groups = _build_query_artist_groups(
-                filtered_albums=filtered_albums,
-                direct_match_artists_ordered=direct_match_artists_ordered,
-                related_match_artists_ordered=related_match_artists_ordered,
-                alias_to_canonical=alias_to_canonical,
-                canonical_to_aliases=canonical_to_aliases,
-                album_payload_cache=album_payload_cache,
-                album_serializer=serialize_album_preview,
+            artist_groups = membership_merge_duplicate_artist_groups(
+                artist_group_helpers._build_artist_membership_groups(
+                    filtered_albums,
+                    direct_match_artists_ordered,
+                    alias_to_canonical,
+                    canonical_to_aliases,
+                    album_payload_cache=album_payload_cache,
+                    album_serializer=serialize_album_preview,
+                )
             )
         else:
             artist_groups = _resolve_root_browse_artist_groups(
@@ -2635,7 +2577,7 @@ def build_view_payload(
                 timings=timings,
             )
     if query:
-        all_found_artist_names = set(direct_match_artists) | set(related_match_artists)
+        all_found_artist_names = set(direct_match_artists)
         visible_group_artist_names = (
             _selected_artist_visible_artist_names(primary_artist_groups, family_artist_groups)
             if selected_artist
@@ -2915,7 +2857,7 @@ def build_view_payload(
         requested_artist=requested_artist,
         requested_all_artists=requested_all_artists,
         direct_match_artists=direct_match_artists_ordered,
-        related_match_artists=related_match_artists_ordered,
+        related_match_artists=[],
         search_filters=search_filters,
         artist_name_match_artists=[
             artist

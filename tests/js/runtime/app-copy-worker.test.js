@@ -256,11 +256,11 @@ test('a new format deletes the earlier copy and saves the open app pages, at mos
   }
 });
 
-test('an update within the format deletes and saves nothing', async () => {
+test('an update within the format deletes and saves nothing, and leaves settling the kept pages to a message', async () => {
   const { sent, names } = await activatedOver(`${CACHE_PREFIX}acct-a`, ['/']);
 
   assert.equal(names.length, 2);
-  assert.deepEqual(sent, []);
+  assert.deepEqual(sent, [{ type: 'settle-pages' }]);
 });
 
 test('IAR-009: responses the server did not mark as copies are never kept', async () => {
@@ -549,6 +549,137 @@ test('offline, a cover never seen fails as it would without the copy; the page s
   online = false;
 
   await assert.rejects(handle(resource(OTHER_COVER_URL)), TypeError);
+});
+
+// A copy filled before the players asked for the small cover holds a played song's cover only as the original.
+for (const failure of ['unreachable', 'gateway error']) {
+  test(`a small cover not kept is answered by the kept original (${failure})`, async () => {
+    let online = true;
+    const { handle, settled } = setup({
+      respond: (request) => {
+        if (online) return new URL(request.url).pathname === '/' ? libraryPage() : coverResponse(12);
+        return failure === 'unreachable' ? new TypeError('Failed to fetch') : new Response('', { status: 530 });
+      },
+    });
+    await handle(navigation('/'));
+    await handle(resource(`/cover/${coverReference('played')}`));
+    await settled();
+    online = false;
+
+    const shown = await handle(resource(`/cover/${coverReference('played')}?size=480&v=process-start`));
+    assert.equal(shown.status, 200);
+    assert.equal((await shown.arrayBuffer()).byteLength, 12);
+  });
+}
+
+test('offline, an older original never answers for a sharper size of a newer kept cover', async () => {
+  let online = true;
+  let bytes = 12;
+  const { handle, settled } = setup({
+    respond: (request) => {
+      if (!online) return new TypeError('Failed to fetch');
+      return new URL(request.url).pathname === '/' ? libraryPage() : coverResponse(bytes);
+    },
+  });
+  const cover = `/cover/${coverReference('rewritten')}`;
+  await handle(navigation('/'));
+  await handle(resource(cover));
+  await settled();
+  bytes = 7;
+  await handle(resource(`${cover}?size=480&v=saved`));
+  await settled();
+  online = false;
+
+  assert.equal((await (await handle(resource(`${cover}?size=480&v=saved`))).arrayBuffer()).byteLength, 7);
+  await assert.rejects(handle(resource(`${cover}?size=1000&v=saved`)), TypeError);
+});
+
+test('after a confirmed cover save no kept picture of that reference comes back, whatever the server does', async () => {
+  let failure = null;
+  const { worker, handle, settled } = setup({
+    noAnswerMs: 5,
+    respond: (request) => {
+      if (failure === 'silent' && request.url.includes('/cover/')) {
+        return new Promise(resolve => { setTimeout(() => resolve(coverResponse(9)), 60); });
+      }
+      if (failure === 'unreachable') return new TypeError('Failed to fetch');
+      return new URL(request.url).pathname === '/' ? libraryPage() : coverResponse(12);
+    },
+  });
+  const saved = `/cover/${coverReference('rewritten')}`;
+  const other = `/cover/${coverReference('other')}`;
+  await handle(navigation('/'));
+  for (const url of [saved, `${saved}?size=480&v=before`, `${other}?size=480&v=before`]) await handle(resource(url));
+  await settled();
+
+  await worker.message({ type: 'covers-saved', references: [coverReference('rewritten')] });
+
+  failure = 'unreachable';
+  await assert.rejects(handle(resource(`${saved}?size=480&v=after`)), TypeError);
+  await assert.rejects(handle(resource(saved)), TypeError);
+  assert.equal((await handle(resource(`${other}?size=480&v=before`))).status, 200, 'other covers stay kept');
+  failure = 'silent';
+  const shown = await handle(resource(`${saved}?size=480&v=after`));
+  assert.equal((await shown.arrayBuffer()).byteLength, 9, 'the slow server\'s new picture, not the old one');
+});
+
+test('an old picture still on its way when its cover was saved is not kept', async () => {
+  let answer;
+  let online = true;
+  const { worker, handle, settled } = setup({
+    respond: (request) => {
+      if (!online) return new TypeError('Failed to fetch');
+      return new URL(request.url).pathname === '/' ? libraryPage() : new Promise((resolve) => { answer = resolve; });
+    },
+  });
+  const url = `/cover/${coverReference('rewritten')}?size=480`;
+  await handle(navigation('/'));
+  const asked = handle(resource(`${url}&v=before`));
+  await new Promise(resolve => { setTimeout(resolve, 5); });
+  await worker.message({ type: 'covers-saved', references: [coverReference('rewritten')] });
+  answer(coverResponse(12));
+  await asked;
+  await settled();
+  online = false;
+
+  await assert.rejects(handle(resource(`${url}&v=after`)), TypeError);
+});
+
+test('a cover saved since its page was read is not fetched again at its old address', async () => {
+  const reference = coverReference('rewritten');
+  const { calls, worker, handle } = setup({
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (url.pathname !== '/') return coverResponse(12);
+      return page('acct-a', { body: url.search ? 'Mono' : `<img src="/cover/${reference}?size=480&amp;v=before">` });
+    },
+  });
+  await handle(navigation('/'));
+  await worker.message({ type: 'covers-saved', references: [reference] });
+  // Leaving another view, which does not show the cover, keeps the covers seen so far.
+  await worker.message({ type: 'save', url: `${ORIGIN}/?artist=Mono` });
+
+  assert.deepEqual(calls.map(call => call.url).filter(url => url.includes(reference)), []);
+});
+
+test('the worker and the page name the same display size', () => {
+  const read = (file, pattern) => pattern.exec(fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', file), 'utf8',
+  ))?.[1];
+  const shown = read('runtime/modal-and-overlay-helpers.js', /^const DISPLAY_COVER_MAX_SIZE = (\d+);/m);
+  assert.ok(shown);
+  assert.equal(read('app-copy-worker.js', /const DISPLAY_COVER_KEY_END = '\/(\d+)';/), shown);
+});
+
+test('offline, a small cover never stands in for the original', async () => {
+  let online = true;
+  const { handle, settled } = setup({ respond: request => (online ? libraryServer()(request) : new TypeError('Failed to fetch')) });
+  await handle(navigation('/'));
+  await handle(resource(COVER_URL));
+  await settled();
+  online = false;
+
+  await assert.rejects(handle(resource(`/cover/${REFERENCE}`)), TypeError);
 });
 
 test('covers still load from the server online, as today, and each size is kept apart', async () => {
@@ -1530,6 +1661,120 @@ test('IAR-W14: a versioned asset missing from the copy fails after the no-answer
   assert.ok(waited >= 35 && waited < 1000, `failed after ${waited} ms, not at the 40 ms wait`);
 });
 
+// A page's `load` waits for its images. Behind a server that holds every request, one asked for again
+// (the browser's own cache no longer fresh) kept the page loading for as long as the server stayed away.
+for (const [name, path] of [['an unversioned image', '/static/images/mark.svg'], ['a cover', COVER_URL]]) {
+  // The picture's version one is kept; [server.holding] holds every request from then on, but the check.
+  const keptPicture = async (options = {}) => {
+    const server = { holding: false, held: [] };
+    const picture = body => new Response(body, { headers: { 'Content-Type': 'image/png' } });
+    const context = setup({
+      mode: 'web', noAnswerMs: 60, ...options,
+      respond: (request) => {
+        const { pathname } = new URL(request.url);
+        if (pathname === '/app-copy/account') return new TypeError('Failed to fetch');
+        if (server.holding) return new Promise((resolve) => { server.held.push({ pathname, resolve }); });
+        return pathname === '/' ? libraryPage() : picture('one');
+      },
+    });
+    await context.handle(navigation('/'));
+    await context.handle(resource(path));
+    await context.settled();
+    context.calls.length = 0;
+    server.holding = true;
+    const { worker, event } = context;
+    const ask = (asked = path) => worker.handle(worker.route(resource(asked)), resource(asked), event);
+    const answerPicture = body => server.held.find(({ pathname }) => pathname !== '/').resolve(picture(body));
+    return { ...context, server, ask, answerPicture };
+  };
+  // [work]'s answer, or null when it takes longer than [ms].
+  const within = async (ms, work) => {
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+    try { return await Promise.race([work, limit]); } finally { clearTimeout(timer); }
+  };
+  const answered = async (work) => {
+    const answer = await within(5000, work);
+    assert.ok(answer, 'still waiting long after the no-answer wait');
+    return answer;
+  };
+  const pathsOf = calls => calls.map(({ url }) => new URL(url).pathname);
+
+  test(`IAR-W14: ${name} the copy keeps is answered from it once the server gives no answer, instead of hanging`, async () => {
+    const { ask, calls } = await keptPicture();
+    const started = performance.now();
+
+    const answer = await answered(ask());
+
+    assert.ok(performance.now() - started >= 55, 'never before the wait ends');
+    assert.equal(await answer.text(), 'one');
+    assert.equal(calls.length, 1, 'one request, and no check of its own');
+  });
+
+  test(`IAR-W14: with the server just found unavailable, ${name} the copy keeps is answered from it without waiting`, async () => {
+    // The page's navigation finds the server down; a picture waiting as long again would take 3000 ms.
+    const { worker, event, ask, calls } = await keptPicture({ noAnswerMs: 3000, checkMs: 3000 });
+    assert.match(await (await worker.handle('page', navigation('/'), event)).text(), /data-unanswered="1"/);
+    calls.length = 0;
+    const started = performance.now();
+
+    const answer = await answered(ask());
+
+    assert.equal(await answer.text(), 'one');
+    assert.ok(performance.now() - started < 2500, 'answered without the wait');
+    assert.equal(calls.length, 1, 'one request, and no check of its own');
+  });
+
+  test(`${name} that answers after the wait is kept for the next time`, async () => {
+    const { ask, answerPicture, settled } = await keptPicture();
+    assert.equal(await (await answered(ask())).text(), 'one');
+
+    answerPicture('later');
+    await settled();
+
+    assert.equal(await (await answered(ask())).text(), 'later');
+  });
+
+  test(`${name} that answers within the wait is the server's, never the copy's`, async () => {
+    const { ask, answerPicture, calls } = await keptPicture({ noAnswerMs: 5000 });
+    const asked = ask();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    answerPicture('later');
+
+    assert.equal(await (await asked).text(), 'later');
+    assert.equal(calls.length, 1);
+  });
+
+  test(`once the server answers a page again, ${name} is the server's although it was just found unavailable`, async () => {
+    const { worker, event, ask, server, calls } = await keptPicture({ noAnswerMs: 300, checkMs: 300 });
+    await worker.handle('page', navigation('/'), event);
+    server.held.forEach(({ pathname, resolve }) => { if (pathname === '/') resolve(libraryPage()); });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    calls.length = 0;
+    server.holding = false;
+
+    await ask();
+    server.holding = true;
+    const started = performance.now();
+    await answered(ask());
+
+    assert.ok(performance.now() - started >= 290, 'a silent request waits the whole wait again');
+    assert.ok(!pathsOf(calls).includes('/app-copy/account'), 'no check of its own');
+  });
+
+  test(`${name} never kept is waited for behind a silent server, as before`, async () => {
+    const { ask, answerPicture, calls } = await keptPicture();
+    const unseen = path === COVER_URL ? OTHER_COVER_URL : '/static/images/unseen.svg';
+    const asked = ask(unseen);
+
+    assert.equal(await within(300, asked), null, 'neither failed nor answered');
+
+    answerPicture('first');
+    assert.equal(await (await asked).text(), 'first');
+    assert.equal(calls.length, 1);
+  });
+}
+
 test('a versioned asset that answers within the wait is still served and kept', async () => {
   const assetResponse = () => new Response('js', { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } });
   const { calls, handle } = setup({
@@ -2072,6 +2317,23 @@ test('IAR-W20: album details opened online open offline, kept without a file pat
   assert.equal(kept.album.key, 'Broadcast::Tender');
   const stored = [...caches.stores.values()].flatMap(store => [...store.entries.values()]);
   for (const response of stored) assert.doesNotMatch(await response.clone().text(), /Music/);
+});
+
+test('a series\' pages are kept by their address, never served as a page of All artists', async () => {
+  const first = '/view-data?surface=albums&series=s1';
+  const next = `${first}&gallery_cursor=after-50&gallery_page_size=50&omit_sidebar=1`;
+  const server = dataServer({
+    [ROOT]: galleryPage(['Aster'], { end: 1 }), [pageAt(1)]: galleryPage(['Briar']),
+    [first]: galleryPage(['Long Meadow'], { revision: 's1' }), [next]: galleryPage(['Long Meadow'], { revision: 's1' }),
+  });
+  const { handle } = setup({ mode: 'web', respond: server.respond });
+  for (const url of [ROOT, pageAt(1), first, next]) await handle(resource(url));
+  server.online.value = false;
+
+  assert.deepEqual(artistsOf(await json(await handle(resource(next)))), ['Long Meadow']);
+  assert.deepEqual(artistsOf(await json(await handle(resource(ROOT)))), ['Aster']);
+  await assert.rejects(handle(resource(`${first}&gallery_cursor=after-100&gallery_page_size=50&omit_sidebar=1`)), /Failed to fetch/,
+    'a page never read says so, as any other');
 });
 
 test('IAR-W20: an answer still holding a path outside the listed fields is not kept', async () => {
@@ -2629,6 +2891,7 @@ test('IAR-W21: the gallery\'s first block, kept with the app page, opens its art
     initial_view: {
       ...galleryPage(['311', '3 Crows'], { end: 8 }),
       surface: { active: 'albums' },
+      artist_labels: { names: { '夜明け': 'Yoake' } },
     },
   };
   const html = `<!doctype html><html><head><meta name="album-haven-app-copy" content="network" data-account="acct-a"></head><body>
@@ -2648,6 +2911,7 @@ test('IAR-W21: the gallery\'s first block, kept with the app page, opens its art
   const payload = await json(await handle(resource('/view-data?surface=albums&artist=3%20Crows&payload_tier=gallery_summary')));
   assert.equal(payload.selected_artist, '3 Crows');
   assert.deepEqual(artistsOf(payload), ['3 Crows']);
+  assert.deepEqual(payload.artist_labels, { names: { '夜明け': 'Yoake' } }, 'the kept copy shows the artist labels too');
 });
 
 test('IAR-W25: a slow request that fails after the server was found reachable still falls back to the kept data', async () => {
@@ -2814,4 +3078,363 @@ test('in a browser, a data answer of another build changes nothing: its page alw
   assert.deepEqual(clients.navigated, []);
   const meta = await (await harness.caches.stores.get(`${CACHE_PREFIX}acct-a`).match(`${ORIGIN}/__app-copy__/meta`)).json();
   assert.equal(meta.pages['/'].version, 'v1');
+});
+
+// The kept page carries its own app-copy.js, so nothing it needs to be safe is a request of its own.
+const clientTag = version => `<script src="/static/js/app-copy.js?v=${version}" defer></script>`;
+const APP_COPY_SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'app-copy.js'), 'utf8');
+
+// A server whose page loads app-copy.js of build [version]; [script] is that file's text. [reads] counts how
+// often the kept script is read from the cache, [down] cuts the server off.
+function scriptedServer({ script = APP_COPY_SOURCE, mode, keepScript = true, before = '', body = '', noAnswerMs } = {}) {
+  const caches = fakeCaches();
+  const server = { version: 'v1', script, down: false, silent: false, reads: 0 };
+  const harness = setup({
+    caches, mode, noAnswerMs, checkMs: noAnswerMs && 5,
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (server.down || (server.silent && url.pathname === '/app-copy/account')) return new TypeError('Failed to fetch');
+      if (server.silent) return new Promise(() => {});
+      if (url.pathname.startsWith('/static/')) {
+        return new Response(server.script, { headers: { 'Cache-Control': keepScript ? 'public, max-age=31536000, immutable' : 'no-store' } });
+      }
+      return page('acct-a', { version: server.version, body: `${before}${clientTag(server.version)}<main>Library ${server.version}</main>${body}` });
+    },
+  });
+  const countReads = () => {
+    const store = caches.stores.get(`${CACHE_PREFIX}acct-a`);
+    const { match } = store;
+    store.match = (request, options) => {
+      if (String(request.url || request).includes('/static/js/app-copy.js')) server.reads += 1;
+      return match(request, options);
+    };
+  };
+  const save = async (address = '/') => {
+    await harness.worker.message({ type: 'save', url: `${ORIGIN}${address}` });
+    await harness.settled();
+  };
+  return { ...harness, server, save, countReads };
+}
+const scriptsOf = html => [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)].map(match => match[1]);
+
+for (const mode of ['app', 'web']) {
+  test(`a kept page (${mode}) carries its app-copy.js in the tag's place, deferred, once, with nothing more read to show it`, async () => {
+    const { handle, server, save, countReads } = scriptedServer({ mode });
+    await save();
+    countReads();
+    server.down = true;
+    const html = await (await handle(navigation('/'))).text();
+
+    assert.match(html, /content="cache"/);
+    // An inline module runs in the deferred order, where the tag's `defer` ran it.
+    assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
+    assert.ok(!html.includes('src="/static/js/app-copy.js'), 'the tag is gone, so the script runs once');
+    assert.match(html, /<main>Library v1<\/main>/);
+    assert.equal(server.reads, 0, 'the script came with the page');
+  });
+}
+
+test('the script text is put in as it is, also with replacement patterns in it', async () => {
+  const script = "const patterns = ['$&', '$1', '$`', \"$'\", '$$'];";
+  const { handle, server, save } = scriptedServer({ script });
+  await save();
+  server.down = true;
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/'))).text()), [script]);
+});
+
+test('a script that cannot stand inside a page keeps its tag', async () => {
+  for (const script of ["const end = '</script>';", "const end = '</SCRIPT ';", "const open = '<!-- <script>';"]) {
+    const { handle, server, save } = scriptedServer({ script });
+    await save();
+    server.down = true;
+    const html = await (await handle(navigation('/'))).text();
+    assert.ok(html.includes(clientTag('v1')));
+    assert.ok(!html.includes(script));
+  }
+  assert.doesNotMatch(APP_COPY_SOURCE, /<\/script|<!--/i, 'the shipped script can');
+});
+
+test('a kept page whose script is not kept keeps its tag', async () => {
+  const { handle, server, save } = scriptedServer({ keepScript: false });
+  await save();
+  server.down = true;
+  const html = await (await handle(navigation('/'))).text();
+  assert.ok(html.includes(clientTag('v1')));
+  assert.deepEqual(scriptsOf(html), []);
+});
+
+test('each kept page carries the script of its own build, not the newest', async () => {
+  const { handle, server, save } = scriptedServer({ script: 'build("v1");', mode: 'web' });
+  await save('/?artist=Broadcast');
+  Object.assign(server, { version: 'v2', script: 'build("v2");' });
+  await save('/');
+  server.down = true;
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/?artist=Broadcast'))).text()), ['build("v1");']);
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/'))).text()), ['build("v2");']);
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/?artist=Broadcast'))).text()), ['build("v1");']);
+});
+
+test('a page kept before its script gets it when the script is kept, and one kept after it at once', async () => {
+  const { worker, event, settled, handle, server, caches } = scriptedServer();
+  // Loaded through the worker, as after a deploy: the page is kept first, its script only as the page asks for it.
+  await handle(navigation('/?artist=Broadcast'));
+  await handle(navigation('/?artist=Mono'));
+  const kept = async address => (await caches.stores.get(`${CACHE_PREFIX}acct-a`).match(`${ORIGIN}${address}`)).text();
+  await worker.handle('versioned-asset', resource('/static/js/app-copy.js?v=v1'), event);
+  await settled();
+  for (const address of ['/?artist=Broadcast', '/?artist=Mono']) assert.deepEqual(scriptsOf(await kept(address)), [APP_COPY_SOURCE]);
+
+  await handle(navigation('/'));
+  assert.deepEqual(scriptsOf(await kept('/')), [APP_COPY_SOURCE]);
+  // Another build's script changes none of them.
+  Object.assign(server, { version: 'v2', script: 'build("v2");' });
+  await worker.handle('versioned-asset', resource('/static/js/app-copy.js?v=v2'), event);
+  await settled();
+  assert.deepEqual(scriptsOf(await kept('/')), [APP_COPY_SOURCE]);
+});
+
+test('a page standing in for an address never kept, and one shown after no answer, carry the script too', async () => {
+  const standingIn = scriptedServer({ mode: 'web' });
+  await standingIn.save();
+  standingIn.server.down = true;
+  const missing = await (await standingIn.handle(navigation('/?artist=Mono'))).text();
+  assert.match(missing, /content="cache" data-view-missing="1" data-account="acct-a"/);
+  assert.deepEqual(scriptsOf(missing), [APP_COPY_SOURCE]);
+
+  const notice = '<div id="app-copy-offline-notice" tabindex="0" hidden>Offline</div>';
+  const silent = scriptedServer({ mode: 'web', noAnswerMs: 30, body: notice });
+  await silent.save();
+  silent.server.silent = true;
+  for (const [address, attributes] of [['/', 'data-unanswered="1"'], ['/?artist=Mono', 'data-unanswered="1" data-view-missing="1"']]) {
+    const html = await (await silent.worker.handle('page', navigation(address), silent.event)).text();
+    assert.ok(html.includes(`content="cache" ${attributes} data-account="acct-a"`));
+    assert.match(html, /<div id="app-copy-offline-notice" tabindex="0">Offline<\/div>/);
+    assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
+  }
+});
+
+// Runs [source], the script a kept page carries, as that page would: beside [html] and with [worker] as its worker.
+function runInPage(source, html, worker) {
+  const marker = name => new RegExp(`<meta name="album-haven-app-copy"[^>]* ${name}="([^"]*)"`).exec(html)?.[1] ?? null;
+  const active = {
+    postMessage: (message, [port]) => void worker.message(message).then(reply => port.postMessage(reply)),
+  };
+  const never = new Promise(() => {});
+  const window = {
+    MessageChannel, AbortController, isSecureContext: true, location: { href: `${ORIGIN}/` },
+    document: {
+      visibilityState: 'visible', addEventListener() {}, getElementById: () => null,
+      querySelector: selector => (selector.startsWith('meta[name') ? { getAttribute: marker } : null),
+    },
+    navigator: { onLine: true, serviceWorker: { register: () => never, ready: never, getRegistration: async () => ({ active }) } },
+    addEventListener() {}, fetch: () => never, setTimeout: () => 0, clearTimeout() {},
+  };
+  window.window = window;
+  vm.runInNewContext(source, window);
+  return window.AlbumHavenAppCopy;
+}
+
+for (const mode of ['app', 'web']) {
+  test(`a cover saved in a page opened from the copy (${mode}) drops its old picture, through the script inside that page`, async () => {
+    const [saved, other] = ['rewritten', 'other'].map(name => `/cover/${coverReference(name)}?size=480&v=before`);
+    let down = false;
+    const { worker, handle, settled } = setup({
+      mode,
+      respond: (request) => {
+        const url = new URL(request.url);
+        if (down) return new TypeError('Failed to fetch');
+        if (url.pathname.startsWith('/cover/')) return coverResponse(12);
+        if (url.pathname.startsWith('/static/')) {
+          return new Response(APP_COPY_SOURCE, { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } });
+        }
+        return page('acct-a', { body: `${clientTag('v1')}<main>Library</main>` });
+      },
+    });
+    await worker.message({ type: 'save', url: `${ORIGIN}/` });
+    for (const cover of [saved, other]) await handle(resource(cover));
+    await settled();
+    down = true;
+    assert.equal((await handle(resource(saved))).status, 200, 'the old picture is kept');
+    const html = await (await handle(navigation('/'))).text();
+    const [script] = scriptsOf(html);
+
+    const client = runInPage(script, html, worker);
+    assert.equal(client.startedFromCopy, true);
+    client.forgetCovers([coverReference('rewritten')]);
+    await new Promise(resolve => { setTimeout(resolve, 20); });
+
+    await assert.rejects(handle(resource(saved)), TypeError);
+    assert.equal((await handle(resource(other))).status, 200, 'other covers stay kept');
+  });
+}
+
+test("a page the server answers is passed on as the server wrote it", async () => {
+  const { handle, save } = scriptedServer({ mode: 'web' });
+  await save();
+  const html = await (await handle(navigation('/'))).text();
+  assert.match(html, /content="network"/);
+  assert.ok(html.includes(clientTag('v1')));
+  assert.deepEqual(scriptsOf(html), []);
+});
+
+// An ordinary start must not cost more than answering the kept page as stored: its bytes are never read as text.
+const pageAddress = `${ORIGIN}/`;
+const keptPage = caches => caches.stores.get(`${CACHE_PREFIX}acct-a`).match(pageAddress);
+// Every later read of the kept page fails the test when it decodes the page.
+function refuseDecoding(caches) {
+  const store = caches.stores.get(`${CACHE_PREFIX}acct-a`);
+  const { match } = store;
+  store.match = async (request, options) => {
+    const kept = await match(request, options);
+    if (kept && String(request.url || request) === pageAddress) {
+      kept.text = () => { throw new Error('the kept page was decoded'); };
+    }
+    return kept;
+  };
+}
+
+test('an ordinary start is answered with the stored page, script inside, without decoding it', async () => {
+  // Characters of 2, 3 and 4 bytes around the script, and a path emptied before it.
+  const before = '<title>Bj\u00f6rk \u65e5\u672c \ud83c\udfb5</title><p data-cover-path="C:/Music/\u00e9/cover.jpg"></p>';
+  const { handle, server, save, caches } = scriptedServer({ before, body: '<p>caf\u00e9 \ud83c\udfb5</p>' });
+  await save();
+  const stored = await (await keptPage(caches)).text();
+  assert.ok(stored.includes('<title>Bj\u00f6rk \u65e5\u672c \ud83c\udfb5</title><p data-cover-path=""></p><script type="module">'));
+  assert.ok(stored.endsWith('<main>Library v1</main><p>caf\u00e9 \ud83c\udfb5</p></body></html>'));
+  assert.deepEqual(scriptsOf(stored), [APP_COPY_SOURCE]);
+  refuseDecoding(caches);
+  server.down = true;
+
+  const answer = await handle(navigation('/'));
+
+  assert.equal(answer.headers.get('Content-Type'), 'text/html; charset=utf-8');
+  // refuseDecoding replaced text(); the bytes are still there.
+  assert.equal(new TextDecoder().decode(await answer.arrayBuffer()), stored);
+});
+
+test('an ordinary start whose script is not kept is answered with the page as stored, without decoding it', async () => {
+  const { handle, server, save, caches } = scriptedServer({ keepScript: false });
+  await save();
+  const stored = await (await keptPage(caches)).text();
+  refuseDecoding(caches);
+  server.down = true;
+  const answer = await handle(navigation('/'));
+  assert.ok(stored.includes(clientTag('v1')));
+  assert.equal(new TextDecoder().decode(await answer.arrayBuffer()), stored);
+});
+
+test('a page kept by an earlier worker, with only the tag, still carries its script when shown', async () => {
+  const { handle, server, save, caches } = scriptedServer({ before: '<title>Bj\u00f6rk</title>' });
+  await save();
+  const stored = (await (await keptPage(caches)).text()).replace(/<script type="module">[\s\S]*?<\/script>/, clientTag('v1'));
+  await caches.stores.get(`${CACHE_PREFIX}acct-a`).put(pageAddress, new Response(stored, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+  server.down = true;
+  const html = await (await handle(navigation('/'))).text();
+  assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
+  assert.match(html, /<title>Bj\u00f6rk<\/title>/);
+});
+
+// The pages of [addresses] as an earlier worker kept them: with the tag, and without this worker's mark.
+async function keptByEarlierWorker(options, addresses = ['/']) {
+  const harness = scriptedServer(options);
+  for (const address of addresses) await harness.save(address);
+  const store = harness.caches.stores.get(`${CACHE_PREFIX}acct-a`);
+  const stored = address => store.entries.get(`${ORIGIN}${address}`);
+  for (const address of addresses) {
+    const html = (await stored(address).clone().text()).replace(/<script type="module">[\s\S]*?<\/script>/, () => clientTag('v1'));
+    assert.deepEqual(scriptsOf(html), []);
+    store.entries.set(`${ORIGIN}${address}`, new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+  }
+  return { ...harness, store, stored, settle: () => harness.worker.message({ type: 'settle-pages' }) };
+}
+const EARLIER_PAGES = ['/', '/?artist=Mono', '/?artist=Low', '/?artist=Can'];
+
+test('after an update every page kept before it gets its script once, and a start then shows it as stored', async () => {
+  const { handle, server, settle, stored, store, caches } = await keptByEarlierWorker({ mode: 'app', before: '<title>Bj\u00f6rk</title>' }, EARLIER_PAGES);
+  server.down = true;
+  await settle();
+  for (const address of EARLIER_PAGES) {
+    const html = await stored(address).clone().text();
+    assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE], address);
+    assert.match(html, /<title>Bj\u00f6rk<\/title>/);
+  }
+  const { put } = store;
+  store.put = request => assert.fail(`written again: ${request.url || request}`);
+  await settle();
+  store.put = put;
+  refuseDecoding(caches);
+  assert.deepEqual(scriptsOf(new TextDecoder().decode(await (await handle(navigation('/'))).arrayBuffer())), [APP_COPY_SOURCE]);
+});
+
+test('a start while the kept pages are being settled does not wait, and carries its script', async () => {
+  const { worker, event, server, settle, store } = await keptByEarlierWorker({ mode: 'app' });
+  server.down = true;
+  const { put } = store;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const reached = new Promise((resolve) => {
+    store.put = async (request, response) => { resolve(); await held; return put(request, response); };
+  });
+  let settled = false;
+  const settling = settle().then(() => { settled = true; });
+  await reached;
+
+  const answer = await worker.handle('page', navigation('/'), event);
+  assert.deepEqual(scriptsOf(await answer.text()), [APP_COPY_SOURCE]);
+  assert.equal(settled, false);
+  release();
+  await settling;
+});
+
+test('a page saved while the kept pages are being settled is never replaced by the older one', async () => {
+  const { server, save, settle, stored, store } = await keptByEarlierWorker({ mode: 'app' });
+  const { match } = store;
+  let saving;
+  // The save starts as the older page is read.
+  store.match = async (request, options) => {
+    const answer = await match(request, options);
+    if (!saving && String(request.url || request) === `${ORIGIN}/`) {
+      server.version = 'v2';
+      saving = save('/');
+      await new Promise(resolve => { setTimeout(resolve, 10); });
+    }
+    return answer;
+  };
+  await settle();
+  assert.ok(saving);
+  await saving;
+  assert.match(await stored('/').clone().text(), /<main>Library v2<\/main>/);
+});
+
+test('a page kept before the update whose script is not kept stays as it is, and is not read again to show it', async () => {
+  const { handle, server, settle, stored, caches } = await keptByEarlierWorker({ mode: 'app', keepScript: false });
+  server.down = true;
+  const before = await stored('/').clone().text();
+  await settle();
+  assert.equal(await stored('/').clone().text(), before);
+  refuseDecoding(caches);
+  assert.ok(new TextDecoder().decode(await (await handle(navigation('/'))).arrayBuffer()).includes(clientTag('v1')));
+});
+
+test('a kept page that cannot be settled stays whole, and the others are still settled', async () => {
+  const { handle, server, settle, stored, store } = await keptByEarlierWorker({ mode: 'app' }, EARLIER_PAGES);
+  server.down = true;
+  const before = await stored('/').clone().text();
+  const { put } = store;
+  store.put = async (request, response) => {
+    if (String(request.url || request) === `${ORIGIN}/`) throw new Error('QuotaExceededError');
+    return put(request, response);
+  };
+  await settle();
+  assert.equal(await stored('/').clone().text(), before);
+  for (const address of EARLIER_PAGES.slice(1)) assert.deepEqual(scriptsOf(await stored(address).clone().text()), [APP_COPY_SOURCE]);
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/'))).text()), [APP_COPY_SOURCE], 'a start still adds it');
+});
+
+test('a sign-out before the kept pages are settled leaves no copy behind', async () => {
+  const { handle, settle, caches } = await keptByEarlierWorker({ mode: 'app' }, EARLIER_PAGES);
+  const settling = settle();
+  await handle(resource('/logout', 'POST'));
+  await settling;
+  assert.deepEqual(accountCaches(caches), []);
 });

@@ -143,9 +143,20 @@ class BridgeController(
         pageCommands.remove(message.id)?.second?.invoke(message.payload)
     }
 
+    /**
+     * Whether the page's screen is in front. Android stops running a page that is not, and what is
+     * sent to it waits: four positions a second for as long as the app is away, which the returned
+     * page then worked through before it drew or took a tap, past the return's watchdog, which
+     * loaded it again (owner report, 2026-12-23). So positions go only to a shown page. A returned
+     * page asks for the state now (`playback.snapshot`), and the next position follows within
+     * [org.albumhaven.shell.playback.NativePlaybackController.POSITION_INTERVAL_MS].
+     */
+    var pageShown = true
+
     /** Sends a native playback event to the negotiated document. Call on the main thread. */
     fun emit(event: NativePlaybackEvent) {
         if (eventSink == null) return
+        if (!pageShown && event is NativePlaybackEvent.Position) return
         val (name, payload) = PlaybackBridge.encode(event)
         emit(name, payload)
     }

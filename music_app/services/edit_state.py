@@ -43,13 +43,7 @@ def find_album_dicts_by_track_paths(albums: list, track_paths: set[str]) -> list
     return matches
 
 
-def update_cache_entry_after_repairs(
-    path: Path,
-    entry: dict[str, object],
-    repairs: dict[str, str],
-    *,
-    logger: object | None = None,
-) -> dict[str, object]:
+def entry_with_repairs(entry: Mapping[str, object], repairs: Mapping[str, str]) -> dict[str, object]:
     updated_entry = dict(entry)
     for field, value in repairs.items():
         updated_entry[field] = normalize_exception_value(value) if field == "exception_type" else value
@@ -60,6 +54,17 @@ def update_cache_entry_after_repairs(
         # A written field now holds what the tags say; nothing is left to correct.
         remaining = {field: correction for field, correction in corrections.items() if field not in repairs}
         updated_entry["text_corrections"] = remaining or None
+    return updated_entry
+
+
+def update_cache_entry_after_repairs(
+    path: Path,
+    entry: dict[str, object],
+    repairs: dict[str, str],
+    *,
+    logger: object | None = None,
+) -> dict[str, object]:
+    updated_entry = entry_with_repairs(entry, repairs)
     try:
         stat = path.stat()
         updated_entry["mtime"] = stat.st_mtime
@@ -190,6 +195,36 @@ def rebuild_affected_albums_in_state(
     replace_library_albums(
         st, index.albums_of_releases(affected_album_keys), rebuilt_albums, sort_key=album_sort_key,
     )
+
+
+def index_with_new_entries(
+    index: LibraryAlbumIndex,
+    file_cache: Mapping[str, dict[str, object]],
+    entries: Mapping[str, dict[str, object]],
+    separate_release_keys: set[str],
+) -> LibraryAlbumIndex | None:
+    """`index` with only the albums that own one of the new `entries` built again; nothing is published here.
+    None where that cannot stand for a build of the whole library: an entry whose album is not in the list, or one
+    that would split or join albums."""
+    def shape(albums):
+        return sorted((album.key, sorted(_album_track_paths([album]))) for album in albums)
+
+    owners = index.albums_with_any_track(entries)
+    owned = _album_track_paths(owners)
+    if any(path not in owned and _cache_entry_album_keys(entry, separate_release_keys)
+           for path, entry in entries.items()):
+        return None
+    if not owners:
+        return index  # loose tracks alone: they are in no album
+    replaced = index.albums_with_keys(album.key for album in owners)
+    paths = _album_track_paths(replaced)
+    if not paths <= file_cache.keys():
+        return None
+    rebuilt = build_albums_from_file_cache(
+        {path: entries.get(path) or file_cache[path] for path in sorted(paths)}, separate_release_keys)
+    if shape(rebuilt) != shape(replaced):
+        return None
+    return index.replaced(replaced, rebuilt, sort_key=album_sort_key)
 
 
 def build_affected_album_dicts(

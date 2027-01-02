@@ -8,10 +8,13 @@ export {
   defineStrictContinuityBudget,
   defineTimingBudget,
   evaluateTimingBudget,
+  expectLongTaskBudget,
   expectTimingBudget,
   expectTimingBudgetOutcome,
   formatTimingBudgetOutcome,
+  longTaskKey,
   performanceTimingBudget,
+  publishJudgedTimings,
   selectedPerformanceContractName,
   slowestTimingOutcome,
 } from './timingBudget.js';
@@ -58,7 +61,7 @@ export {
   summarizePeakMemory,
   watchImageRequests,
 } from './performanceHelpers.js';
-export { samplePresses } from './pressSampler.js';
+export { samplePresses, summarizePresses } from './pressSampler.js';
 export { readLiveBackgroundWork } from './backgroundWorkStatus.js';
 export {
   observeProductionAppLiveness,

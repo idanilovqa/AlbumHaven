@@ -48,7 +48,8 @@ function defineBenchmark(benchmark) {
 }
 
 function formatMilliseconds(value) {
-  return Number.isFinite(Number(value)) ? `${Math.round(Number(value))} ms` : 'unavailable';
+  // A value that was never taken (null) is unavailable, not 0 ms.
+  return value !== null && Number.isFinite(Number(value)) ? `${Math.round(Number(value))} ms` : 'unavailable';
 }
 
 function formatBytes(value) {
@@ -338,7 +339,7 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'startup-full-sidebar',
       metricPath: 'startupSidebarHydration.fullSidebarMs',
       units: 'ms',
-      description: 'The complete Artist Tree source should arrive before the initial sidebar preview can become a visible boundary.',
+      description: 'The complete Artist Tree source should arrive before the initial sidebar preview can become a visible boundary. Timed on the page\'s clock from the start-up entry; 0 means it was already complete when the start-up entry was seen.',
       observedBaseline: 4254,
       observedRange: { min: 3675, max: 5808 },
       maxAllowed: 1200,
@@ -348,7 +349,7 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'startup-full-all-artists-count',
       metricPath: 'startupSidebarHydration.fullCountSynchronizedMs',
       units: 'ms',
-      description: 'The All artists badge should reach the real hydrated sidebar total before the initial preview becomes a visible boundary.',
+      description: 'The All artists badge should reach the real hydrated sidebar total before the initial preview becomes a visible boundary. Timed on the page\'s clock from the start-up entry; 0 means it was already complete when the start-up entry was seen.',
       observedBaseline: 4850,
       observedRange: { min: 4349, max: 5090 },
       maxAllowed: 1200,
@@ -402,6 +403,17 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       observedBaseline: 2196,
       observedRange: { min: 1573, max: 3636 },
       maxAllowed: 800,
+    },
+    {
+      key: 'selectedArtistCoversMs',
+      checkpointKey: 'selected-artist-visible-covers',
+      metricPath: 'selectedArtistCoversMs',
+      units: 'ms',
+      description: 'The visible covers of a selected artist should be decoded within their budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 260,
     },
     {
       key: 'allArtistsSelectionMs',
@@ -481,6 +493,28 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       description: 'Opening one visible album details modal should stay inside the current warm real-data latency envelope.',
       observedBaseline: 400,
       observedRange: { min: 427, max: 1609 },
+      maxAllowed: 800,
+    },
+    {
+      key: 'albumDetailsShellMs',
+      checkpointKey: 'album-details-shell',
+      metricPath: 'albumDetailsShellMs',
+      units: 'ms',
+      description: 'The album details shell should be visible within its budget of the click that opens it.',
+      // Not recorded before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 800,
+    },
+    {
+      key: 'albumDetailsCoverMs',
+      checkpointKey: 'album-details-cover',
+      metricPath: 'albumDetailsCoverMs',
+      units: 'ms',
+      description: 'The album details decoded cover should be visible within its budget of the click that opens it.',
+      // Not recorded before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
       maxAllowed: 800,
     },
     {
@@ -627,6 +661,17 @@ export const ARTIST_FAMILY_LOCAL_BENCHMARK = defineBenchmark({
       observedBaseline: 500,
       observedRange: { min: 0, max: 500 },
       maxAllowed: 100,
+    },
+    {
+      key: 'numericArtistFamilyGalleryReadyMs',
+      checkpointKey: 'numeric-artist-family-gallery-ready',
+      metricPath: 'numericArtistFamilyGalleryReadyMs',
+      units: 'ms',
+      description: 'The family gallery of an artist whose name starts with a digit should become ready within its budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 390,
     },
     {
       key: 'treeNealSelectionMs',
@@ -983,11 +1028,11 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
   },
   expectations: [
     {
-      key: 'coldProblematicApiMs',
+      key: 'firstOpenProblematicApiMs',
       checkpointKey: 'problematic-files-cold-api',
-      metricPath: 'coldProblematicApiMs',
+      metricPath: 'firstOpenProblematicApiMs',
       units: 'ms',
-      description: 'The bounded cold Problematic Files API targets one second and must remain within the 1200 ms hard ceiling.',
+      description: 'The API answer of the first Problematic Files open of a page targets one second and must remain within the 1200 ms hard ceiling.',
       // Historical 15-row HTTP-probe timings are retained in the benchmark notes;
       // native fetch timing on the 706-row fixture has no established baseline.
       observedBaseline: null,
@@ -995,6 +1040,17 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       targetMaximum: 1000,
       graceMs: 200,
       maxAllowed: 1200,
+    },
+    {
+      key: 'firstOpenVisibleMs',
+      checkpointKey: 'problematic-files-cold-first-visible-observed',
+      metricPath: 'firstOpenVisibleMs',
+      units: 'ms',
+      description: 'The first detail of the first Problematic Files open of a page should be visible within its budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 320,
     },
     {
       key: 'problematicResponseBytes',

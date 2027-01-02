@@ -14,8 +14,6 @@ import logging
 import mimetypes
 import uuid
 from datetime import datetime, timezone
-from email import policy
-from email.parser import BytesParser
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +35,6 @@ from music_app.routes.api_loop_helpers import (
     validate_loop_create_payload,
 )
 from music_app.routes.api_integration_helpers import (
-    MAX_LOCAL_PLAYLIST_ANALYZE_BYTES,
     build_foobar_asset_url,
     resolve_foobar_asset,
 )
@@ -81,14 +78,6 @@ from music_app.services.listen_history import (
     count_scrobbled_listen_history_entries,
     is_meaningful_listen_session,
     update_listen_history_entry,
-)
-from music_app.services.local_playlist_imports import (
-    LOCAL_PLAYLIST_IMPORT_ANALYZE_ROUTE,
-    LOCAL_PLAYLIST_IMPORT_EXECUTE_ROUTE,
-    analyze_local_playlist_upload,
-    build_local_playlist_import_integration_payload,
-    is_supported_local_playlist_filename,
-    supported_local_playlist_extensions,
 )
 from music_app.services.loops import (
     add_loop,
@@ -293,10 +282,7 @@ def _build_integrations_payload(config: dict[str, Any], *, account_id=None, libr
 
 
 def _build_local_playlist_import_integration() -> JsonDict:
-    return build_local_playlist_import_integration_payload(
-        build_analyze_url=lambda: LOCAL_PLAYLIST_IMPORT_ANALYZE_ROUTE,
-        build_import_url=lambda: LOCAL_PLAYLIST_IMPORT_EXECUTE_ROUTE,
-    )
+    return {"key": "local_playlist_import", "title": "Import Local Playlist"}
 
 
 def _log_lastfm_scrobble_event(
@@ -467,59 +453,7 @@ def _file_response(
     return response
 
 
-def _parse_multipart_file(
-    body: bytes,
-    content_type: str,
-    field_name: str,
-) -> tuple[str, bytes] | None:
-    if not body or "multipart/form-data" not in content_type.lower():
-        return None
-    message = BytesParser(policy=policy.default).parsebytes(
-        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + body
-    )
-    if not message.is_multipart():
-        return None
-    for part in message.iter_parts():
-        if part.get_param("name", header="content-disposition") != field_name:
-            continue
-        filename = str(part.get_filename() or "").strip()
-        payload = part.get_payload(decode=True) or b""
-        if not filename:
-            return None
-        return filename, payload
-    return None
 
-
-async def _read_limited_body(request: Request, *, max_bytes: int) -> tuple[bytes, bool]:
-    content_length = str(request.headers.get("content-length") or "").strip()
-    if content_length:
-        try:
-            if int(content_length) > max_bytes:
-                return b"", True
-        except ValueError:
-            pass
-
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > max_bytes:
-            return b"", True
-        chunks.append(chunk)
-    return b"".join(chunks), False
-
-
-def _playlist_upload_redirect_payload() -> JsonDict:
-    return {
-        "ok": False,
-        "error": (
-            "Supported local playlist files must use the separate local-playlist import flow "
-            "instead of the ordinary /playlists create route."
-        ),
-        "import_route": LOCAL_PLAYLIST_IMPORT_EXECUTE_ROUTE,
-        "analyze_route": LOCAL_PLAYLIST_IMPORT_ANALYZE_ROUTE,
-        "supported_extensions": supported_local_playlist_extensions(),
-    }
 
 
 @router.get("/utilities/integrations")
@@ -799,60 +733,6 @@ def utilities_foobar_asset(request: Request, asset_key: str) -> Response:
         media_type=media_type or "text/plain",
         filename=str(asset_definition.get("filename") or asset_path.name),
         as_attachment=asset_download,
-    )
-
-
-@router.post(LOCAL_PLAYLIST_IMPORT_ANALYZE_ROUTE)
-async def utilities_local_playlist_import_analyze(request: Request) -> JSONResponse:
-    body, too_large = await _read_limited_body(
-        request,
-        max_bytes=MAX_LOCAL_PLAYLIST_ANALYZE_BYTES,
-    )
-    if too_large:
-        return _json_response(
-            (
-                {
-                    "ok": False,
-                    "error": "Selected playlist file is too large for Phase 3 analysis. Limit: 2 MiB.",
-                },
-                413,
-            )
-        )
-    parsed_file = _parse_multipart_file(
-        body,
-        str(request.headers.get("content-type") or ""),
-        "playlist_file",
-    )
-    if parsed_file is None:
-        return _json_response(({"ok": False, "error": "Select a local playlist file before running analysis."}, 400))
-
-    filename, payload = parsed_file
-    if len(payload) > MAX_LOCAL_PLAYLIST_ANALYZE_BYTES:
-        return _json_response(
-            (
-                {
-                    "ok": False,
-                    "error": "Selected playlist file is too large for Phase 3 analysis. Limit: 2 MiB.",
-                },
-                413,
-            )
-        )
-    try:
-        return JSONResponse(analyze_local_playlist_upload(filename=filename, size_bytes=len(payload)))
-    except ValueError as exc:
-        return _json_response(({"ok": False, "error": str(exc)}, 400))
-
-
-@router.post(LOCAL_PLAYLIST_IMPORT_EXECUTE_ROUTE)
-async def utilities_local_playlist_import_execute() -> JSONResponse:
-    return _json_response(
-        (
-            {
-                "ok": False,
-                "error": "Local playlist import execution lands in later phases after parser and persistence work.",
-            },
-            409,
-        )
     )
 
 
@@ -1290,27 +1170,8 @@ def _reorder_saved_loops_response(config: dict[str, object], scope: dict[str, ob
     return JSONResponse({'ok':True, **project_loop_order_for_client(snapshot)})
 
 
-async def _reserved_playlist_response(request: Request, *, create_route: bool = False) -> JSONResponse:
-    if create_route:
-        body, too_large = await _read_limited_body(
-            request,
-            max_bytes=MAX_LOCAL_PLAYLIST_ANALYZE_BYTES,
-        )
-        if too_large:
-            return _json_response(({"ok": False, "error": _PLAYLIST_MUTATION_ERROR}, 409))
-        parsed_file = _parse_multipart_file(
-            body,
-            str(request.headers.get("content-type") or ""),
-            "playlist_file",
-        )
-        if parsed_file is not None and is_supported_local_playlist_filename(parsed_file[0]):
-            return _json_response((_playlist_upload_redirect_payload(), 409))
+async def _reserved_playlist_response(request: Request) -> JSONResponse:
     return _json_response(({"ok": False, "error": _PLAYLIST_MUTATION_ERROR}, 409))
-
-
-@router.post("/playlists")
-async def playlists_create_reserved(request: Request) -> JSONResponse:
-    return await _reserved_playlist_response(request, create_route=True)
 
 
 @router.post("/playlists/derived-popular-tracks")
@@ -1318,19 +1179,7 @@ async def playlist_derived_create_reserved(request: Request) -> JSONResponse:
     return await _reserved_playlist_response(request)
 
 
-@router.patch("/playlists/{playlist_ref}")
-@router.delete("/playlists/{playlist_ref}")
-async def playlists_mutate_reserved(request: Request, playlist_ref: str) -> JSONResponse:
-    return await _reserved_playlist_response(request)
-
-
-@router.post("/playlists/{playlist_ref}/items")
-async def playlist_items_create_reserved(request: Request, playlist_ref: str) -> JSONResponse:
-    return await _reserved_playlist_response(request)
-
-
 @router.patch("/playlists/{playlist_ref}/items/{playlist_item_ref}")
-@router.delete("/playlists/{playlist_ref}/items/{playlist_item_ref}")
 async def playlist_items_mutate_reserved(request: Request, playlist_ref: str, playlist_item_ref: str) -> JSONResponse:
     return await _reserved_playlist_response(request)
 

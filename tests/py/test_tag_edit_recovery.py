@@ -402,7 +402,7 @@ def _missing_file_startup_recovery(monkeypatch, tmp_path, *, requested, present)
 
     class Adapter:
         def load_file_entries(self, wanted):
-            return {path: {"path": path, "title": "Old", "album": "Album"} for path in wanted}
+            return {path: {"path": path, "title": "Old", "album": "Album", "duration_seconds": 200} for path in wanted}
 
     persisted = []
     monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", IntentRepository)
@@ -411,7 +411,8 @@ def _missing_file_startup_recovery(monkeypatch, tmp_path, *, requested, present)
     monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: Adapter())
     _forbid_whole_projection_preparation(monkeypatch)
     monkeypatch.setattr(metadata, "read_editable_tag_values", lambda path, fields: dict(requested))
-    monkeypatch.setattr(metadata, "read_metadata_for_file", lambda path: {"path": str(path), **requested})
+    monkeypatch.setattr(metadata, "read_metadata_for_file", lambda path: {
+        "path": str(path), "duration_seconds": 200, **requested})
 
     def persist(*_args, before_commit, **kwargs):
         persisted.append(kwargs)
@@ -447,8 +448,9 @@ def test_startup_recovery_settles_a_record_whose_every_file_is_missing(monkeypat
     )
 
     assert summary == {"completed": 0, "rolled_back": 1, "reconciled_external": 0, "failed": 0}
-    assert [(call[0], call[2]["status"], call[2]["unsaved_paths"]) for call in calls] == [
-        ("terminal", "rolled_back", raw),
+    # The record keeps its files: the database refuses one without any.
+    assert [(call[0], call[2]["status"], call[2].get("unsaved_paths")) for call in calls] == [
+        ("terminal", "rolled_back", None),
     ]
     assert persisted == []
 
@@ -941,3 +943,13 @@ def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_
     clock[0] += 30
     assert tag_edit_catch_up.retry_waiting_catch_ups() == 0
     tag_edit_catch_up._WAITING.pop("missing-file-intent", None)
+
+
+def test_recovery_never_writes_the_rating_tag_a_save_journaled_before_ratings_moved_into_the_app():
+    from music_app.services.tag_edit_recovery import _normalized_changes
+
+    changes = _normalized_changes([{"path": "/music/a.mp3", "old_values": {"title": "A", "album_rating": "6"},
+                                    "requested_values": {"title": "B", "album_rating": "8"}}])
+
+    assert [(change["path"], change["old_values"], change["requested_values"]) for change in changes] == [
+        ("/music/a.mp3", {"title": "A"}, {"title": "B"})]

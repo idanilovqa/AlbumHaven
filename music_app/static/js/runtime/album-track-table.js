@@ -86,16 +86,125 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
     className: `album-track-table__play-icon ui-icon--${iconName}`,
   });
   const source = playerTrackSource({ path: trackPath, mediaRef, cueSegmentRef });
-  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
+  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}"${fileFormat ? ` data-track-format="${escapeHtml(fileFormat)}"` : ''}${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}"${coverRef ? ` data-track-cover="${escapeHtml(coverRef)}"` : ''} data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-function buildAlbumTrackCreditHtml(credit) {
-  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+// A credit line's featured artists, underlined on the dimmed line (album-track-table.css): the names after "feat."
+// (at the start or after a space, comma or slash, never inside a name such as "Defeat."), up to a " / " join or the
+// " • " before a year.
+const albumTrackCreditGuestHtml = (html) => `<span class="album-track-table__credit-guest">${html}</span>`;
+const ALBUM_TRACK_CREDIT_FEAT = /(^|[\s,/])feat\. $/;
+
+function markAlbumTrackCreditGuests(text) {
+  return text.replace(/(^|[\s,/])feat\. (.+?)(?= \/ | • |$)/g, (match, lead, names) =>
+    `${lead}feat. ${albumTrackCreditGuestHtml(names)}`);
+}
+
+// With its parts, each credited name: a guest after a part led by "feat." or joined to the one before it by
+// " feat. ", and each name after it until a " / " join.
+function buildAlbumTrackCreditPartsHtml(parts) {
+  let guest = false;
+  return parts.map((part, index) => {
+    const before = String(parts[index - 1]?.join || '');
+    if (before.includes('/')) guest = false;
+    if (ALBUM_TRACK_CREDIT_FEAT.test(String(part.lead || '')) || ALBUM_TRACK_CREDIT_FEAT.test(before)) guest = true;
+    const name = buildCreditPartsHtml([{ ...part, lead: '', join: '' }], { underlined: guest });
+    return `${escapeHtml(part.lead || '')}${guest ? albumTrackCreditGuestHtml(name) : name}${escapeHtml(part.join || '')}`;
+  }).join('');
+}
+
+// A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
+// its gallery; the line stays one text line, so it pans like plain text when it overflows.
+// `album` (a table of songs) shows where the table has no room for its Album column: after the credit, or as a line
+// above it.
+function buildAlbumTrackCreditHtml(credit, parts = null, album = '') {
+  if (!credit && !album) return '';
+  const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
+  const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
+  const text = linked ? buildAlbumTrackCreditPartsHtml(named) : markAlbumTrackCreditGuests(escapeHtml(credit));
+  const rest = album ? `<span class="album-track-table__secondary-album">${credit ? '<span class="album-track-table__secondary-mark"> • </span>' : ''}${escapeHtml(album)}</span>` : '';
+  // A cut line names itself in the app's HoverLabel (hover-label.js), never the browser's tooltip.
+  return `<span class="album-track-table__secondary" data-hover-label="${escapeHtml(credit || album)}"><span>${rest ? `<span>${text}</span>${rest}` : text}</span></span>`;
+}
+
+// A title no tag reader could read (empty, or question marks alone) shows as "[unknown]".
+function albumTrackDisplayTitle(title) {
+  const text = String(title || '').trim();
+  return /^\?*$/.test(text) ? '[unknown]' : text;
+}
+
+// A title's version notes at its end ("(Instrumental)", "[2011 Remaster]", " - Live") are drawn dimmed; the song's
+// name is not. The words are the matcher's version words (track_identity.py); a bracket is a note only in one of
+// the shapes below, and any other bracket is part of the name ("(Confession Of A King)", "(Live and Let Die)").
+const ALBUM_TRACK_VERSION_WORDS = ['live', 'demo', 'instrumental', 'acoustic', 'unplugged', 'karaoke', 'a ?cappella', 'mono', 'stereo',
+  'rehearsal', 'outtake', 'alternate', 'bonus', 'remaster(?:ed)?', 'remix', 'mix', 'edit', 'version', 'session', 'feat', 'featuring', 'ft', 'take \\d+'];
+const ALBUM_TRACK_VERSION_NOTE = (() => {
+  const alone = 'live|demo|instrumental|acoustic|unplugged|karaoke|a ?cappella|mono|stereo|rehearsal|outtake|alternate|bonus|remaster(?:ed)?|remix|session';
+  const last = 'version|mix|remix|edit|remaster(?:ed)?|demo|session';
+  // "(Radio Edit)" and "(Extended Version)" are notes; a phrase is not ("(In the Mix)").
+  const words = 'the|a|an|in|of|to|and|for|on|my|your|our|i|you|we|it|is|this|that|no|not';
+  return new RegExp(`^(?:(?:${alone})(?: (?:version|mix|edit|take|track))?(?: \\d{4})?|(?:\\d{4} )?(?:${last})(?: \\d{4})?`
+    + `|live (?:at|in|from|on) .+|(?:feat|featuring|ft)\\.? .+|take \\d+|(?!(?:.* )?(?:${words}) )(?:\\S+ ){1,3}(?:${last})(?: \\d{4})?)$`, 'i');
+})();
+
+function albumTrackTitleParts(title) {
+  const text = albumTrackDisplayTitle(title);
+  let end = text.length;
+  for (;;) {
+    const head = text.slice(0, end);
+    const note = head.match(/\s*[(\[]([^()\[\]]*)[)\]]$/) || head.match(/\s+[-–—]\s+([^-–—()\[\]]*)$/);
+    if (!note || !note.index || !ALBUM_TRACK_VERSION_NOTE.test(note[1].trim())) break;
+    end = note.index;
+  }
+  return { name: text.slice(0, end), note: text.slice(end) };
+}
+
+// One string for readers and copying: the note follows the name with nothing between them.
+function albumTrackTitleHtml(title) {
+  const { name, note } = albumTrackTitleParts(title);
+  return `${escapeHtml(name)}${note ? `<span class="album-track-table__title-note">${escapeHtml(note)}</span>` : ''}`;
+}
+
+// The title's own text node: the first child, or the text of the line it shares with a badge.
+function albumTrackTitleText(title) {
+  const text = (title?.querySelector?.('.album-track-table__title-text') || title)?.firstChild;
+  return text?.nodeType === 3 ? text : null;
+}
+
+// A covered track's original band after its title, dimmed: "(Ironvale cover)" (MusicBrainz Delivery 2). A phone's
+// line may break at the space before it (the row's --covered class).
+function buildAlbumTrackCoverHtml(band) {
+  const name = String(band || '').trim();
+  return name ? `<span class="album-track-table__cover-of"> (${escapeHtml(name)} cover)</span>` : '';
+}
+
+function albumTrackTitleNote(titleText) {
+  const next = titleText?.nextSibling;
+  return next?.classList?.contains?.('album-track-table__title-note') ? next : null;
+}
+
+// The whole title a row shows, its dimmed note included.
+function albumTrackShownTitle(title) {
+  const titleText = albumTrackTitleText(title);
+  return titleText ? `${titleText.nodeValue}${albumTrackTitleNote(titleText)?.textContent || ''}` : '';
+}
+
+function writeAlbumTrackTitle(titleText, title) {
+  const { name, note } = albumTrackTitleParts(title);
+  const shown = albumTrackTitleNote(titleText);
+  titleText.nodeValue = name;
+  const labelled = titleText.parentNode?.closest?.('[data-hover-label]');
+  if (labelled?.getAttribute('data-hover-label')) labelled.setAttribute('data-hover-label', `${name}${note}`);
+  if (!note) return void shown?.remove();
+  const span = shown || document.createElement('span');
+  span.className = 'album-track-table__title-note';
+  span.textContent = note;
+  if (!shown) titleText.parentNode.insertBefore(span, titleText.nextSibling);
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
-// credit shares its Play button's height; album-track-table.css).
+// credit shares its Play button's height; album-track-table.css). A row without a title keeps the shown one.
 function applyAlbumTrackRows(root, trackRows) {
   if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
   if (typeof applyTrackPreferences === 'function') applyTrackPreferences(root, trackRows);
@@ -105,11 +214,21 @@ function applyAlbumTrackRows(root, trackRows) {
     const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
     const title = row.querySelector('.album-track-table__title');
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
-    const displayTitle = String(trackRow.title || '').trim();
-    if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    const titleText = albumTrackTitleText(title);
+    if (trackRow.title != null && titleText) writeAlbumTrackTitle(titleText, trackRow.title);
+    // Right after the title text and its version note, before its Latin form.
+    if (trackRow.cover_of_artist && !title.querySelector('.album-track-table__cover-of')) {
+      const coverHtml = buildAlbumTrackCoverHtml(trackRow.cover_of_artist);
+      const line = title.querySelector('.album-track-table__title-line');
+      const note = albumTrackTitleNote(titleText);
+      const next = line ? line.nextElementSibling : note ? note.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
+      if (next) next.insertAdjacentHTML('beforebegin', coverHtml);
+      else title.insertAdjacentHTML('beforeend', coverHtml);
+      row.classList.add('album-track-table__row--covered');
+    }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
-    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
+    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));
     row.classList.add('album-track-table__row--secondary');
     credited = true;
   }
@@ -138,13 +257,43 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  if (secondary) classes.push('album-track-table__row--secondary');
+  const songAlbum = config.songColumns ? [track.album, track.year].filter(Boolean).join(' • ') : '';
+  if (secondary || songAlbum) classes.push('album-track-table__row--secondary');
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot on the title's own line (1A), at
+  // every width.
+  const latin = String(track.titleTransliteration || '').trim();
+  if (latin) classes.push('album-track-table__row--latin');
+  const coverHtml = buildAlbumTrackCoverHtml(track.coverOfArtist);
+  if (coverHtml) classes.push('album-track-table__row--covered');
+  // The title's translation from an edition in Latin script (matcher 12): a dimmed line of its own under the title,
+  // apart from the credit line.
+  const translation = String(track.titleTranslation || '').trim();
+  if (translation) classes.push('album-track-table__row--translated');
+  // A machine's translation (title_translations) says so; one from an edition or from MusicBrainz does not.
+  const byMachine = translation && track.titleTranslationByMachine === true;
+  const translationHtml = translation
+    ? `<span class="album-track-table__translation" data-hover-label${byMachine ? ' data-machine-translation' : ''}>${escapeHtml(translation)}${byMachine ? ' (machine translation)' : ''}</span>` : '';
+  const latinHtml = latin
+    ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
+    : '';
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
+  // A file the matched release lacks, kept in the album order (placeLeftoverSets): labelled on its title's line.
+  const localOnlyHtml = track.localOnly && typeof buildStatusBadgeHtml === 'function'
+    ? buildStatusBadgeHtml({ label: 'Local only', title: 'Not on the MusicBrainz release.', size: 'compact' })
+    : '';
+  // The badge shares the title's own line; a long title ellipsizes before it (albumTrackTitleText reads the title
+  // inside it).
+  const titleText = albumTrackTitleHtml(track.title);
+  const titleLineHtml = localOnlyHtml
+    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text" data-hover-label>${titleText}</span>${localOnlyHtml}</span>`
+    : titleText;
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  // The title's own box is the cut one unless a badge shares its line; its label is the title alone, not the lines under it.
+  const titleLabel = localOnlyHtml ? '' : ` data-hover-label="${escapeHtml(albumTrackDisplayTitle(track.title))}"`;
+  const titleHtml = `<span class="album-track-table__title"${titleLabel}${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit, songAlbum)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -164,6 +313,10 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     column.key,
     { content: String(column.cell(track, index) || '') },
   ]));
+  const songCells = config.songColumns ? {
+    cover: { content: buildUtilityAlbumArtbox({ cover_ref: track.coverRef }, { label: `Cover of ${track.album || track.title || 'this song'}`, interactive: true, loading: 'lazy' }) },
+    album: { content: escapeHtml(songAlbum) },
+  } : {};
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title, foobarTaste: track.foobarTaste }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
@@ -178,8 +331,9 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       'track-playing': track.isPlaying ? 'true' : '',
     },
     cells: {
-      number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
+      number: { content: `${config.movable ? songGripHtml(track.title) : ''}${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number"${config.movable ? ' data-album-number' : ''}>${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
       title: { content: titleHtml },
+      ...songCells,
       ...preferenceCells,
       ...optionalCells,
       path: { content: `<span class="album-track-table__path" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath)}</span>` },
@@ -295,9 +449,41 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
+// A sub-section starts where its title or its edition changes: bonus tracks from two other editions are two
+// sections of the same title.
+function albumTrackSectionKey(track) {
+  const section = String(track?.section || '').trim();
+  const edition = track?.editionReleaseMbid || track?.editionDiscogsReleaseId;
+  return section && edition ? `${section}\u0000${edition}` : section;
+}
+
+// A sub-section's heading. Bonus tracks from another edition: the heading links that edition on MusicBrainz, or on
+// Discogs where only Discogs names it, as the service's icon after it. A set on the album's Discogs release
+// ("EXTRA - Discogs (<release title>)"): the Discogs
+// badge the album art shows, linking that release, stands in the heading for the word "Discogs".
+const ALBUM_TRACK_DISCOGS_SECTION = /^(EXTRA - )Discogs(.*)$/;
+function albumTrackSectionHeadingHtml(section, track) {
+  const title = (text) => `<span class="album-track-table__section-title">${escapeHtml(text.trim())}</span>`;
+  const discogs = ALBUM_TRACK_DISCOGS_SECTION.exec(section);
+  if (track?.editionDiscogsReleaseId && discogs && typeof buildAlbumServiceLinkHtml === 'function') {
+    const badge = buildAlbumServiceLinkHtml({ provider: 'discogs',
+      url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
+    return `${title(discogs[1])}${badge}${discogs[2].trim() ? title(discogs[2]) : ''}`;
+  }
+  if (track?.editionDiscogsReleaseId && !track.editionReleaseMbid && typeof ButtonComponent !== 'undefined') {
+    return title(section) + ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon',
+      subject: 'this edition', href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
+  }
+  const edition = track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this edition',
+      href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
+    : '';
+  return `${title(section)}${edition}`;
+}
+
 // One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
 // when a long table appends them after its first paint (buildAlbumTrackTableSectionRowsHtml,
-// renderAlbumTrackTableProgressively).
+// renderAlbumTrackTableProgressively); `group.sectionBefore` is then the sub-section of the row before them.
 function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
   const showPath = Boolean(config.showPath);
   const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
@@ -334,7 +520,10 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
     mobileColumns: config.mobileColumns,
     columnsConfig: [
       { key: 'number', label: '#' },
+      // Songs of many albums (a playlist): each row has its own cover and album; the artist is under the title.
+      ...(config.songColumns ? [{ key: 'cover', label: 'Cover', header: 'absent' }] : []),
       { key: 'title', label: 'Track' },
+      ...(config.songColumns ? [{ key: 'album', label: 'Album' }] : []),
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
         { key: 'plays', label: 'Plays' },
@@ -352,15 +541,17 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
       { key: 'duration', label: 'Length', action: true },
     ],
-    // A named section (provider tracklist heading) is a shaded full-span row before its first track.
+    // A provider sub-section ("Bonus EP", S8) is a shaded full-span row where its tracks start, inside
+    // the disc's one table; only a real disc starts another table.
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
-      const sectionTitle = String(track?.sectionTitle || '').trim();
-      return sectionTitle ? [{
+      const section = String(track?.section || '').trim();
+      const before = index ? albumTrackSectionKey(tracks[index - 1]) : String(group?.sectionBefore || '');
+      return section && albumTrackSectionKey(track) !== before ? [{
         key: `section:${row.key}`,
         className: 'album-track-table__section-row',
-        ariaLabel: sectionTitle,
-        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
+        ariaLabel: section,
+        fullSpanContent: `<span class="album-track-table__section-heading">${albumTrackSectionHeadingHtml(section, track)}</span>`,
       }, row] : [row];
     }),
     density: config.density === 'default' ? 'default' : 'compact',
@@ -384,6 +575,39 @@ function albumTrackTableHasProblemColumn(config, groups) {
 function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   return buildCompactDataTableRowsHtml(albumTrackSectionTableConfig(config, groups, group, groupIndex));
+}
+
+// A collapsible section: its super-header (title and muted count) over its own table. Album Details and the Edits
+// Queue (one section per kind, each a table of its own) draw the same section.
+function buildAlbumTrackCollapsibleSectionHtml({ headingHtml = '', bodyHtml = '', attributes = '', open = true } = {}) {
+  return `<details class="album-track-table__disc album-track-table__disc--collapsible"${attributes}${open ? ' open' : ''}><summary class="album-track-table__disc-heading" aria-expanded="${open}">${headingHtml}</summary>${bodyHtml}</details>`;
+}
+
+function buildAlbumTrackSectionHeadingHtml(title, count = '') {
+  return `<span class="album-track-table__disc-title">${escapeHtml(title)}</span>${count ? `<span class="album-track-table__disc-count">${escapeHtml(count)}</span>` : ''}`;
+}
+
+// Sections that each bring their own table, in the track table's frame: { title, count, bodyHtml, attributes, open }
+// (open unless open is false).
+function buildAlbumTrackSectionsHtml(sections = []) {
+  const attributes = (values = {}) => Object.entries(values).map(([name, value]) => (
+    /^data-[a-z0-9-]+$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : '')).join('');
+  return `<div class="album-track-table" data-density="compact"><div class="album-track-table__frame">${sections.map((section) => (
+    buildAlbumTrackCollapsibleSectionHtml({ headingHtml: buildAlbumTrackSectionHeadingHtml(section.title, section.count),
+      bodyHtml: section.bodyHtml, attributes: attributes(section.attributes), open: section.open !== false }))).join('')}</div></div>`;
+}
+
+// The table's own header: on its right, the Problematic Files "!" of the album itself (`albumProblem`: the labels the
+// list shows the album under, and one of its track paths, by which the list finds its entry). No header without one.
+function buildAlbumTrackTableHeaderHtml(config = {}) {
+  const reasons = (Array.isArray(config.albumProblem?.reasons) ? config.albumProblem.reasons : [])
+    .map((reason) => String(reason || '').trim()).filter(Boolean);
+  const trackPath = String(config.albumProblem?.trackPath || '').trim();
+  if (!reasons.length || !trackPath) return '';
+  return `<div class="album-track-table__header"><span class="album-track-table__header-actions">${buildTrackProblemLinkHtml({
+    trackPath, title: `${reasons.join(', ')}. Open this album in Problematic Files`,
+    ariaLabel: `Open this album in Problematic Files: ${reasons.join(', ')}`,
+  })}</span></div>`;
 }
 
 function buildAlbumTrackTableHtml(config = {}) {
@@ -445,11 +669,11 @@ function buildAlbumTrackTableHtml(config = {}) {
       ? `<section class="album-track-table__disc">${mainSummaryHtml}</section>` : '';
     if (collapsibleGroups && (showLabel || group?.loadingRows)) {
       // Section super-header: title and muted count. Its length is in the totals below the table (owner, 11-29).
-      const count = String(group?.countLabel || '').trim();
-      const headingContent = group?.loadingRows
+      const headingHtml = group?.loadingRows
         ? '<span class="album-track-table__skeleton album-track-table__skeleton--heading"></span>'
-        : `<span class="album-track-table__disc-title">${escapeHtml(label)}</span>${count ? `<span class="album-track-table__disc-count">${escapeHtml(count)}</span>` : ''}`;
-      return `<details class="album-track-table__disc album-track-table__disc--collapsible"${searchMatchAttribute} open><summary class="album-track-table__disc-heading" aria-expanded="true">${headingContent}</summary>${table}${summaryHtml}</details>${mainSummarySectionHtml}`;
+        : buildAlbumTrackSectionHeadingHtml(label, String(group?.countLabel || '').trim());
+      return `${buildAlbumTrackCollapsibleSectionHtml({ headingHtml, bodyHtml: `${table}${summaryHtml}`,
+        attributes: searchMatchAttribute })}${mainSummarySectionHtml}`;
     }
     const headingHtml = showLabel
       ? `<h4 class="album-track-table__disc-heading">${escapeHtml(label)}</h4>`
@@ -461,7 +685,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${config.songColumns ? ' data-track-song-columns' : ''}${config.movable ? ' data-track-movable' : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}${buildAlbumTrackTableHeaderHtml(config)}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at
@@ -487,8 +711,10 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     // A group keeps at least one row so its table, header and empty state are built normally.
     const shown = Math.max(1, budget);
     budget = 0;
-    pending.push({ group, groupIndex, next: shown });
-    return { ...group, tracks: tracks.slice(0, shown) };
+    const first = tracks.slice(0, shown);
+    // The sub-section a later batch continues, from rows already read.
+    pending.push({ group, groupIndex, next: shown, sectionBefore: albumTrackSectionKey(first.at(-1)) });
+    return { ...group, tracks: first };
   });
   const render = {};
   container.albumTrackTableRender = render;
@@ -498,11 +724,13 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     const target = pending[0];
     const tracks = target.group.tracks.slice(target.next, target.next + batchRows);
     const sectionConfig = albumTrackSectionTableConfig(
-      tableConfig, groups, { ...target.group, tracks, rowOffset: target.next }, target.groupIndex,
+      tableConfig, groups, { ...target.group, tracks, rowOffset: target.next, sectionBefore: target.sectionBefore },
+      target.groupIndex,
     );
     container.querySelector(`#${sectionConfig.id} .compact-data-table-body`)
       ?.insertAdjacentHTML('beforeend', buildCompactDataTableRowsHtml(sectionConfig));
     target.next += tracks.length;
+    target.sectionBefore = albumTrackSectionKey(tracks.at(-1));
     if (target.next >= target.group.tracks.length) pending.shift();
     onBatch({ complete: !pending.length });
     if (pending.length) scheduleBrowserAnimationFrame(appendBatch);
@@ -616,6 +844,35 @@ function keepAlbumTrackTableRowRevealed(row, duration) {
   releaseAlbumTrackTableRowHold = release;
 }
 
+// A found row (a cleared search's track in Loose Tracks, the Edits Queue opened at a change) comes into view and
+// blinks exactly twice, slowly, then goes plain: .album-track-table__row--found, two 1.2 s blinks
+// (LOOSE-SEARCH-CLEAR-01). Called again on each redraw while the flash lasts (until), it keeps the row in view and
+// blinking: a redrawn row continues the blinks already shown, so it blinks twice in all; a row kept through the
+// redraw is already blinking. False once the flash is over; onEnd runs as the class goes. `reveal: false` leaves the
+// list where it is (the row is on screen already).
+const ALBUM_TRACK_TABLE_FOUND_FLASH_MS = 2400;
+const ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS = 250;
+
+function flashAlbumTrackTableFoundRow(row, until, onEnd = () => {}, { reveal = true } = {}) {
+  const left = until - Date.now();
+  if (left <= 0) return false;
+  if (!row) return true;
+  if (reveal) revealAlbumTrackTableRow(row);
+  if (!row.classList.contains('album-track-table__row--found')) {
+    const shown = ALBUM_TRACK_TABLE_FOUND_FLASH_MS - left;
+    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
+    row.classList.add('album-track-table__row--found');
+  }
+  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
+  // next style pass, after this timer is set.
+  scheduleBrowserTimeout(() => {
+    row.classList.remove('album-track-table__row--found');
+    row.style?.removeProperty?.('animation-delay');
+    onEnd();
+  }, left + ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS);
+  return true;
+}
+
 // Brings a disc into view: when its heading or first search match is out of view, the heading moves to the
 // top of the visible track area, below anything pinned over it inside the scroller.
 function revealAlbumTrackTableDisc(disc) {
@@ -637,11 +894,38 @@ function revealAlbumTrackTableDisc(disc) {
   }
 }
 
+// Whether (x, y) is on a glyph of selectable text inside `container`: one hit test and one text node's boxes.
+function isPointOnSelectableText(container, x, y) {
+  const doc = container?.ownerDocument;
+  const caret = doc?.caretPositionFromPoint?.(x, y);
+  const node = caret ? caret.offsetNode : doc?.caretRangeFromPoint?.(x, y)?.startContainer;
+  if (node?.nodeType !== 3 || !node.data.trim() || !container.contains(node)) return false;
+  if (node.parentElement?.closest?.('button, a, input, textarea, select')) return false;
+  if (doc.defaultView?.getComputedStyle?.(node.parentElement).userSelect === 'none') return false;
+  const range = doc.createRange();
+  range.selectNodeContents(node);
+  return Array.from(range.getClientRects()).some(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
+}
+
+function hasTextSelectionIn(container) {
+  const selection = container?.ownerDocument?.getSelection?.();
+  return Boolean(selection && !selection.isCollapsed && String(selection).trim()
+    && (container.contains(selection.anchorNode) || container.contains(selection.focusNode)));
+}
+
 var TrackSelectionController = class {
+  // options.rowKey names the rows' dataset key (default trackRowPath: data-track-row-path); the Edits Queue
+  // selects its change rows (editsQueueRow) the same way. options.rowOrder: a windowed list's keys of every listed row,
+  // in order, as only some are mounted; a range reads it once, when it starts.
   constructor(root, options = {}) {
     this.root = root;
+    this.rowKey = /^[a-z][a-zA-Z]*$/.test(options.rowKey || '') ? options.rowKey : 'trackRowPath';
+    this.rowSelector = `[data-${this.rowKey.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}]`;
     this.onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
+    // Takes selected rows that are dragged sideways, or answers false to leave the drag to the selection.
+    this.onCarry = typeof options.onCarry === 'function' ? options.onCarry : () => false;
     this.onCountChange = typeof options.onCountChange === 'function' ? options.onCountChange : () => {};
+    this.rowOrder = typeof options.rowOrder === 'function' ? options.rowOrder : null;
     this.scrollTarget = options.scrollTarget || root?.closest?.('.non-album-modal-table-wrap') || root;
     this.selectedPaths = new Set();
     this.anchorPath = '';
@@ -649,18 +933,21 @@ var TrackSelectionController = class {
     this.holdTimer = 0;
     this.suppressClick = false;
     this.pointerReleaseTarget = root?.ownerDocument || globalThis.document;
-    this.rowList = Array.from(this.root?.querySelectorAll?.('[data-track-row-path]') || []);
-    this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
+    this.rowList = Array.from(this.root?.querySelectorAll?.(this.rowSelector) || []);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
-    this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
+    this.setOrder(this.rowOrder ? [] : [...this.rowByPath.keys()]);
     const rootHandlers = {
-      pointerdown: event => this.handlePointerDown(event),
+      pointerdown: event => { this.markInput(true); this.handlePointerDown(event); },
       pointermove: event => this.handlePointerMove(event),
       pointerup: event => this.handlePointerUp(event),
       pointercancel: event => this.handlePointerCancel(event),
       click: event => this.handleClick(event),
       dblclick: event => this.handleDoubleClick(event),
-      keydown: event => this.handleKeyDown(event),
+      keydown: event => {
+        // Shift or Ctrl held for a click is no keyboard use.
+        if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event?.key)) this.markInput(false);
+        this.handleKeyDown(event);
+      },
     };
     // A local handler, so discovery resolves the scroll listener to handleScroll.
     const onScroll = () => this.handleScroll();
@@ -678,23 +965,42 @@ var TrackSelectionController = class {
     return this.rowList;
   }
 
+  // A row picked with the pointer shows its selection alone; the keyboard's focus frame returns with the next key.
+  // (With Shift held the browser takes the click for keyboard use and would draw the frame.)
+  markInput(pointer) {
+    if (this.root?.dataset) this.root.dataset.trackInput = pointer ? 'pointer' : 'keyboard';
+  }
+
+  setOrder(paths) {
+    this.pathList = paths;
+    this.indexByPath = new Map(paths.map((path, index) => [path, index]));
+  }
+
   // Rows appended after construction (progressive rendering) join selection and keyboard order.
   refreshRows() {
-    this.rowList = Array.from(this.root?.querySelectorAll?.('[data-track-row-path]') || []);
-    this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
+    this.rowList = Array.from(this.root?.querySelectorAll?.(this.rowSelector) || []);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
-    this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
-    this.rowList.forEach(row => row.setAttribute?.('tabindex', '0'));
+    if (!this.rowOrder) this.setOrder([...this.rowByPath.keys()]);
+    // A row mounted during a drag was drawn from the selection before it.
+    else if (this.gesture?.dragging) this.rowByPath.forEach((_row, path) => this.syncRow(path, this.selectedPaths.has(path)));
+    // Written once per row: a long table comes here again for every page it adds.
+    this.rowList.forEach((row) => { if (row.getAttribute?.('tabindex') !== '0') row.setAttribute?.('tabindex', '0'); });
   }
 
   rowFromEvent(event) {
-    if (event?.target?.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return null;
-    const row = event?.target?.closest?.('[data-track-row-path]');
-    return row && this.root?.querySelectorAll ? row : null;
+    // What a row holds to press, a disclosure too, answers its own click and never selects the row.
+    if (event?.target?.closest?.('button, a, input, textarea, select, summary, [contenteditable=true]')) return null;
+    const row = event?.target?.closest?.(this.rowSelector);
+    return row && !this.isAtWork(row) && this.root?.querySelectorAll ? row : null;
+  }
+
+  // A row at work is not selected until it is done.
+  isAtWork(row) {
+    return row?.getAttribute?.('aria-busy') === 'true';
   }
 
   pathForRow(row) {
-    return String(row?.dataset?.trackRowPath || '').trim();
+    return String(row?.dataset?.[this.rowKey] || '').trim();
   }
 
   getSelectedPaths() {
@@ -742,6 +1048,7 @@ var TrackSelectionController = class {
   }
 
   selectRange(fromPath, toPath, additive = false) {
+    if (this.rowOrder) this.setOrder(this.rowOrder());
     const paths = this.pathList;
     const from = this.indexByPath.get(fromPath) ?? -1;
     const to = this.indexByPath.get(toPath) ?? -1;
@@ -753,6 +1060,7 @@ var TrackSelectionController = class {
 
   selectGestureRange(toPath) {
     const gesture = this.gesture;
+    if (this.rowOrder && gesture?.rangeToIndex === null) this.setOrder(this.rowOrder());
     const from = this.indexByPath.get(gesture?.path) ?? -1;
     const to = this.indexByPath.get(toPath) ?? -1;
     if (!gesture || from < 0 || to < 0) return;
@@ -789,11 +1097,15 @@ var TrackSelectionController = class {
     const row = this.rowFromEvent(event);
     const path = this.pathForRow(row);
     if (!path) return;
-    if (String(event.pointerType || 'mouse') !== 'touch') event.preventDefault?.();
+    const additive = Boolean(event.ctrlKey || event.metaKey);
+    const mouse = String(event.pointerType || 'mouse') !== 'touch';
+    // A plain mouse press on a row's text starts a text selection (text in the app highlights
+    // and copies); a press off the text, or with a modifier, keeps the row gestures and never paints a selection.
+    const onText = mouse && !additive && !event.shiftKey && isPointOnSelectableText(row, event.clientX, event.clientY);
+    if (mouse && !onText) event.preventDefault?.();
     this.suppressClick = false;
     this.clearHold();
     const startSelected = this.selectedPaths.has(path);
-    const additive = Boolean(event.ctrlKey || event.metaKey);
     this.gesture = {
       pointerId: event.pointerId,
       pointerType: String(event.pointerType || 'mouse'),
@@ -811,9 +1123,11 @@ var TrackSelectionController = class {
       dragging: false,
       held: false,
       cancelled: false,
+      onText,
     };
-    // Holding a row selects it, with a mouse too and without moving (owner 2026-11-21); touch always could.
-    if (!this.gesture.selectionWasActive && !additive && !this.gesture.shift) {
+    // Holding a row selects it while it is held, with a mouse too and without moving (owner 2026-11-21); touch always
+    // could. Also beside rows already selected (owner 2026-12-29); one of those waits, as it may be dragged away.
+    if (!startSelected && !additive && !this.gesture.shift) {
       this.holdTimer = scheduleBrowserTimeout(() => {
         if (!this.gesture || this.gesture.cancelled) return;
         this.gesture.held = true;
@@ -821,6 +1135,26 @@ var TrackSelectionController = class {
         this.suppressClick = true;
       }, 550);
     }
+  }
+
+  // The selected rows if this one is among them, else this one alone.
+  rowsWith(row) {
+    return this.selectedPaths.has(this.pathForRow(row)) ? this.getSelectedPaths().map(path => this.rowByPath.get(path)).filter(Boolean) : [row];
+  }
+
+  // Rows dragged up or down change the selection; one pulled sideways is picked up at once, with the rows selected
+  // beside it (owner 2026-12-29).
+  carry(event) {
+    const gesture = this.gesture;
+    const sideways = Math.abs(Number(event.clientX || 0) - gesture.startX);
+    const along = Math.abs(Number(event.clientY || 0) - gesture.startY);
+    if (gesture.dragging || sideways < 5 || sideways < along) return false;
+    const row = this.rowByPath.get(gesture.path);
+    if (this.onCarry(event, this.rowsWith(row), row) === false) return false;
+    this.clearHold();
+    this.gesture = null;
+    this.suppressClick = true;
+    return true;
   }
 
   handlePointerMove(event) {
@@ -845,6 +1179,19 @@ var TrackSelectionController = class {
       event.preventDefault?.();
       return;
     }
+    if (this.carry(event)) {
+      // A press on text had begun a text selection: the rows are carried instead.
+      if (gesture.onText) this.root?.ownerDocument?.getSelection?.()?.removeAllRanges?.();
+      return;
+    }
+    if (gesture.onText) {
+      // Moving the press selects text, not the row a hold would select.
+      if (!gesture.held && Math.hypot(Number(event.clientX || 0) - gesture.startX, Number(event.clientY || 0) - gesture.startY) > 4) {
+        gesture.cancelled = true;
+        this.clearHold();
+      }
+      return;
+    }
     const path = this.pathForRow(this.rowFromEvent(event));
     if (!path || path === gesture.path) return;
     // A drag selects its range instead; a hold that already fired stays part of it.
@@ -863,6 +1210,11 @@ var TrackSelectionController = class {
     this.gesture = null;
     if (gesture.dragging) {
       this.onChange(this.getSelectedPaths());
+      return;
+    }
+    if (gesture.onText && hasTextSelectionIn(this.root)) {
+      // The release of a text selection is not a click on its row.
+      this.suppressClick = true;
       return;
     }
     if (gesture.cancelled || gesture.held) return;
@@ -916,7 +1268,9 @@ var TrackSelectionController = class {
   }
 
   handleKeyDown(event) {
-    const row = this.rowFromEvent(event);
+    // A row at work keeps the keyboard: Escape clears the selection from it, and Space on it does nothing, where the
+    // browser would scroll the page.
+    const row = this.isAtWork(event?.target) ? event.target : this.rowFromEvent(event);
     const path = this.pathForRow(row);
     if (!path) return;
     if (event.key === 'Escape' && this.selectedPaths.size) {
@@ -925,6 +1279,10 @@ var TrackSelectionController = class {
       return;
     }
     if (event.key !== ' ' && event.key !== 'Spacebar') return;
+    if (this.isAtWork(row)) {
+      event.preventDefault?.();
+      return;
+    }
     if (event.shiftKey && this.anchorPath) this.selectRange(this.anchorPath, path, event.ctrlKey || event.metaKey);
     else this.toggle(path);
     event.preventDefault?.();
@@ -959,9 +1317,32 @@ function triggerAlbumTrackPlayActivation(button) {
   }, { once: true });
 }
 
+// A song's small art opens full size, but a double click on it plays the song like one on the row (owner 2026-12-29):
+// the viewer waits this long for a second click. Returns whether the press was on such art.
+const ALBUM_TRACK_ART_DOUBLE_CLICK_MS = 280;
+let pendingAlbumTrackArt = null;
+function pressAlbumTrackArt(trigger, event, open) {
+  const row = trigger.closest?.('.album-track-table [data-track-row-path]');
+  if (!row || !event.detail) return false;
+  const pending = pendingAlbumTrackArt;
+  pendingAlbumTrackArt = null;
+  if (pending) clearBrowserTimeout(pending.timer);
+  if (pending?.trigger === trigger) {
+    playAlbumTrackRow(row, { restart: typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() });
+  } else if (event.detail === 1) {
+    prepareFullSizeArt(trigger.getAttribute('data-cover-src'));
+    const timer = scheduleBrowserTimeout(() => {
+      pendingAlbumTrackArt = null;
+      if (trigger.isConnected) open();
+    }, ALBUM_TRACK_ART_DOUBLE_CLICK_MS);
+    pendingAlbumTrackArt = { trigger, timer };
+  }
+  return true;
+}
+
 const albumTrackRowTaps = new WeakMap();
 function handleAlbumTrackRowClick(event) {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || hasTextSelectionIn(event.currentTarget)) return;
   if (typeof usesMobilePageLayout !== 'function' || !usesMobilePageLayout()) return;
   if (event.target.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return;
   const now = Date.now(), last = albumTrackRowTaps.get(event.currentTarget);
@@ -978,8 +1359,10 @@ function handleAlbumTrackRowDoubleClick(event) {
 }
 function activateAlbumTrackRow(event, { restart = false } = {}) {
   if (event.target.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return;
-  const row = event.currentTarget;
   event.preventDefault();
+  playAlbumTrackRow(event.currentTarget, { restart });
+}
+function playAlbumTrackRow(row, { restart = false } = {}) {
   const selection = row.ownerDocument.getSelection();
   if (selection && row.contains(selection.anchorNode) && row.contains(selection.focusNode)) selection.removeAllRanges();
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();

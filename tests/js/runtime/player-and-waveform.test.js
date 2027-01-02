@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { playerCoverAddressSource } = require('../helpers/player-cover-address.js');
 
 const waveformPath = path.join(
   __dirname,
@@ -266,6 +267,9 @@ test('loaded track uses its resolved album cover when the track payload omits ar
     Image: LoadedImage,
     resolveAlbumForPlayerTrack: () => album,
   });
+  context.state.coverRefreshTokens = {};
+  context.__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__ = { bootstrap: { coverCacheToken: 'start' } };
+  vm.runInContext(playerCoverAddressSource, context);
   context.getPlayerElements = () => ({ coverButton });
 
   context.setCurrentPlayerTrack({
@@ -277,10 +281,10 @@ test('loaded track uses its resolved album cover when the track payload omits ar
   imageProbe.onload();
 
   assert.equal(context.state.player.current.coverRef, album.cover_ref);
-  assert.equal(imageProbe.src, `/cover/${encodeURIComponent(album.cover_ref)}`);
+  assert.equal(imageProbe.src, `/cover/${encodeURIComponent(album.cover_ref)}?size=480&v=process-start`);
   assert.equal(
     coverButton.style.backgroundImage,
-    `url("/cover/${encodeURIComponent(album.cover_ref)}")`,
+    `url("/cover/${encodeURIComponent(album.cover_ref)}?size=480&v=process-start")`,
   );
   assert.equal(coverButton.hidden, false);
 });
@@ -319,6 +323,7 @@ test('a pressed song whose peaks load before it sounds leaves the playing song i
 
 function loadRuntime(overrides = {}) {
   const context = {
+    syncPlayingSavedList: () => {},
     state: {
       player: {
         current: null,
@@ -834,7 +839,7 @@ test('persistent-player controls and timelines use mode-specific centerlines', (
   );
   assert.match(
     css,
-    /\.global-player\[data-player-seekbar-presentation="regular"\]\s+\.player-timeline-wrap\s*\{[^}]*top:\s*15px[^}]*height:\s*48px/s,
+    /\.global-player\[data-player-seekbar-presentation="regular"\]\s+\.player-timeline-wrap\s*\{[^}]*top:\s*27px[^}]*height:\s*48px/s,
   );
   assert.match(waveformRule, /bottom:\s*0/);
   assert.match(waveformRule, /height:\s*56px/);
@@ -858,8 +863,8 @@ test('persistent-player metadata and timestamps use approved mode offsets', () =
 
   assert.match(css, /\.global-player\[data-player-seekbar-presentation="waveform"\]\s+\.player-meta\s*\{[^}]*top:\s*7px[^}]*left:\s*0/s);
   assert.match(css, /\.global-player\[data-player-seekbar-presentation="waveform"\]\s+\.player-time\s*\{[^}]*top:\s*8px/s);
-  assert.match(css, /\.global-player\[data-player-seekbar-presentation="regular"\]\s+\.player-meta\s*\{[^}]*top:\s*10px[^}]*left:\s*0/s);
-  assert.match(css, /\.global-player\[data-player-seekbar-presentation="regular"\]\s+\.player-time\s*\{[^}]*top:\s*11px/s);
+  assert.match(css, /\.global-player\[data-player-seekbar-presentation="regular"\]\s+\.player-meta\s*\{[^}]*top:\s*18px[^}]*left:\s*0/s);
+  assert.match(css, /\.global-player\[data-player-seekbar-presentation="regular"\]\s+\.player-time\s*\{[^}]*top:\s*19px/s);
 });
 
 test('persistent player restores the compact unclipped player and stereo waveform geometry', () => {

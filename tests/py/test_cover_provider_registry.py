@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from threading import Event, Thread
+from collections import Counter
+from dataclasses import replace
+from threading import Event, Thread, local
 import time
 
 import pytest
@@ -13,6 +15,8 @@ from music_app.services import cover_provider_fallback_web
 from music_app.services import cover_provider_musicbrainz_caa
 from music_app.services import cover_provider_matching
 from music_app.services import cover_provider_runtime
+from music_app.services.cover_known_album import KnownAlbum
+from music_app.services import cover_provider_spotify
 from music_app.services.cover_provider_registry import (
     CoverLookupProviderQuery,
     CoverLookupProviderRegistry,
@@ -679,12 +683,8 @@ def test_search_service_cover_candidates_reports_and_propagates_unexpected_early
 def test_cover_lookup_provider_registry_runs_bandcamp_owner_not_remote_facade(monkeypatch):
     calls: list[dict[str, object]] = []
     should_cancel = lambda: False
-    musicbrainz_context_resolver = lambda *_args, **_kwargs: {
-        "artists": [],
-        "labels": [],
-        "artist_account_urls": [],
-        "label_account_urls": [],
-    }
+    known = KnownAlbum(artist_mbids=("artist-1",))
+    musicbrainz_context_resolver = lambda *_args, **kwargs: kwargs
 
     def fake_bandcamp_search(*args, **kwargs):
         calls.append({"args": args, **kwargs})
@@ -698,7 +698,7 @@ def test_cover_lookup_provider_registry_runs_bandcamp_owner_not_remote_facade(mo
         raising=False,
     )
     matches = CoverLookupProviderRegistry().search_bandcamp_matches(
-        _query(),
+        replace(_query(), known=known),
         should_cancel=should_cancel,
     )
 
@@ -714,7 +714,8 @@ def test_cover_lookup_provider_registry_runs_bandcamp_owner_not_remote_facade(mo
     assert calls[0]["http_get_text"] is cover_provider_runtime.http_get_text
     assert calls[0]["match_score"] is cover_provider_matching.match_score
     assert calls[0]["probe_match_candidates"] is cover_provider_runtime.probe_match_candidates
-    assert calls[0]["fetch_musicbrainz_bandcamp_context"] is musicbrainz_context_resolver
+    assert calls[0]["known"] is known
+    assert calls[0]["fetch_musicbrainz_bandcamp_context"]("Test Artist") == {"known": known}
     assert calls[0]["should_cancel"] is should_cancel
 
 
@@ -948,6 +949,145 @@ def test_cover_lookup_provider_registry_runs_artist_website_owner_not_remote_fac
     assert calls[0]["edition"] is None
     assert calls[0]["year"] == 2001
     assert calls[0]["user_agent"] == "AlbumHavenTest/1.0"
-    assert calls[0]["http_get_text"] is cover_provider_runtime.http_get_text
     assert calls[0]["http_get_json"] is cover_provider_runtime.http_get_json
     assert calls[0]["probe_match_candidates"] is cover_provider_runtime.probe_match_candidates
+
+
+_EDITION_TITLE = "Harbour Lights [Limited Digipack Edition]"
+
+
+def _record_service_searches(monkeypatch, found=()):
+    """Every service finds something only for (service, title) in `found`; returns the searches of each."""
+    searches: dict[str, list[tuple[object, object]]] = {}
+
+    def service(name):
+        def search(_artist, album, edition, _year, _user_agent, **_kwargs):
+            searches.setdefault(name, []).append((album, edition))
+            return [_candidate(name)] if (name, album) in found else []
+        return search
+
+    monkeypatch.setattr(cover_provider_spotify, "_SPOTIFY_RATE_LIMIT_LOCAL", local())
+    for name in ("apple", "deezer", "youtube_music", "spotify", "genius"):
+        monkeypatch.setattr(cover_provider_runtime, f"search_{name}_candidates", service(name))
+    _patch_service_lookup_output(monkeypatch)
+    return searches
+
+
+def _look_up_services(album, edition=None, **options):
+    return cover_provider_registry._search_service_cover_candidates(
+        artist="Example Band", album=album, edition=edition, year=2010, user_agent="AlbumHavenTests/1.0", **options,
+    )
+
+
+@pytest.mark.parametrize("on_candidates", [None, lambda _matches: None])
+def test_a_service_that_found_nothing_is_asked_for_the_bare_title_last(monkeypatch, on_candidates):
+    searches = _record_service_searches(monkeypatch, found={
+        ("deezer", _EDITION_TITLE), ("deezer", "Harbour Lights"), ("youtube_music", "Harbour Lights"),
+    })
+    matches = _look_up_services(_EDITION_TITLE, on_candidates=on_candidates)
+    assert searches == {
+        "apple": [(_EDITION_TITLE, None), ("Harbour Lights", None)],
+        "deezer": [(_EDITION_TITLE, None)],
+        "youtube_music": [(_EDITION_TITLE, None), ("Harbour Lights", None)],
+    }
+    assert matches == [{"source": "deezer"}, {"source": "youtube_music"}]
+
+
+@pytest.mark.parametrize("album, edition, last", [
+    ("Harbour Lights", "Digipack Edition", [("Harbour Lights", None)]),
+    ("Harbour Lights", "Live", []),
+    ("Harbour Lights", None, []),
+    ("Harbour Lights (Remix)", None, []),
+])
+def test_every_service_is_asked_for_the_bare_title_only_without_an_edition(monkeypatch, album, edition, last):
+    searches = _record_service_searches(monkeypatch)
+    _look_up_services(album, edition)
+    assert searches == {
+        name: [(album, edition), *last] for name in ("apple", "deezer", "youtube_music", "spotify", "genius")
+    }
+
+
+def test_a_lookup_that_ended_asks_for_no_bare_title(monkeypatch):
+    searches = _record_service_searches(monkeypatch)
+    _look_up_services(_EDITION_TITLE, should_cancel=lambda: bool(searches))
+    assert searches == {"apple": [(_EDITION_TITLE, None)]}
+
+
+def _look_up_archives(album=_EDITION_TITLE, **options):
+    return CoverLookupProviderRegistry().search_discogs_and_cover_art_archive_matches(CoverLookupProviderQuery(
+        artist="Example Band", album=album, edition=None, year=2010, user_agent="AlbumHavenTests/1.0",
+    ), **options)
+
+
+def test_discogs_and_the_cover_art_archive_are_asked_for_the_bare_title_last(monkeypatch):
+    searches = {"discogs": [], "archive": []}
+
+    def search_discogs(**kwargs):
+        searches["discogs"].append(kwargs["album"])
+        return [] if kwargs["album"] == _EDITION_TITLE else [{"source": "discogs"}]
+
+    def search_archive(**kwargs):
+        searches["archive"].append(kwargs["album"])
+        kwargs["set_caa_disk_cache"](kwargs["album"], [])
+        return []
+
+    kept = []
+    monkeypatch.setattr(cover_provider_discogs, "search_discogs_cover_candidates", search_discogs)
+    monkeypatch.setattr(cover_provider_musicbrainz_caa, "search_cover_art_archive_candidates", search_archive)
+    monkeypatch.setattr(
+        cover_provider_registry.cover_provider_cache, "_set_caa_results_disk_cache", lambda key, _found: kept.append(key),
+    )
+    assert _look_up_archives()[0] == [{"source": "discogs"}]
+    assert searches == {name: [_EDITION_TITLE, "Harbour Lights"] for name in searches}
+    # What the bare title found under its own rules is not read as the answer for an album of that plain title.
+    assert len(kept) == 2 and "Harbour Lights" not in kept
+
+
+def test_a_provider_at_its_rate_limit_is_not_asked_for_the_bare_title(monkeypatch):
+    searches = []
+
+    def search(name, mark_rate_limited):
+        def limited(*_args, **_kwargs):
+            searches.append(name)
+            mark_rate_limited()
+            return []
+        return limited
+
+    monkeypatch.setattr(cover_provider_spotify, "_SPOTIFY_RATE_LIMIT_LOCAL", local())
+    monkeypatch.setattr(
+        cover_provider_runtime, "search_spotify_candidates",
+        search("spotify", cover_provider_spotify.mark_spotify_rate_limited),
+    )
+    monkeypatch.setattr(
+        cover_provider_discogs, "search_discogs_cover_candidates",
+        search("discogs", cover_provider_discogs.mark_discogs_rate_limited),
+    )
+    _look_up_services(_EDITION_TITLE, enabled_services=["spotify"])
+    _look_up_archives(include_cover_art_archive=False)
+    assert searches == ["spotify", "discogs"]
+
+
+def test_the_bare_title_costs_one_handful_of_queries(monkeypatch):
+    """Real searches in which no request finds anything; a title that names another recording has no bare search."""
+    requests = Counter()
+
+    def get_json(_url, _user_agent, *, service="remote", **_kwargs):
+        requests[service] += 1
+        return {"results": [], "data": []}
+
+    def get_discogs(*_args, **_kwargs):
+        requests["discogs"] += 1
+        return {"results": []}
+
+    monkeypatch.setattr(cover_provider_runtime, "http_get_json", get_json)
+    monkeypatch.setattr(cover_provider_runtime, "http_get_text", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_provider_runtime, "http_get_text_with_url", lambda *_args, **_kwargs: (None, ""))
+    monkeypatch.setattr(cover_provider_runtime, "discogs_api_get_json", get_discogs)
+    def requests_for(album):
+        requests.clear()
+        _look_up_services(album, enabled_services=["apple", "deezer"], allow_apple_web_fallback=False)
+        _look_up_archives(album, include_cover_art_archive=False)
+        return dict(requests)
+
+    assert requests_for("Harbour Lights [Live Edition]") == {"apple": 5, "deezer": 2, "discogs": 5}
+    assert requests_for(_EDITION_TITLE) == {"apple": 10, "deezer": 4, "discogs": 10}

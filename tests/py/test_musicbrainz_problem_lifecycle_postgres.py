@@ -940,6 +940,87 @@ def _identities(connection, library_id):
                 " from library.local_album_artist_identities where library_id = %s", (library_id,)).fetchall()}
 
 
+def test_a_split_artists_identities_store_their_country_and_a_recheck_without_one_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The Polish Varnok had no country although MusicBrainz gives
+    PL, because the split path dropped the identities' country codes ("Varnok (Poland)")."""
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    _library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "varnok")
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute(
+            "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
+
+    def recheck(polish_country):
+        repository.record_automatic_outcome(
+            local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
+            evidence_summary="Your albums belong to 2 MusicBrainz artists.",
+            identity_artists=[{"mbid": GERMAN, "canonical_name": "Varnok", "country_code": "es"},
+                              {"mbid": TRANCE, "canonical_name": "Varnok", "country_code": polish_country}],
+            album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
+
+    def countries():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return {(str(row["artist_mbid"]), row["country_code"]) for row in connection.execute(
+                "select artist_mbid, country_code from integration.musicbrainz_artist_countries"
+                " where artist_mbid = any(%s::uuid[])", ([GERMAN, TRANCE],))}
+
+    recheck("PL")
+    assert countries() == {(GERMAN, "ES"), (TRANCE, "PL")}
+    # Negative: a re-check whose listing brings no country keeps the stored one.
+    recheck(None)
+    assert countries() == {(GERMAN, "ES"), (TRANCE, "PL")}
+    # Negative: a malformed code is never stored.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from integration.musicbrainz_artist_countries where artist_mbid = %s", (TRANCE,))
+    recheck("Poland")
+    assert countries() == {(GERMAN, "ES")}
+
+
+def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_one_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """0257: where MusicBrainz names no country, the area it gives ("Crale")."""
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    _library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "varnok")
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute(
+            "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
+    crale = "00000000-0000-4000-8000-0000000000c1"
+
+    def areas():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return {str(row["mbid"]): (row["area_name"], row["area_mbid"] and str(row["area_mbid"])) for row in connection.execute(
+                "select mbid, area_name, area_mbid from integration.musicbrainz_artists where mbid = any(%s::uuid[])",
+                ([GERMAN, TRANCE],))}
+
+    def split(trance_area):
+        repository.record_automatic_outcome(
+            local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
+            evidence_summary="Your albums belong to 2 MusicBrainz artists.",
+            identity_artists=[{"mbid": GERMAN, "canonical_name": "Varnok", "country_code": "ES", "area_name": "Spain"},
+                              {"mbid": TRANCE, "canonical_name": "Varnok", **trance_area}],
+            album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
+
+    split({"area_name": "Crale", "area_mbid": crale})
+    assert areas() == {GERMAN: ("Spain", None), TRANCE: ("Crale", crale)}
+    # Negative: a re-check that brings no area keeps the stored one.
+    split({})
+    assert areas()[TRANCE] == ("Crale", crale)
+    # A matched artist's lookup stores its area too, and one without an area never blanks it.
+    for area in ({"area_name": "Crale County", "area_mbid": crale}, {}):
+        repository.record_automatic_outcome(
+            local_artist_id=artist_id, state="matched", confidence=1, observed_at=NOW,
+            evidence_summary="MusicBrainz album evidence agreed.",
+            artist={"mbid": TRANCE, "canonical_name": "Varnok", "artist_type": "Group", **area},
+            album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
+        assert areas()[TRANCE] == ("Crale County", crale)
+
+
 def test_albums_of_several_artists_store_their_identities_and_leave_problematic_files(monkeypatch: pytest.MonkeyPatch):
     """0177, owner decision 2026-11-08: each album takes the artist it certainly matches."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
@@ -1047,3 +1128,275 @@ def test_a_person_and_their_same_named_band_split_per_album_and_a_stale_merge_is
         assert (match["state"], match["artist_mbid"], match["associated_artist_mbids"]) == ("per_album", None, None)
         assert _identities(connection, library_id) == {
             "alice-album": (GERMAN, "automatic", False), "alice-killer": (TRANCE, "automatic", False)}
+
+
+def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_and_folder_evidence(
+        monkeypatch: pytest.MonkeyPatch):
+    """A split name's undecided albums are matched by recordings, then by the
+    folder they share with decided albums. The context names each album's stored identity, the
+    folders come apart from it relative to their library root; the evidence keeps no absolute
+    path, and a library owner's choice stays."""
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "split")
+    root = r"C:\Music Library"
+    with isolatedPostgres._connect(setup_url) as connection:
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path) values (%s, %s) returning id",
+            (library_id, root)).fetchone()["id"]
+        albums = {"split-album": connection.execute(
+            "select id from library.local_albums where album_key = 'split-album'").fetchone()["id"]}
+        for key, title in (("split-live", "Bootleg Live"), ("split-demo", "Old Demo")):
+            albums[key] = connection.execute(
+                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb) returning id", (library_id, artist_id, key, title)).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, metadata)"
+                " values (%s, %s, %s, %s, 'Track', '{}'::jsonb)", (library_id, albums[key], artist_id, f"{key}-track"))
+        folders = {"split-album": r"Axxis DE\Kingdom of the Night", "split-live": r"Axxis DE\Bootleg Live\CD1",
+                   "split-demo": r"Axxis Trance\Old Demo"}
+        for key, folder in folders.items():
+            connection.execute(
+                "insert into library.local_track_files (track_id, private_path, library_root_id, metadata)"
+                " select tracks.id, %s, %s, '{}'::jsonb from library.local_tracks tracks"
+                " where tracks.album_id = %s",
+                (rf"{root}\{folder}\01 - Track.mp3", root_id, albums[key]))
+        connection.execute(
+            "insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at) values (%s, 'Axxis', %s)",
+            (GERMAN, NOW))
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, decision_source,"
+            " matcher_version) values (%s, 'split-demo', %s, 'manual', 5)", (library_id, GERMAN))
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
+    repository.enqueue_eligible_artists(reason="startup_backfill", observed_at=NOW)
+    job = repository.claim_due_job(worker_id="worker-a", now=NOW, lease_duration=timedelta(minutes=5))
+    context = repository.load_artist_context(job_id=job["id"], worker_id="worker-a")
+
+    by_id = {album["id"]: album for album in context["albums"]}
+    assert by_id[albums["split-demo"]]["identity"] == {"mbid": GERMAN, "source": "manual"}
+    assert by_id[albums["split-live"]]["identity"] is None
+    folders = repository.load_album_folders(job_id=job["id"], worker_id="worker-a")
+    assert folders[albums["split-album"]] == [f"{root_id}:Axxis DE/Kingdom of the Night"]
+    assert folders[albums["split-live"]] == [f"{root_id}:Axxis DE/Bootleg Live/CD1"]
+    assert not any(root.casefold() in folder.casefold() for album_folders in folders.values() for folder in album_folders)
+    assert repository.load_album_folders(job_id=job["id"], worker_id="another-worker") == {}, "the lease guards it"
+
+    repository.record_automatic_outcome(
+        local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
+        evidence_summary="Your albums belong to 2 MusicBrainz artists.",
+        identity_artists=[{"mbid": GERMAN, "canonical_name": "Axxis"}, {"mbid": TRANCE, "canonical_name": "Axxis"}],
+        album_identities=[
+            {"local_album_id": albums["split-album"], "artist_mbid": GERMAN, "method": "recordings",
+             "sampled_titles": ["Dawn", "Harbour", "Home"], "found": {GERMAN: 2, TRANCE: 0}},
+            {"local_album_id": albums["split-live"], "artist_mbid": GERMAN, "method": "folder", "folder": "Axxis DE"},
+            # A library owner's choice is never replaced, whatever a re-check says.
+            {"local_album_id": albums["split-demo"], "artist_mbid": TRANCE, "method": "folder", "folder": "Axxis Trance"},
+        ])
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = {row["album_key"]: row for row in connection.execute(
+            "select album_key, artist_mbid::text, decision_source, evidence from library.local_album_artist_identities"
+            " where library_id = %s", (library_id,)).fetchall()}
+    assert stored["split-album"]["evidence"]["method"] == "recordings"
+    assert stored["split-album"]["evidence"]["found"] == {GERMAN: 2, TRANCE: 0}
+    assert (stored["split-live"]["evidence"]["method"], stored["split-live"]["evidence"]["folder"]) == (
+        "folder", "Axxis DE")
+    assert (stored["split-demo"]["artist_mbid"], stored["split-demo"]["decision_source"]) == (GERMAN, "manual")
+
+    # An absolute folder never reaches the evidence.
+    repository.record_automatic_outcome(
+        local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
+        evidence_summary="Your albums belong to 2 MusicBrainz artists.",
+        identity_artists=[{"mbid": GERMAN, "canonical_name": "Axxis"}, {"mbid": TRANCE, "canonical_name": "Axxis"}],
+        album_identities=[{"local_album_id": albums["split-live"], "artist_mbid": GERMAN, "method": "folder",
+                           "folder": r"C:\Music Library\Axxis DE"}])
+    with isolatedPostgres._connect(setup_url) as connection:
+        evidence = connection.execute(
+            "select evidence from library.local_album_artist_identities where album_key = 'split-live'").fetchone()["evidence"]
+    assert evidence["method"] == "folder" and "folder" not in evidence
+
+
+def test_a_split_label_change_marks_that_album_and_never_the_whole_gallery(monkeypatch: pytest.MonkeyPatch):
+    """0258, narrowed by 0424 (row 12): the tree files a split name's proven albums under labelled entries
+    ("Name (Country)"), so deciding an album, or a change to what its label is made of, journals the albums
+    whose label it can change for the scoped publication; it never bumps the library's gallery generation,
+    which would rebuild every album. A re-check that changes nothing journals nothing."""
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "varnok")
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute(
+            "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
+
+    def generation():
+        with isolatedPostgres._connect(setup_url) as connection:
+            row = connection.execute("select generation from library.gallery_projection_state where library_id = %s",
+                                     (library_id,)).fetchone()
+        return row["generation"] if row else 0
+
+    def marked():
+        """The albums journaled since the last call (then cleared, as a publication would)."""
+        with isolatedPostgres._connect(setup_url) as connection:
+            rows = connection.execute("delete from library.local_relation_dirty_albums where library_id = %s"
+                                      " returning album_id", (library_id,)).fetchall()
+            connection.commit()
+        return {row["album_id"] for row in rows}
+
+    def split(identities, polish_area="Poland"):
+        repository.record_automatic_outcome(
+            local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
+            evidence_summary="Your albums belong to 2 MusicBrainz artists.",
+            identity_artists=[{"mbid": GERMAN, "canonical_name": "Varnok", "area_name": "Spain"},
+                              {"mbid": TRANCE, "canonical_name": "Varnok", "area_name": polish_area}],
+            album_identities=identities)
+
+    decided = [{"local_album_id": album, "artist_mbid": TRANCE}]
+    before = generation()
+    marked()
+    split(decided)
+    assert marked() == {album}, "a newly decided split album moves to its labelled entry"
+    split(decided)
+    assert marked() == set(), "a re-check that changes nothing journals nothing"
+    split(decided, polish_area="Warsaw")
+    assert marked() == {album}, "the label's area changed"
+    split([{"local_album_id": album, "artist_mbid": GERMAN}], polish_area="Warsaw")
+    assert marked() == {album}, "the album now belongs to the other artist"
+    split([], polish_area="Warsaw")
+    assert marked() == {album}, "the album is undecided again: back under the plain name"
+    assert generation() == before, "a split label change rebuilt the whole gallery"
+
+
+def test_only_an_artists_own_lookup_lists_it_as_pending(monkeypatch: pytest.MonkeyPatch):
+    from pathlib import Path
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select libraries.id, 'own-lookup', 'Rowan Vale', '{}'::jsonb from app.bootstrap_owners"
+            " join library.libraries on libraries.owner_account_id = bootstrap_owners.account_id"
+            " where bootstrap_owners.owner_key = 'local-bootstrap-owner' returning id").fetchone()["id"]
+        connection.execute(
+            "with album as (insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " select library_id, id, 'own-lookup-album', 'Copper Lantern', '{}'::jsonb from library.local_artists"
+            " where id = %s returning *) insert into library.local_tracks (library_id, album_id, artist_id, track_key,"
+            " title, metadata) select library_id, id, artist_id, 'own-lookup-track', 'Song', '{}'::jsonb from album",
+            (artist_id,))
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def run(statement, *params):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(statement, params or None)
+
+    def queue(kind):
+        run("insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason,"
+            " state, next_attempt_at, created_at, updated_at) select library_id, id, 'artist', %s, 'test', 'queued',"
+            " now(), now(), now() from library.local_artists where id = %s", kind, artist_id)
+
+    def listed():
+        return [row["match_state"] for row in repository.list_artist_attention()]
+
+    others = ("musicbrainz_album_releases", "discogs_fallback", "discogs_artist_identity")
+    for kind in others:
+        queue(kind)
+        assert listed() == [], kind
+        run("update ops.metadata_enrichment_jobs set state = 'leased', lease_owner = 'worker',"
+            " lease_expires_at = now() where job_kind = %s", kind)
+        assert listed() == [], kind
+    queue("musicbrainz_artist_enrichment")
+    assert listed() == ["pending"]
+    run("delete from ops.metadata_enrichment_jobs where job_kind = 'musicbrainz_artist_enrichment'")
+    assert listed() == []
+
+    # An artist another job had left pending is counted again once, by the migration.
+    run("update library.musicbrainz_artist_attention set pending = true where local_artist_id = %s", artist_id)
+    assert listed() == ["pending"]
+    [migration] = Path("migrations/postgres").glob("0498_*.sql")
+    run(migration.read_text(encoding="utf-8"))
+    assert listed() == []
+
+
+def _seed_a_library_without_statistics(setup_url, albums_of_one: int):
+    """1,500 artists with one album and one track each, but the 700th has ``albums_of_one`` albums, the last of them
+    without a track. Returns that artist's library, own and last album ids."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        for table in ("local_albums", "local_tracks"):
+            connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
+        artist = connection.execute(
+            "with library as (select libraries.id from app.bootstrap_owners join library.libraries"
+            "   on libraries.owner_account_id = bootstrap_owners.account_id"
+            "   where bootstrap_owners.owner_key = 'local-bootstrap-owner'),"
+            " artists as (insert into library.local_artists (library_id, artist_key, name)"
+            "   select id, 'count-' || n, 'Band ' || n from library, generate_series(1, 1500) n returning *),"
+            " albums as (insert into library.local_albums (library_id, artist_id, album_key, title)"
+            "   select library_id, id, artist_key || '-' || n, name || ' ' || n from artists,"
+            "     generate_series(1, case when artist_key = 'count-700' then %(albums)s else 1 end) n returning *),"
+            " tracks as (insert into library.local_tracks (library_id, album_id, artist_id, track_key, title)"
+            "   select library_id, id, artist_id, album_key, title from albums"
+            "   where album_key <> 'count-700-' || %(albums)s)"
+            " select artists.library_id, artists.id, albums.id as last_album_id from artists"
+            " join albums on albums.album_key = 'count-700-' || %(albums)s where artists.artist_key = 'count-700'",
+            {"albums": albums_of_one}).fetchone()
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert {row["reltuples"] for row in connection.execute(
+            "select reltuples from pg_class where oid in ('library.local_albums'::regclass,"
+            " 'library.local_tracks'::regclass)").fetchall()} == {-1}, "The tables have statistics."
+    return artist
+
+
+def _album_and_track_reads(connection):
+    """Table rows and index entries of albums and tracks read so far in this transaction. An index that a bitmap
+    combines with another is walked without fetching a row, so only its entries show it."""
+    return connection.execute(
+        "select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as table_rows,"
+        " (select coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)), 0)::bigint from pg_index"
+        "  where indrelid in ('library.local_albums'::regclass, 'library.local_tracks'::regclass)) as index_entries"
+        " from pg_stat_xact_user_tables where relid in"
+        " ('library.local_albums'::regclass, 'library.local_tracks'::regclass)").fetchone()
+
+
+def _attention_counts(connection, artist_id):
+    return connection.execute(
+        "select album_count, present_album_count from library.musicbrainz_artist_attention"
+        " where local_artist_id = %s", (artist_id,)).fetchone()
+
+
+def test_counting_one_artist_reads_its_own_albums_in_a_library_without_statistics(monkeypatch: pytest.MonkeyPatch):
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    artist = _seed_a_library_without_statistics(setup_url, albums_of_one=2)
+    with isolatedPostgres._connect(setup_url) as connection:
+        before = _album_and_track_reads(connection)
+        connection.execute("select library.refresh_musicbrainz_artist_attention(%s, %s)",
+                           (artist["library_id"], artist["id"]))
+        after = _album_and_track_reads(connection)
+        read = {kind: after[kind] - before[kind] for kind in after}
+        print("one artist's count read", read)
+        assert 0 < read["table_rows"] <= 3, f"One artist with two albums and one track read {read}."
+        assert read["index_entries"] <= 3, f"One artist with two albums and one track read {read}."
+        assert _attention_counts(connection, artist["id"]) == {"album_count": 2, "present_album_count": 1}
+
+
+def test_a_track_added_to_an_artist_of_many_albums_reads_its_own_albums_once_without_statistics(
+        monkeypatch: pytest.MonkeyPatch):
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    artist = _seed_a_library_without_statistics(setup_url, albums_of_one=2000)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _attention_counts(connection, artist["id"]) == {"album_count": 2000, "present_album_count": 1999}
+        before = _album_and_track_reads(connection)
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title)"
+            " values (%s, %s, %s, 'count-added', 'Added')",
+            (artist["library_id"], artist["last_album_id"], artist["id"]))
+        after = _album_and_track_reads(connection)
+        read = {kind: after[kind] - before[kind] for kind in after}
+        print("one added track read", read)
+        # 2,000 albums, 2,000 tracks and 5 reads by the rest of the insert. Walking the library's index for
+        # every album would read millions of entries.
+        assert 0 < read["table_rows"] <= 4005, f"One added track read {read}."
+        assert read["index_entries"] <= 4005, f"One added track read {read}."
+        assert _attention_counts(connection, artist["id"]) == {"album_count": 2000, "present_album_count": 2000}

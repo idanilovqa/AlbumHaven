@@ -103,15 +103,18 @@ def structural_tag_edit_resource_keys(
 def acquire_structural_tag_edit_reservation(
     resource_keys: set[str],
     *,
+    caller: str = "unnamed",
     cancel_event: Event | None = None,
 ) -> MediaWriteReservation | None:
-    return _media_writes().acquire(resource_keys, cancel_event=cancel_event)
+    return _media_writes().acquire(resource_keys, caller=caller, cancel_event=cancel_event)
 
 
 async def acquire_structural_tag_edit_reservation_async(
     resource_keys: set[str],
+    *,
+    caller: str = "unnamed",
 ) -> MediaWriteReservation:
-    return await _media_writes().acquire_async(resource_keys)
+    return await _media_writes().acquire_async(resource_keys, caller=caller)
 
 
 def _rebase_committed_structural_entry_changes(
@@ -828,13 +831,15 @@ def finalize_structural_tag_edit_save_task(
     """``lock_wait_seconds`` bounds the save's wait for the inventory lock. Past it the save raises
     EditSaveLockBusy with its files written and intent stored, keeping its reservation for the
     background completion (row B2); None waits as long as the publication takes."""
-    from music_app.services.scan_cache_persistence import EditSaveLockBusy, edit_save_lock_wait
+    from music_app.services.scan_cache_persistence import EditSaveLockBusy, edit_save_actor, edit_save_lock_wait
 
     finalize_started = perf_counter()
     finishing = False
     try:
         try:
             persistence_started = perf_counter()
+            # The account that asked for the save: a merge it makes is recorded as its decision.
+            actor = (save_task_projection_context(task_id) or {}).get("account_id")
             persistence_options = (
                 {"before_commit": before_persistence_commit}
                 if before_persistence_commit is not None
@@ -844,7 +849,7 @@ def finalize_structural_tag_edit_save_task(
                 timing_recorder.measure("postgres_commit")
                 if timing_recorder is not None
                 else nullcontext()
-            ), collect_persistence_stages() as persistence_stages, edit_save_lock_wait(lock_wait_seconds):
+            ), collect_persistence_stages() as persistence_stages, edit_save_lock_wait(lock_wait_seconds), edit_save_actor(actor):
                 try:
                     persistence_result = persist_structural_tag_edit(
                         changed_paths=set(changed_paths),
@@ -1153,8 +1158,8 @@ def finalize_structural_tag_edit_save_task(
         if timing_recorder is not None and callable(log_info):
             snapshot = timing_recorder.snapshot()
             log_info(
-                "Edit Tags save timings files=%d phases=%s postgres_commit_stages=%s gc_pause_ms=%s",
-                len(changed_paths), snapshot["phase_timings_ms"],
+                "Edit Tags save timings files=%d phases=%s media_write_stages=%s postgres_commit_stages=%s gc_pause_ms=%s",
+                len(changed_paths), snapshot["phase_timings_ms"], snapshot["media_write_stages_ms"],
                 snapshot["postgres_commit_stages_ms"], timing_recorder.gc_pause_report(),
             )
     finally:

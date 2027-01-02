@@ -14,3 +14,23 @@ def test_scoped_credential_roundtrip_does_not_read_or_overwrite_another_account(
     assert adapter.load_settings(account_id=own) == settings
     adapter.save_settings({"user_timezone": "UTC"}, account_id=own)
     assert not adapter.load_settings(account_id=own).get("session_key")
+
+
+def test_a_session_key_is_encrypted_in_the_database_and_older_ones_are_encrypted_once(ledger):
+    own, other = ledger["own"]["account_id"], ledger["other"]["account_id"]
+    keyed = LastfmPostgresAdapter({**ledger["config"], "ALBUM_HAVEN_SECRETS_KEY": "k" * 32})
+    older = {"username": "older-user", "session_key": "older-fixture-token"}
+    LastfmPostgresAdapter(ledger["config"]).save_settings(older, account_id=own)
+    assert keyed.load_settings(account_id=own)["session_key"] == "older-fixture-token"
+    keyed.save_settings({"username": "newer-user", "session_key": "newer-fixture-token"}, account_id=other)
+
+    assert (keyed.seal_saved_session_keys(), keyed.seal_saved_session_keys()) == (1, 0)
+
+    with keyed._connect_to_database() as connection:
+        stored = [row["session_key_encrypted"] for row in connection.execute(
+            "select session_key_encrypted from integration.lastfm_sessions where account_id = any(%s)", ([own, other],))]
+    assert len(stored) == 2 and all(value.startswith("sealed1:") for value in stored)
+    assert keyed.load_settings(account_id=own)["session_key"] == "older-fixture-token"
+    assert keyed.load_settings(account_id=other)["session_key"] == "newer-fixture-token"
+    # Without the key the account is simply not connected, and can connect again.
+    assert "session_key" not in LastfmPostgresAdapter(ledger["config"]).load_settings(account_id=own)

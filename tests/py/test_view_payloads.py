@@ -1072,10 +1072,6 @@ def test_build_view_payload_keeps_clicked_shared_artist_selected_during_search(a
                 "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
                 "Morse Portnoy George": ["Morse Portnoy George"],
             },
-            "folder_related": {
-                "Neal Morse": {"Morse Portnoy George"},
-                "Morse Portnoy George": {"Neal Morse"},
-            },
         },
         selected_artist_family_projections={
             "Neal Morse & The Resonance": {
@@ -1131,10 +1127,6 @@ def test_build_view_payload_hides_all_artists_for_single_family_search(app):
             },
             "canonical_to_aliases": {
                 "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
-            },
-            "folder_related": {
-                "Neal Morse": {"Neal Morse & The Resonance"},
-                "Neal Morse & The Resonance": {"Neal Morse"},
             },
         },
         selected_artist_family_projections={
@@ -1209,7 +1201,6 @@ def test_build_view_payload_search_sidebar_stays_limited_to_artist_name_matches(
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?q=Neal"))
@@ -1249,10 +1240,6 @@ def test_build_view_payload_scopes_content_matched_artist_without_narrowing_arti
     relation_views = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Neal Morse": {"Transatlantic"},
-            "Transatlantic": {"Neal Morse"},
-        },
     }
     selected_artist_family_projections = {
         "Neal Morse": {
@@ -1340,7 +1327,6 @@ def test_build_view_payload_merges_case_only_variants_for_shared_artist_groups(a
                 "Mono": ["Mono", "MONO"],
                 "A.A. Williams": ["A.A. Williams"],
             },
-            "folder_related": {},
         },
     )
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data"))
@@ -1378,7 +1364,6 @@ def test_build_view_payload_merges_case_only_solo_artist_variants_even_when_rela
         {
             "alias_to_canonical": {},
             "canonical_to_aliases": {},
-            "folder_related": {},
         },
     )
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?artist=Mono"))
@@ -1414,7 +1399,6 @@ def test_build_view_payload_merges_shared_artist_punctuation_variants_even_when_
         {
             "alias_to_canonical": {},
             "canonical_to_aliases": {},
-            "folder_related": {},
         },
     )
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data"))
@@ -1452,10 +1436,6 @@ def test_build_view_payload_all_artists_request_keeps_search_wide_view_active(ap
             },
             "canonical_to_aliases": {
                 "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
-            },
-            "folder_related": {
-                "Neal Morse": {"Neal Morse & The Resonance"},
-                "Neal Morse & The Resonance": {"Neal Morse"},
             },
         },
         selected_artist_family_projections={},
@@ -1505,10 +1485,6 @@ def test_build_view_payload_selected_artist_exposes_alias_family_groups(app):
             "canonical_to_aliases": {
                 "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
                 "Morse Portnoy George": ["Morse Portnoy George"],
-            },
-            "folder_related": {
-                "Neal Morse": {"Morse Portnoy George"},
-                "Morse Portnoy George": {"Neal Morse"},
             },
         },
         selected_artist_family_projections={
@@ -1563,9 +1539,6 @@ def test_build_view_payload_related_artist_filter_can_show_only_alias_family_gro
             },
             "canonical_to_aliases": {
                 "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
-            },
-            "folder_related": {
-                "Neal Morse": set(),
             },
         },
         selected_artist_family_projections={},
@@ -1623,9 +1596,6 @@ def test_build_view_payload_preserves_query_and_family_filter_contract(app, monk
             },
             "canonical_to_aliases": {
                 "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
-            },
-            "folder_related": {
-                "Neal Morse": set(),
             },
         },
         selected_artist_family_projections={},
@@ -1688,7 +1658,6 @@ def test_build_view_payload_service_keeps_read_side_contract(app):
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -1899,7 +1868,6 @@ def test_build_view_payload_home_surface_exposes_explicit_top_level_surface_cont
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?surface=home"))
@@ -2015,7 +1983,6 @@ def test_build_home_payload_tolerates_dict_album_entries_for_bootstrap_compatibi
     st["relation_views"] = {
         "alias_to_canonical": {"Broadcast": "Broadcast"},
         "canonical_to_aliases": {"Broadcast": ["Broadcast"]},
-        "folder_related": {},
     }
 
     payload = build_home_payload(app=app, query_args=_query_args_from_url("/"))
@@ -2053,7 +2020,6 @@ def test_build_home_payload_keeps_sidebar_compilation_grouping_without_reusing_r
             "Neal Morse": ["Neal Morse"],
             "Mike Portnoy": ["Mike Portnoy"],
         },
-        "folder_related": {},
     }
 
     payload = build_home_payload(app=app, query_args=_query_args_from_url("/"))
@@ -2073,7 +2039,6 @@ def test_build_view_payload_service_carries_people_query_shell_state(app):
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(
@@ -2152,7 +2117,6 @@ def test_build_view_payload_service_projects_album_note_overlay_and_shared_note_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -2247,7 +2211,6 @@ def test_build_view_payload_service_keeps_root_artist_groups_lean_without_album_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -2296,7 +2259,6 @@ def test_build_view_payload_service_rehydrates_selected_artist_album_note_seams_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -2348,7 +2310,6 @@ def test_build_view_payload_service_refreshes_selected_artist_album_note_seams_a
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -2414,7 +2375,6 @@ def test_build_view_payload_service_keeps_public_safe_query_selected_cache_free_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     build_view_payload(app=app, public_safe=True, query_args=_query_args_from_url("/view-data?q=mono&artist=Mono"))
@@ -2449,7 +2409,6 @@ def test_build_view_payload_service_hides_artist_popularity_when_crowd_opinion_i
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": False,
@@ -2523,7 +2482,6 @@ def test_build_view_payload_root_cache_respects_viewer_opinion_preference_change
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -2593,7 +2551,6 @@ def test_build_view_payload_query_selected_artist_cache_respects_viewer_opinion_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -2647,7 +2604,6 @@ def test_build_view_payload_service_omits_playback_context_for_remote_only_selec
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?artist=Mono"))
@@ -2678,7 +2634,6 @@ def test_build_view_payload_service_exposes_structured_search_filters_in_view_an
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url(
@@ -2719,7 +2674,6 @@ def test_build_view_payload_service_exposes_resolved_gallery_display_contract(ap
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(
@@ -2849,7 +2803,6 @@ def test_build_view_payload_album_previews_expose_gallery_list_block_summary(app
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -3074,7 +3027,6 @@ def test_build_view_payload_service_can_strip_private_album_preference_overlays_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["viewer_opinion_preferences"] = {
         "show_crowd_opinion": True,
@@ -3154,7 +3106,6 @@ def test_build_view_payload_service_exposes_shared_search_filter_contract(app):
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?q=post-rock"))
@@ -3251,7 +3202,6 @@ def test_build_view_payload_service_exposes_shared_search_query_contract(app):
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?q=post-rock"))
@@ -3429,7 +3379,6 @@ def test_build_view_payload_selected_artist_can_omit_sidebar_when_client_keeps_e
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {"Mono": set()},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?artist=Mono&omit_sidebar=1"))
@@ -3446,7 +3395,6 @@ def test_build_view_payload_playlist_surface_uses_playlist_sidebar_and_shared_pl
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["playlists"] = [
         {
@@ -3691,7 +3639,6 @@ def test_build_view_payload_service_exposes_local_tree_submode_without_changing_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?surface=albums&tree_mode=subtle_genres"))
@@ -3712,7 +3659,6 @@ def test_build_view_payload_playlist_surface_filters_index_by_playlist_name(app)
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["playlists"] = [
         {
@@ -3777,7 +3723,6 @@ def test_build_view_payload_playlist_surface_keeps_index_shell_for_unknown_playl
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["playlists"] = [
         {
@@ -3806,7 +3751,6 @@ def test_build_view_payload_playlist_surface_strips_private_track_preferences_fo
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["playlists"] = [
         {
@@ -3869,7 +3813,6 @@ def test_build_view_payload_playlist_surface_keeps_detail_filtering_scoped_to_qu
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["playlists"] = [
         {
@@ -3984,7 +3927,6 @@ def test_build_view_payload_playlist_surface_escapes_backslash_quote_filter_valu
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["playlists"] = [
         {
@@ -4025,7 +3967,6 @@ def test_build_view_payload_playlist_surface_fails_closed_for_malformed_track_qu
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     st["playlists"] = [
         {
@@ -4116,7 +4057,6 @@ def test_build_view_payload_service_merges_punctuation_variant_gallery_groups_wi
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data"))
@@ -4221,7 +4161,6 @@ def test_build_view_payload_service_exposes_root_provenance_and_filters_visible_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?category=new_arrivals"))
@@ -4268,7 +4207,6 @@ def test_build_view_payload_service_filters_non_album_entries_by_visible_categor
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?gallery_scope=new_arrivals"))
@@ -4318,10 +4256,6 @@ def test_build_view_payload_service_keeps_new_arrivals_scope_out_of_primary_and_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
 
     payload = build_view_payload(
@@ -4392,10 +4326,6 @@ def test_build_view_payload_selected_artist_category_filter_hides_root_invisible
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?artist=Broadcast&category=main_library"))
@@ -4455,10 +4385,6 @@ def test_build_view_payload_category_filter_clears_selected_artist_without_visib
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?artist=Broadcast&category=main_library"))
@@ -4510,7 +4436,6 @@ def test_build_view_payload_caches_casefold_alias_views_between_requests(app, mo
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     enrich_calls = 0
@@ -4568,7 +4493,6 @@ def test_build_view_payload_reuses_persisted_alias_views_without_rebuilding_arti
     st["relation_views"] = {
         "alias_to_canonical": {"Mono": "Mono", "MONO": "Mono"},
         "canonical_to_aliases": {"Mono": ["Mono", "MONO"]},
-        "folder_related": {},
     }
 
     def fail_if_rebuilt(*args, **kwargs):
@@ -4602,7 +4526,6 @@ def test_resolve_casefold_relation_views_threads_explicit_config_into_alias_rebu
         "relation_views": {
             "alias_to_canonical": {},
             "canonical_to_aliases": {},
-            "folder_related": {},
         }
     }
     rebuild_calls: list[object] = []
@@ -4668,7 +4591,6 @@ def test_build_view_payload_caches_search_buckets_between_same_query_requests(ap
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     search_bucket_calls = 0
@@ -4742,7 +4664,6 @@ def test_build_view_payload_only_precomputes_the_selected_search_artist(app, mon
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
     precomputed_artists = []
 
@@ -4800,7 +4721,6 @@ def test_build_view_payload_caches_root_browse_groups_between_requests(app, monk
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     root_group_calls = 0
@@ -4857,7 +4777,6 @@ def test_build_view_payload_sidebar_tier_skips_root_group_build_and_returns_full
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {"Mono": set()},
     }
 
     def fail_if_root_groups_built(*args, **kwargs):
@@ -4898,7 +4817,6 @@ def test_build_view_payload_root_all_artists_count_uses_sidebar_total(app, monke
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     monkeypatch.setattr(
@@ -4951,7 +4869,6 @@ def test_build_view_payload_root_all_artists_count_survives_omit_sidebar_refresh
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     monkeypatch.setattr(
@@ -5008,10 +4925,6 @@ def test_build_view_payload_selected_artist_sidebar_cache_does_not_poison_root_b
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "3": {"Emerson Lake & Palmer"},
-            "Emerson Lake & Palmer": {"3"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"3": ["Emerson Lake & Palmer"]})
 
@@ -5059,10 +4972,6 @@ def test_build_view_payload_selected_artist_reuses_cached_root_groups_before_res
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "3": {"Emerson Lake & Palmer"},
-            "Emerson Lake & Palmer": {"3"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"3": ["Emerson Lake & Palmer"]})
 
@@ -5116,10 +5025,6 @@ def test_build_view_payload_selected_artist_family_display_chronological_flatten
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"World's End Girlfriend"},
-            "World's End Girlfriend": {"Mono"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Mono": ["World's End Girlfriend"]})
 
@@ -5181,10 +5086,6 @@ def test_build_view_payload_selected_artist_family_display_chronological_reuses_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "3": {"Emerson Lake & Palmer"},
-            "Emerson Lake & Palmer": {"3"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"3": ["Emerson Lake & Palmer"]})
 
@@ -5239,10 +5140,6 @@ def test_build_view_payload_selected_artist_related_filter_chronological_reuses_
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
@@ -5304,10 +5201,6 @@ def test_build_view_payload_query_selected_artist_related_filter_chronological_r
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5378,10 +5271,6 @@ def test_build_view_payload_query_selected_artist_primary_filter_chronological_r
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5469,10 +5358,6 @@ def test_build_view_payload_query_selected_artist_primary_filter_chronological_r
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5548,10 +5433,6 @@ def test_build_view_payload_query_selected_artist_related_filter_chronological_w
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5624,10 +5505,6 @@ def test_build_view_payload_query_selected_artist_direct_chronological_keeps_pri
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5706,10 +5583,6 @@ def test_build_view_payload_query_selected_artist_same_query_chronological_reuse
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5788,11 +5661,6 @@ def test_build_view_payload_selected_artist_strictly_filters_related_artist_valu
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-            "Cibo Matto": set(),
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5844,11 +5712,6 @@ def test_build_view_payload_selected_artist_primary_filter_with_no_surviving_rel
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-            "Cibo Matto": set(),
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5902,11 +5765,6 @@ def test_build_view_payload_selected_artist_root_browse_clone_fallback_uses_filt
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Broadcast": {"Stereolab"},
-            "Stereolab": {"Broadcast"},
-            "Cibo Matto": set(),
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Broadcast": ["Stereolab"]})
 
@@ -5972,10 +5830,6 @@ def test_build_view_payload_selected_artist_family_display_chronological_keeps_q
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"World's End Girlfriend"},
-            "World's End Girlfriend": {"Mono"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Mono": ["World's End Girlfriend"]})
 
@@ -6021,10 +5875,6 @@ def test_build_view_payload_selected_artist_family_payload_exposes_cluster_filte
         "canonical_to_aliases": {
             "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
             "Morse Portnoy George": ["Morse Portnoy George"],
-        },
-        "folder_related": {
-            "Neal Morse": {"Morse Portnoy George"},
-            "Morse Portnoy George": {"Neal Morse"},
         },
     }
     monkeypatch.setattr(
@@ -6129,10 +5979,6 @@ def test_build_view_payload_selected_artist_exposes_listen_through_scope_candida
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"World's End Girlfriend"},
-            "World's End Girlfriend": {"Mono"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Mono": ["World's End Girlfriend"]})
 
@@ -6205,9 +6051,6 @@ def test_build_view_payload_selected_artist_prefers_persisted_artist_family_proj
             "Broadcast": ["Broadcast"],
             "Stereolab": ["Stereolab"],
         },
-        "folder_related": {
-            "Tender Forever": {"Broadcast", "Stereolab"},
-        },
     }
     st["relations_last_built"] = 99.0
 
@@ -6269,9 +6112,6 @@ def test_build_view_payload_selected_artist_ignores_runtime_family_when_projecti
         "canonical_to_aliases": {
             "Tender Forever": ["Tender Forever"],
             "Broadcast": ["Broadcast"],
-        },
-        "folder_related": {
-            "Tender Forever": {"Broadcast"},
         },
     }
     st["relations_last_built"] = 200.0
@@ -6336,10 +6176,6 @@ def test_build_view_payload_selected_artist_does_not_sync_or_fallback_when_proje
             "Neal Morse": ["Neal Morse"],
             "Neal Morse & The Resonance": ["Neal Morse & The Resonance"],
         },
-        "folder_related": {
-            "Neal Morse": {"Neal Morse & The Resonance"},
-            "Neal Morse & The Resonance": {"Neal Morse"},
-        },
     }
     st["relations_last_built"] = 999.0
 
@@ -6397,7 +6233,6 @@ def test_build_view_payload_query_selected_artist_does_not_refresh_relation_view
             "Neal Morse": ["Neal Morse"],
             "Neal Morse & The Resonance": ["Neal Morse & The Resonance"],
         },
-        "folder_related": {"Other Artist": {"Guest Artist"}},
     }
     st["relations_last_built"] = 10.0
 
@@ -6447,10 +6282,6 @@ def test_build_view_payload_selected_artist_groups_expose_section_ready_compatib
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"World's End Girlfriend"},
-            "World's End Girlfriend": {"Mono"},
-        },
     }
     _seed_selected_artist_family_projection_map(app, {"Mono": ["World's End Girlfriend"]})
 
@@ -6506,10 +6337,6 @@ def test_build_view_payload_selected_artist_artist_page_gallery_payload_reuses_t
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"World's End Girlfriend"},
-            "World's End Girlfriend": {"Mono"},
-        },
     }
 
     payload = build_view_payload(app=app, query_args=_query_args_from_url("/view-data?artist=Mono&family_display=chronological"))
@@ -6600,31 +6427,30 @@ def test_build_view_payload_repeated_family_tree_selection_stays_under_expected_
             year=1990 + (index % 30),
         ))
 
-    related_family = {"Neal Morse", *family_artists}
+    whole_family = ["Neal Morse", *family_artists]
+    _seed_selected_artist_family_projection_map(app, {
+        artist: [relative for relative in whole_family if relative != artist] for artist in whole_family
+    })
     st["albums"] = albums
     st["file_cache"] = {}
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            artist: set(related_family - {artist})
-            for artist in related_family
-        },
     }
 
     warm_url = f"/view-data?q={quote_plus('Neal Morse')}&artist={quote_plus('Neal Morse')}"
     warm_payload = build_view_payload(app=app, query_args=_query_args_from_url(warm_url))
 
-    measured_artists = ["Neal Morse", "Cosmic Cathedral", "Transatlantic", "Mike Portnoy"] * 2
     elapsed_ms = []
-    for artist in measured_artists:
-        request_url = f"/view-data?q={quote_plus('Neal Morse')}&artist={quote_plus(artist)}"
+    # The search finds only the artist it names; each request opens another search, so none reads a cached page.
+    for query in ["Neal Morse", "Neal", "Morse", "Neal M", "Neal Mo", "Neal Mor", "Neal Mors", "Mors"]:
+        request_url = f"/view-data?q={quote_plus(query)}&artist={quote_plus('Neal Morse')}"
         started_at = time.perf_counter()
         payload = build_view_payload(app=app, query_args=_query_args_from_url(request_url))
         elapsed_ms.append((time.perf_counter() - started_at) * 1000)
-        assert payload["query"] == "Neal Morse"
-        assert payload["selected_artist"] == artist
-        assert payload["artist_groups"]
+        assert payload["query"] == query
+        assert payload["selected_artist"] == "Neal Morse"
+        assert [group["artist"] for group in payload["family_artist_groups"]] == family_artists
 
     assert warm_payload["selected_artist"] == "Neal Morse"
     representative_warm_response_ms = sorted(elapsed_ms)[len(elapsed_ms) // 2]
@@ -6686,10 +6512,6 @@ def test_build_view_payload_logs_selected_artist_timing_breakdown(app, monkeypat
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"World's End Girlfriend"},
-            "World's End Girlfriend": {"Mono"},
-        },
     }
 
     monkeypatch.setattr(view_payloads_module, "log_app_event", capture_log_event)
@@ -6738,7 +6560,6 @@ def test_build_view_payload_caches_non_album_path_resolution_between_selected_ar
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {"Mono": set()},
     }
 
     non_album_candidate_build_calls = 0
@@ -6814,11 +6635,6 @@ def test_build_view_payload_prefers_persisted_artist_family_projection_without_s
         "artists": ["Mono", "Broadcast", "Stereolab"],
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"Broadcast", "Stereolab"},
-            "Broadcast": {"Mono"},
-            "Stereolab": {"Mono"},
-        },
     }
     st["relations_last_built"] = 999.0
 
@@ -6942,7 +6758,6 @@ def test_build_view_payload_shapes_non_album_paths_without_probing_them(app, mon
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {},
     }
 
     matching_exists_calls = []
@@ -7036,10 +6851,6 @@ def test_build_view_payload_scopes_non_album_tracks_to_selected_artist_family(ap
     st["relation_views"] = {
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
-        "folder_related": {
-            "Mono": {"Broadcast"},
-            "Broadcast": {"Mono"},
-        },
     }
     monkeypatch.setattr(
         view_payloads_module,

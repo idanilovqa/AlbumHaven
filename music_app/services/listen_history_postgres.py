@@ -11,6 +11,7 @@ from typing import Any
 from music_app.services import foobar_track_numbers
 from music_app.services.lastfm_track_numbers import track_numbers_sql
 from music_app.services.postgres_connections import leased_connection as _leased_connection
+from music_app.services.saved_lists import FORGET_COVERS_OF_PLAYED, forget_covers
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
     import psycopg
@@ -191,6 +192,8 @@ class PostgresListenHistoryAdapter:
             metadata = dict(row['metadata'] or {})
             metadata['source_payload'] = item
             connection.execute('update integration.listen_history set metadata=%s,scrobble_status=%s where id=%s and account_id=%s and library_id=%s', (_jsonb(metadata), _scrobble_status(item), row['id'], account_id, library_id))
+            if row['track_id'] and _scrobble_status(item) == 'scrobbled':
+                forget_covers(connection, account_id, [row['track_id']])
             return item
 
     def scrobble_status_counts(self, *, account_id: int, library_id: int) -> dict[str, int]:
@@ -299,18 +302,22 @@ def lock_pending_entries(connection: Any, pending: list[PendingListenEntry]) -> 
 
 
 def write_listen_entries(connection: Any, entries: list[PendingListenEntry]) -> None:
-    """Stores each listen's full entry and scrobble status in one statement on the caller's connection."""
+    """Stores each listen's full entry and scrobble status in one statement on the caller's connection. An Album Top
+    chooses its covers anew after a counted play of its albums."""
     if not entries:
         return
     connection.execute(
-        """update integration.listen_history as history
-           set metadata = jsonb_set(coalesce(history.metadata, '{}'::jsonb), '{source_payload}', item.entry),
+        f"""with written as (update integration.listen_history as history
+           set metadata = jsonb_set(coalesce(history.metadata, '{{}}'::jsonb), '{{source_payload}}', item.entry),
                scrobble_status = item.scrobble_status
            from jsonb_to_recordset(%s::jsonb)
              as item(row_id bigint, account_id bigint, library_id bigint, entry jsonb, scrobble_status text)
            where history.id = item.row_id
              and history.account_id = item.account_id
-             and history.library_id = item.library_id""",
+             and history.library_id = item.library_id
+             returning history.track_id, history.account_id, history.scrobble_status),
+           played as (select distinct track_id, account_id from written where scrobble_status = 'scrobbled')
+           {FORGET_COVERS_OF_PLAYED}""",
         (_jsonb([
             {
                 "row_id": item.row_id,

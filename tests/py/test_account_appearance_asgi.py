@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
+from fastapi.routing import iter_route_contexts
 from starlette.requests import Request
 
 from music_app.services.auth_session_csrf import issue_session_csrf
@@ -30,6 +31,7 @@ EXTENDED_DEFAULTS = {
     "album_playing_row_animation": "enabled",
     "library_source_indicators": {"card_colors": False, "hover_outline_colors": True, "icons": True},
     "album_art_quality_alert": "enabled", "album_track_table_edge": "enabled",
+    "excluded_transliteration_languages": [],
     "alert_family": "ember",
 }
 CUSTOM = {"main_surface_color": "#12ABCD", "panel_background_color": "#FE019A"}
@@ -565,7 +567,7 @@ def test_production_app_registers_each_appearance_method_once():
     app = create_asgi_app()
     registrations = [
         (method, route.path)
-        for route in app.routes
+        for route in iter_route_contexts(app.routes)
         if getattr(route, "path", None) == "/account/appearance"
         for method in getattr(route, "methods", set())
     ]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextlib import nullcontext
+from functools import partial
 import hashlib
 
 import logging
@@ -11,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from config import Config
+from music_app.services import cover_artist_site
 from music_app.services import cover_provider_apple
 from music_app.services import cover_provider_cache
 from music_app.services import cover_provider_deezer
@@ -24,6 +26,7 @@ from music_app.services import music_identity_matching
 # Provider searches log per query, candidate and probe: application log only,
 # never a log-history write (one database connection each).
 from music_app.services.app_logging import log_app_message_event as log_provider_event
+from music_app.services.cover_known_album import KnownAlbum
 from music_app.services.cover_provider_candidates import CoverCandidate, normalize_remote_image_url
 from music_app.services.cover_provider_deadline import (
     AutomaticCoverDeadlineExceeded,
@@ -201,12 +204,20 @@ def _measure_probe_image(raw_bytes: bytes) -> tuple[int, int, float] | None:
 
 
 def probe_candidate_metrics(url: str, *, user_agent: str, service: str, context: str) -> dict[str, object] | None:
-    raw_bytes = http_get_bytes(
-        url,
-        user_agent=user_agent,
-        service=service,
-        context=context,
-    )
+    if service == "artist_website":
+        # An address a web page named: read by the reader that keeps out of this server's own network and stops at
+        # the largest image a cover may be.
+        from music_app.services.cover_remote_image_downloads import fetch_remote_image
+
+        raw_bytes = fetch_remote_image(url, user_agent=user_agent, service=service, context=context).payload \
+            if url.startswith("https://") else None
+    else:
+        raw_bytes = http_get_bytes(
+            url,
+            user_agent=user_agent,
+            service=service,
+            context=context,
+        )
     if not raw_bytes:
         return None
     measurement = _measure_probe_image(raw_bytes)
@@ -490,6 +501,8 @@ def search_apple_candidates(
     *,
     allow_web_fallback: bool = True,
     should_cancel: Callable[[], bool] | None = None,
+    build_query_variants: Callable[..., list] = cover_provider_matching.build_query_variants,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_apple.search_apple_candidates(
         artist,
@@ -499,8 +512,8 @@ def search_apple_candidates(
         user_agent,
         allow_web_fallback=allow_web_fallback,
         should_cancel=should_cancel,
-        build_query_variants=cover_provider_matching.build_query_variants,
-        match_score=cover_provider_matching.match_score,
+        build_query_variants=build_query_variants,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         similarity=cover_provider_matching.similarity,
         probe_candidate_metrics=probe_candidate_metrics,
@@ -522,6 +535,9 @@ def search_deezer_candidates(
     edition: str | None,
     year: int | None,
     user_agent: str,
+    *,
+    build_query_variants: Callable[..., list] = cover_provider_matching.build_query_variants,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_deezer.search_deezer_cover_candidates(
         artist,
@@ -530,8 +546,8 @@ def search_deezer_candidates(
         year,
         user_agent,
         http_get_json=http_get_json,
-        build_query_variants=cover_provider_matching.build_query_variants,
-        match_score=cover_provider_matching.match_score,
+        build_query_variants=build_query_variants,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         probe_match_candidates=probe_match_candidates,
         dedupe_candidates=cover_provider_matching.dedupe_candidates,
@@ -554,6 +570,7 @@ def search_youtube_music_candidates(
     build_query_variants=None,
     automatic: bool = False,
     max_queries: int | None = None,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     client_context = (
         cover_provider_youtube_music.automatic_youtube_music_client()
@@ -573,7 +590,7 @@ def search_youtube_music_candidates(
             build_query_variants=build_query_variants or cover_provider_matching.build_query_variants,
             automatic=automatic,
             max_queries=max_queries,
-            match_score=cover_provider_matching.match_score,
+            match_score=match_score,
             parse_year=cover_provider_matching.parse_year,
             probe_match_candidates=probe_match_candidates,
             dedupe_candidates=cover_provider_matching.dedupe_candidates,
@@ -629,6 +646,7 @@ def spotify_collect_album_matches(
     year: int | None,
     enforce_year: bool,
     query_mode: str,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> tuple[list[tuple[float, str, dict]], list[dict]]:
     return cover_provider_spotify.spotify_collect_album_matches(
         query_text,
@@ -640,7 +658,7 @@ def spotify_collect_album_matches(
         query_mode=query_mode,
         config=Config,
         api_get=spotify_api_get,
-        match_score=cover_provider_matching.match_score,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         log_event=log_provider_event,
     )
@@ -655,6 +673,7 @@ def spotify_collect_artist_album_matches(
     year: int | None,
     enforce_year: bool,
     query_mode: str,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> tuple[list[tuple[float, str, dict]], list[dict]]:
     return cover_provider_spotify.spotify_collect_artist_album_matches(
         query_artist,
@@ -667,7 +686,7 @@ def spotify_collect_artist_album_matches(
         config=Config,
         api_get=spotify_api_get,
         similarity=cover_provider_matching.similarity,
-        match_score=cover_provider_matching.match_score,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         log_event=log_provider_event,
     )
@@ -679,6 +698,9 @@ def search_spotify_candidates(
     edition: str | None,
     year: int | None,
     user_agent: str,
+    *,
+    build_query_variants: Callable[..., list] = cover_provider_matching.build_query_variants,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_spotify.search_spotify_candidates(
         artist,
@@ -691,9 +713,9 @@ def search_spotify_candidates(
         reset_rate_limit_state=cover_provider_spotify.reset_spotify_rate_limit_state,
         rate_limited=cover_provider_spotify.spotify_rate_limited,
         search_timed_out=cover_provider_spotify.spotify_search_timed_out,
-        build_query_variants=cover_provider_matching.build_query_variants,
-        collect_album_matches=spotify_collect_album_matches,
-        collect_artist_album_matches=spotify_collect_artist_album_matches,
+        build_query_variants=build_query_variants,
+        collect_album_matches=partial(spotify_collect_album_matches, match_score=match_score),
+        collect_artist_album_matches=partial(spotify_collect_artist_album_matches, match_score=match_score),
         probe_match_candidates=probe_match_candidates,
         dedupe_cover_candidates=cover_provider_matching.dedupe_candidates,
         log_event=log_provider_event,
@@ -729,6 +751,8 @@ def search_genius_candidates(
     edition: str | None,
     year: int | None,
     user_agent: str,
+    *,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_fallback_web.search_genius_candidates(
         artist,
@@ -737,7 +761,7 @@ def search_genius_candidates(
         year,
         user_agent,
         http_get_text=http_get_text,
-        match_score=cover_provider_matching.match_score,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         probe_match_candidates=probe_match_candidates,
         dedupe_candidates=cover_provider_matching.dedupe_candidates,
@@ -806,8 +830,20 @@ def fetch_musicbrainz_bandcamp_context(
     user_agent: str,
     *,
     should_cancel: Callable[[], bool] | None = None,
-) -> dict[str, list[str]]:
-    return cover_provider_musicbrainz_caa.fetch_musicbrainz_bandcamp_context(
+    known: KnownAlbum | None = None,
+    look_on_site: bool = True,
+) -> dict[str, object]:
+    """Where the album's artist is on Bandcamp, by what is stored: MusicBrainz's links, those of its Discogs artist, and
+    last (``look_on_site``) the artist's own website."""
+    from music_app.services import cover_provider_discogs
+
+    def discogs_artist_urls(artist_id: str) -> list[str] | None:
+        if not cover_provider_discogs.discogs_auth_headers(config=Config):
+            return []
+        payload = discogs_api_get_json(f"/artists/{artist_id}", user_agent, context=f"bandcamp-discogs-artist:{artist_id}")
+        return None if payload is None else [str(url) for url in payload.get("urls") or []]
+
+    context = cover_provider_musicbrainz_caa.fetch_musicbrainz_bandcamp_context(
         artist,
         album,
         edition,
@@ -821,7 +857,15 @@ def fetch_musicbrainz_bandcamp_context(
         http_get_json=http_get_json,
         log_event=log_provider_event,
         should_cancel=should_cancel,
+        known=known,
+        discogs_artist_urls=discogs_artist_urls,
     )
+    stopped = should_cancel if callable(should_cancel) else lambda: False
+    if look_on_site and context["site_urls"] and not context["artist_account_urls"] and not context["label_account_urls"] and not stopped():
+        found = cover_artist_site.look(context["site_urls"][0], album, artist, year, should_stop=stopped)
+        context["artist_account_urls"] = list(found.bandcamp)
+        context["unanswered"] = context.get("unanswered", False) or found.unread
+    return context
 
 
 def search_cover_art_archive_candidates(

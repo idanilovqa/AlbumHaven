@@ -36,10 +36,10 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 165],
-  ['cover-providers', 74],
-  ['metadata-mutations', 64],
-  ['playback-utilities', 122],
+  ['gallery-search-visual', 176],
+  ['cover-providers', 76],
+  ['metadata-mutations', 118],
+  ['playback-utilities', 140],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -64,12 +64,12 @@ function writesReport(writes = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
 }
 
-// What functional-golden-image.py backfills reports: both one-time backfills complete, the seeded tracks
+// What functional-golden-image.py backfills reports: every one-time backfill complete, the seeded tracks
 // without a file as the fixture marks them.
 function backfillsReport(state = {}) {
   const report = {
     golden_image: 'backfills', complete: true, file_identity: 'completed', folder_file_counts: true,
-    missing_track_files: 0, ...state,
+    empty_album_retirement: true, missing_track_files: 0, ...state,
   };
   return { status: 0, signal: null, stdout: `${JSON.stringify(report)}\n` };
 }
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 425 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds every counted case, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 425 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 425);
+  assert.equal(cases.length, require('../../scripts/ci/validate-functional-shards.cjs').FUNCTIONAL_CASE_COUNT);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -643,8 +643,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 62;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 64);
+  const invocationCount = 116;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 118);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -883,7 +883,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 64);
+  assert.equal(waveByCase.size, 118);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -955,20 +955,21 @@ validatorTest('cover baseline-sensitive cases use separate app processes after o
     "FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search",
     "FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder",
     "FTC-COVERS-043 differently tagged CD siblings expose only their own local cover",
+    "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
     "SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files",
   ]);
   const isolatedInvocations = waves.flatMap((wave) => wave.invocations).filter(
     (invocation) => invocation.baselineMode === 'isolated-app-process',
   );
 
-  assert.equal(isolatedInvocations.length, 11);
+  assert.equal(isolatedInvocations.length, 12);
   assert.deepEqual(
     new Set(isolatedInvocations.flatMap((invocation) => invocation.cases.map(({ case: name }) => name))),
     expectedCases,
   );
   assert.deepEqual(
     isolatedInvocations.map((invocation) => invocation.cases.length),
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
   );
   const secondWaveInvocations = waves
     .filter((wave) => wave.wave === 2)
@@ -987,6 +988,7 @@ validatorTest('cover baseline-sensitive cases use separate app processes after o
       "FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search",
       "FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder",
       "FTC-COVERS-043 differently tagged CD siblings expose only their own local cover",
+      "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
       "SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files",
     ].sort(),
   );
@@ -1011,7 +1013,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 80);
+  assert.equal(sharedReaderNames.length, 82);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [
@@ -1106,7 +1108,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page',
       'FTC-PLAYBACK-TAKEOVER-004 after a playing browser closes without a word, the first press in another browser plays the song and never stops it',
       'FTC-SETTINGS-H04 Period includes complete local dates across skipped midnight',
-      'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import',
+      'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help lead to an import that names a missing song',
       'FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved editors',
       'FTC-TAGS-024 completes a verified Album and Exception intent during app restart',
       'FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload',
@@ -1135,6 +1137,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     [
       'FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek to the middle in the browser as their own audio',
       'FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place',
+      'FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place',
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
@@ -1157,6 +1160,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tags and lengths, and both formats play',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
       'FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library',
+      'FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
@@ -1280,13 +1284,23 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   const validator = loadValidator();
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
-  const sourceShard = planLanes()[0];
-  const readOnlyCases = sourceShard.invocations
+  // The readers of the started image, by the runner's own rule (startsSettled): a first-start case and a case
+  // with a fixture of its own read another image, whichever lane a plan puts first.
+  const firstStartCases = validator.loadFirstStartCases();
+  const startsOnStartedImage = (lane, invocation, ownedCase) => validator.executionWavesForShard(
+    { ...lane, invocations: [{ config: invocation.config, project: invocation.project, workers: 1, cases: [ownedCase] }] },
+    matrix, new Set(),
+  ).flatMap((wave) => wave.invocations).every((planned) => validator.startsSettled(planned, firstStartCases));
+  const startedReaders = (lane) => lane.invocations
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
-    .filter(({ ownedCase }) => {
+    .filter(({ invocation, ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
-      return row.setupScope === 'suite' && row.stateMode === 'read-only';
-    })
+      // One with an app process of its own never shares an invocation.
+      return row.setupScope === 'suite' && row.stateMode === 'read-only' && !row.appProcessScope
+        && startsOnStartedImage(lane, invocation, ownedCase);
+    });
+  const sourceShard = planLanes().find((lane) => startedReaders(lane).length > 1);
+  const readOnlyCases = startedReaders(sourceShard)
     // Two readers that share one invocation: the same config, project and app environment.
     .filter(({ invocation, ownedCase }, _, readers) => (
       invocation === readers[0].invocation
@@ -1387,13 +1401,14 @@ function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
   expectedFullRescanWrites = [],
-  writeDetail = true, backfills = () => ({}),
+  writeDetail = true, backfills = () => ({}), adjustMatrix,
   playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
   rebuild.setupGroup = 'startup-projection-rebuild';
   rebuild.appProcessOrder = 'before-shared';
+  adjustMatrix?.(matrix);
   if (rowAudit) for (const row of matrix) row.preparationAudit = rowAudit(row);
   shard.invocations[0].cases = shard.invocations[0].cases
     .filter((ownedCase) => ['reads baseline B', 'explicit isolated A', 'mutates baseline A'].includes(ownedCase.case));
@@ -1524,6 +1539,7 @@ validatorTest('a settled start that leaves a backfill unfinished or marks a trac
     { complete: false, file_identity: 'running' },
     { complete: false, file_identity: null },
     { complete: false, folder_file_counts: false },
+    { complete: false, empty_album_retirement: false },
     { missing_track_files: 6083 },
   ]) {
     const { result, calls, output } = runImageVariantShard(validator, {
@@ -2370,6 +2386,29 @@ validatorTest('only the cases whose final result failed are named for the rerun'
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+validatorTest('only an invocation with one case tells it that no case follows on its library', () => {
+  const validator = loadValidator();
+  const runs = [];
+  runImageVariantShard(validator, {
+    // A second reader, so two cases share one app.
+    adjustMatrix(matrix) {
+      const row = matrix.find((candidate) => candidate.case === 'mutates baseline A');
+      Object.assign(row, { stateMode: 'read-only', setupScope: 'suite' });
+      delete row.mutationOwnership;
+    },
+    playwright(args, options) {
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      runs.push({
+        cases: ['explicit isolated A', 'reads baseline B', 'mutates baseline A'].filter((title) => pattern.test(title)),
+        last: options.env.ALBUM_HAVEN_E2E_LAST_CASE,
+      });
+      return { status: 0, signal: null };
+    },
+  });
+  assert.ok(runs.some((run) => run.cases.length === 1) && runs.some((run) => run.cases.length > 1), JSON.stringify(runs));
+  for (const run of runs) assert.equal(run.last, run.cases.length === 1 ? '1' : undefined, run.cases.join(', '));
 });
 
 validatorTest('a failed case reruns once, traced, from its restored media and image', () => {

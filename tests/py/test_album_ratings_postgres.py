@@ -571,3 +571,15 @@ def test_load_account_album_ratings_without_keys_does_not_connect(ratings_module
     )
 
     assert service.load_account_album_ratings([], account_id=31, library_id=22) == {}
+
+
+def test_an_albums_ratings_and_disc_ratings_check_the_owner_context_once(ratings_module):
+    connection = FakeConnection(
+        load_rows=[{"album_key": "a", "rating": 9, "provenance": "manual"}],
+        disc_load_rows=[{"album_key": "a", "disc_key": "2", "rating": 8}],
+    )
+    service = _service(ratings_module, connection)
+
+    assert service.load_album_ratings(["a"], connection=connection) == {"a": {"rating": 9, "provenance": "manual"}}
+    assert service.load_album_disc_ratings(["a"], connection=connection) == {"a": [{"disc_key": "2", "rating": 8}]}
+    assert len(connection.operations) == 3

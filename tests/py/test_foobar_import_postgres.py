@@ -12,10 +12,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from music_app.services import foobar_import, foobar_write_back
+from music_app.services import foobar_import, foobar_write_back, saved_lists
 from music_app.services.foobar_database import read_foobar_folder
 from music_app.services.foobar_statistics import PLAY_TIMES_ID
+from music_app.services.foobar_track_numbers import plays_and_taste
 from music_app.services.lastfm import LastfmScrobble
+from music_app.services.lastfm_track_numbers import plays_of_numbers
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 from tests.py.test_background_jobs_postgres import connect, runtime_url  # noqa: F401 (live fixtures)
@@ -108,6 +110,18 @@ def shown(foobar) -> dict[int, dict]:
     """What a page would show for each song index."""
     plays = foobar_import.combined_track_plays(
         foobar.library.config, foobar.library.account_id, foobar.library.library_id, foobar.paths)
+    # A playlist's page reads the same numbers with its songs.
+    with foobar.library.connect() as connection:
+        library_id = foobar.library.library_id
+        saved = saved_lists.create_list(connection, foobar.library.account_id, library_id, saved_lists.PLAYLIST, "Shown")
+        songs = saved_lists.songs_of_files(connection, library_id, foobar.paths)
+        saved_lists.add_songs(connection, saved, list(songs.values()))
+        for row in saved_lists.read_songs(connection, saved)[0]:
+            found = plays.get(row["path"]) or {}
+            foobars, taste = plays_and_taste(row["reader_foobar"])
+            assert (plays_of_numbers(row["reader_lastfm"]), foobars or None, taste or None) == (
+                found.get("lastfm"), found.get("foobar"), found.get("taste"))
+        connection.rollback()
     return {index: plays[path] for index, path in enumerate(foobar.paths) if path in plays}
 
 

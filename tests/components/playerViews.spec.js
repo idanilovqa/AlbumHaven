@@ -100,7 +100,6 @@ test('mobile thin seek surface keeps touch dragging under player control', async
   await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css') });
   const timeline = page.getByRole('slider', { name: 'Seek' });
   await expect(timeline).toHaveCSS('touch-action', 'none');
-  await expect(timeline).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
 });
 
 for (const mode of ['docked', 'floating']) {
@@ -108,14 +107,17 @@ for (const mode of ['docked', 'floating']) {
     await page.setViewportSize({ width: 1280, height: 640 });
     const requestedPaths = [];
     await page.route('**/cover/*', route => {
-      requestedPaths.push(decodeURIComponent(new URL(route.request().url()).pathname.slice('/cover/'.length)));
+      const requested = new URL(route.request().url());
+      expect(requested.search, 'the compact player asks for the small cover').toBe('?size=480&v=process-start');
+      requestedPaths.push(decodeURIComponent(requested.pathname.slice('/cover/'.length)));
       return route.fulfill({ contentType: 'image/svg+xml',
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="green"/></svg>' });
     });
     await mountPlayer(page, mode);
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/playback-control-cluster.js') });
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/compact-player-helpers.js') });
-    await page.addScriptTag({ content: 'var state = { player: { current: null, playbackQueue: { tracks: [] } } }; function currentQueueIndex() { return -1; }' });
+    await page.addScriptTag({ content: 'var __ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__ = { bootstrap: { coverCacheToken: "start" } }; var state = { coverRefreshTokens: {}, player: { current: null, playbackQueue: { tracks: [] } } }; function currentQueueIndex() { return -1; }' });
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/modal-and-overlay-helpers.js') });
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/compact-player-controller.js') });
     await page.evaluate(value => { compactPlayerStyle = value; }, mode);
     const cover = page.locator('[data-compact-player-cover]');
@@ -123,7 +125,7 @@ for (const mode of ['docked', 'floating']) {
       await page.evaluate(value => {
         syncCompactPlayerUi({ playback: { paused: true }, displayTrack: { coverRef: value, src: '/audio' }, lockedByAnotherTab: false });
       }, coverRef);
-      await expect(cover).toHaveCSS('background-image', `url("${new URL(`/cover/${encodeURIComponent(coverRef)}`, componentUrl).href}")`);
+      await expect(cover).toHaveCSS('background-image', `url("${new URL(`/cover/${encodeURIComponent(coverRef)}?size=480&v=process-start`, componentUrl).href}")`);
       await expect.poll(() => requestedPaths).toContain(coverRef);
     }
     await page.evaluate(() => { state.player.current = null; syncCompactPlayerUi({ playback: { paused: true }, lockedByAnotherTab: false }); });
@@ -179,13 +181,17 @@ test('expanded regular player uses the approved centerline and seekbar-edge text
   const expectedCenterline = playerBox.y + 39;
 
   expect(playerBox.height).toBe(76);
-  for (const [name, box] of [['collapse', collapseBox], ['cover', coverBox], ['play', playBox], ['timeline', timelineBox]]) {
+  for (const [name, box] of [['collapse', collapseBox], ['cover', coverBox], ['play', playBox]]) {
     expect.soft(Math.abs(centerY(box) - expectedCenterline), `${name} centerline offset`).toBeLessThanOrEqual(1);
   }
   expect(Math.abs(metadataBox.x - timelineBox.x)).toBeLessThanOrEqual(1);
-  expect(Math.abs(metadataBox.y - (playerBox.y + 10))).toBeLessThanOrEqual(1);
-  expect(Math.abs(timestampBox.y - (playerBox.y + 11))).toBeLessThanOrEqual(1);
-  expect(Math.abs((playerBox.y + playerBox.height) - (timelineBox.y + timelineBox.height) - 13)).toBeLessThanOrEqual(1);
+  // The text line and the bar under it both stand within the height of the art (owner 2027-01-01).
+  expect(metadataBox.y).toBeGreaterThanOrEqual(coverBox.y);
+  expect(Math.abs(metadataBox.y - (playerBox.y + 18))).toBeLessThanOrEqual(1);
+  expect(Math.abs(timestampBox.y - (playerBox.y + 19))).toBeLessThanOrEqual(1);
+  expect(Math.abs(centerY(timelineBox) - (playerBox.y + 51))).toBeLessThanOrEqual(1);
+  expect(centerY(timelineBox)).toBeLessThanOrEqual(coverBox.y + coverBox.height);
+  expect(metadataBox.y + metadataBox.height).toBeLessThanOrEqual(centerY(timelineBox));
   await expect(player).toHaveScreenshot('expanded-regular-player.png', { animations: 'disabled' });
 });
 

@@ -228,7 +228,7 @@ test('a relations-only run lights step 4 with its progress and marks steps 1-3 n
 test('an ordinary relations refresh keeps counting artists in step 4', async ({ page }) => {
   await mountStatusComponent(page, {
     scan_in_progress: false, covers_in_progress: false, scan_outcome: 'completed',
-    relations_in_progress: true, relations_phase: 'Building artist families', relations_source: 'local',
+    relations_in_progress: true, relations_phase: 'Building artist names', relations_source: 'local',
     relations_processed: 40, relations_total: 120,
   });
 

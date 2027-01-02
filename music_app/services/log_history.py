@@ -21,6 +21,8 @@ class HistoryScope:
     library_id: int
     account_id: int | None = None
     origin_kind: str = 'background'
+    # A repeat of a write that failed before: the caller tells of its failure itself, when there is something new to tell.
+    quiet_failures: bool = False
 
     def __post_init__(self):
         if type(self.library_id) is not int or self.library_id <= 0:
@@ -91,7 +93,7 @@ def _sanitize_text(value):
 _TEXT_FIELDS = frozenset((
     'id', 'action', 'source', 'source_label', 'level', 'message', 'error',
     'artist', 'album', 'title', 'event_type', 'track_number', 'integration',
-    'status', 'failure_stage', 'error_kind',
+    'status', 'failure_stage', 'error_kind', 'undo_ref',
 ))
 _NUMBER_FIELDS = frozenset(('count', 'file_count', 'processed', 'downloaded', 'not_touched', 'not_found', 'failed', 'skipped', 'updated', 'created', 'deleted', 'retry_count', 'elapsed_seconds', 'error_code', 'attempted', 'succeeded', 'pending_before', 'pending_after'))
 _BOOLEAN_FIELDS = frozenset(('retryable',))
@@ -149,6 +151,8 @@ def _normalize_log_history_item(entry):
 def append_log_history(config, entry, *, scope=None):
     if scope is None:
         logging.getLogger(__name__).debug('Operational history event omitted: no trusted library provenance')
+        return []
+    if scope.quiet_failures and entry.get('action') == 'Tag edit failed':
         return []
     return LogHistoryPostgresAdapter(config).append(_normalize_log_history_item(entry), scope=scope)
 

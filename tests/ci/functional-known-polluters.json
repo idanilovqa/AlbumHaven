@@ -170,7 +170,7 @@
       ]
     },
     {
-      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
       "fix": "c",
       "violations": [
         "app.album_ratings:unowned-folder",
@@ -186,7 +186,7 @@
       ]
     },
     {
-      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
       "fix": "f",
       "violations": [
         "app.album_ratings:unowned-folder",
@@ -3232,18 +3232,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
-      "fix": "f",
-      "violations": [
-        "library.gallery_membership_artists:unresolved",
-        "library.gallery_membership_change_log:unresolved",
-        "library.gallery_membership_entries:unresolved",
-        "library.local_artists:unresolved",
-        "library.local_relation_dirty_albums:unresolved",
-        "ops.cover_lookup_tasks:unresolved"
       ]
     },
     {

@@ -65,7 +65,8 @@ def _run(config, intent_id: str, on_settled: OutcomeCallback | None) -> dict[str
     except Exception:
         _LOGGER.exception("Tag edit catch-up failed intent_id=%s", intent_id)
         summary = {"completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 1}
-    settled = bool(summary.get("completed") or summary.get("reconciled_external") or summary.get("rolled_back"))
+    # A file left alone waits for a person: trying again would find it as it is.
+    settled = any(summary.get(end) for end in ("completed", "reconciled_external", "rolled_back", "left_alone"))
     outcome = "settled" if settled else ("busy" if summary.get("busy") else "failed")
     with _LOCK:
         _RUNNING.pop(intent_id, None)

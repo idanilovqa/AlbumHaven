@@ -150,12 +150,14 @@ def write_record_matches(connection: Any, matches: Iterable[tuple[int, int | Non
 
 
 def tracks_by_path(connection: Any, library_id: int, paths: Sequence[str]) -> dict[str, int]:
-    """The library songs of these file paths (read by the paths' own index)."""
+    """The library songs of these file paths, each read by the paths' own index. Joined, as `= any` of thousands of
+    paths leaves that index and takes minutes."""
     return {row["private_path"]: row["track_id"] for row in connection.execute(
         """select files.private_path, files.track_id
-           from library.local_track_files files
+           from unnest(%s::text[]) as sought(path)
+           join library.local_track_files files on files.private_path = sought.path
            join library.local_tracks tracks on tracks.id = files.track_id
-           where files.private_path = any(%s) and tracks.library_id = %s""", (list(paths), library_id))}
+           where tracks.library_id = %s""", (list(paths), library_id))}
 
 
 def every_track_path(connection: Any, library_id: int) -> list[tuple[str, int]]:

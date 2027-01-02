@@ -226,6 +226,34 @@ def test_load_folder_files_skips_unreadable_metadata(tmp_path, monkeypatch):
 
 
 
+def test_a_song_that_goes_while_its_folder_is_read_does_not_stop_the_others(tmp_path, monkeypatch):
+    root = tmp_path / "Library"
+    release = root / "Made-up Album"
+    release.mkdir(parents=True)
+    songs = [release / f"0{number} Song.mp3" for number in (1, 2, 3)]
+    for song in songs:
+        song.write_bytes(b"audio")
+    begun = []
+
+    def read(path, _fields):
+        begun.append(path.name)
+        if path == songs[0].resolve():
+            path.unlink()
+        return {"title": path.stem}
+
+    def number_of(path, _stat):
+        assert path.name not in begun, "the number belongs to the file whose tags are read next"
+        return 1, 100
+
+    monkeypatch.setattr(tag_editor_folder, "read_editable_tag_values", read)
+    monkeypatch.setattr(tag_editor_folder, "file_identity", number_of)
+
+    loaded = tag_editor_folder.load_tag_editor_folder_files(
+        _config(root), str(songs[1]), indexed_paths={str(songs[1])})
+
+    assert [track["title"] for track in loaded["tracks"]] == ["01 Song", "02 Song", "03 Song"]
+
+
 def test_a_disc_folder_loads_every_disc_in_disc_order_whatever_the_folder_names(tmp_path, monkeypatch):
     root = tmp_path / "music"
     album = root / "Artist" / "Album"

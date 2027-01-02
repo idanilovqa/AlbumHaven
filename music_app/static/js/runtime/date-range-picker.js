@@ -15,18 +15,16 @@ function mountDateRangePicker(container) {
     if (restore) trigger.focus();
   };
   const limits = () => ({ min: input.name === 'toDate' ? root.querySelector('[name="fromDate"]').value : '', max: input.name === 'fromDate' ? root.querySelector('[name="toDate"]').value : '' });
-  const position = () => {
-    if (!popup) return;
+  const place = () => {
     const rect = trigger.getBoundingClientRect(), width = Math.min(292, window.innerWidth - 32);
     popup.style.width = `${width}px`;
     popup.style.left = `${Math.max(16, Math.min(rect.left, window.innerWidth - width - 16))}px`;
     const height = popup.getBoundingClientRect().height;
     popup.style.top = `${Math.max(16, rect.bottom + height + 20 <= window.innerHeight ? rect.bottom + 4 : rect.top - height - 4)}px`;
-    syncTriggerAnchor(popup, trigger);
   };
   const render = (key = input.value) => {
     popup.innerHTML = `<div class="calendar-picker__content ui-scrollbar">${buildCalendarMonth({ year: month.getFullYear(), month: month.getMonth(), selected: input.value, ...limits() })}</div>`;
-    position();
+    syncTriggerAnchor(popup, trigger, { place });
     (popup.querySelector(`[data-calendar-date="${key}"]:not(:disabled)`) || popup.querySelector('[data-calendar-date]:not(:disabled)') || popup.querySelector('button')).focus();
   };
   const click = event => {
@@ -62,10 +60,8 @@ function mountDateRangePicker(container) {
   const outside = e => { if (popup && !popup.contains(e.target) && !trigger.contains(e.target)) close(); };
   root.addEventListener('click', click);
   document.addEventListener('pointerdown', outside, true);
-  window.addEventListener('resize', position); window.addEventListener('scroll', position, true);
   return () => {
     close(); root.removeEventListener('click', click); document.removeEventListener('pointerdown', outside, true);
-    window.removeEventListener('resize', position); window.removeEventListener('scroll', position, true);
   };
 }
 

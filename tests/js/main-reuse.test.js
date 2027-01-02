@@ -17,7 +17,7 @@ const SELECTED = ['test_js', 'test_python', 'test_android', 'e2e_functional', 'e
 function selection(overrides = {}) {
   return {
     pipeline_mode: 'full', skip_tests: 'false', change_class: 'full', selected_jobs_json: JSON.stringify(SELECTED),
-    functional_case_count: '425',
+    functional_case_count: '428',
     performance_selection_json: JSON.stringify({ 'scan-library': ['scan-cold'], 'gallery-artwork-diversity': ['gallery-artwork-diversity'] }),
     ...overrides,
   };
@@ -332,8 +332,8 @@ test('the Python, phone and Android unit jobs are reused by their units\' names,
   const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
   const cases = {
     test_python: {
-      names: unitsOf('test_python').map((shard) => `Python Tests: ${shard}/8`),
-      placeholders: ['Python Tests: none/8', 'Python Tests: ${{ matrix.shard }}/8'],
+      names: unitsOf('test_python').map((shard) => `Python Tests: ${shard}/10`),
+      placeholders: ['Python Tests: none/10', 'Python Tests: ${{ matrix.shard }}/10'],
     },
     e2e_mobile: {
       names: ['1', '2', '3'].map((shard) => `E2E: Phone Layout and Feedback: shard ${shard}`),

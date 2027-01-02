@@ -40,7 +40,7 @@ def _remove_owned_folder_counts(connection, owned_root: Path) -> int:
 def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
     owned_root = Path(owned_root).resolve()
     if (
-        owned_root.name not in {"watcher-reconciliation", "watcher-artist-collation-curly", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage", "disc-part-folder-duplicates", "problematic-files-missing-album", "watcher-problematic-live", "watcher-rule-gone", "auto-apply-first-cover", "problematic-files-owner-defects", "cue-structure-boundary", "missing-track-playback", "watcher-cover-shuffle", "watcher-full-size-art", "watcher-saved-covers", "watcher-release-save", "cue-sheet-without-album", "lossless-formats-playback", "lossy-formats-playback", "watcher-viewer-arrows", "watcher-viewer-steps"}
+        owned_root.name not in {"watcher-reconciliation", "watcher-artist-collation-curly", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage", "disc-part-folder-duplicates", "problematic-files-missing-album", "watcher-problematic-live", "watcher-rule-gone", "auto-apply-first-cover", "problematic-files-owner-defects", "cue-structure-boundary", "missing-track-playback", "watcher-cover-shuffle", "watcher-full-size-art", "watcher-saved-covers", "watcher-release-save", "cue-sheet-without-album", "lossless-formats-playback", "lossy-formats-playback", "watcher-viewer-arrows", "watcher-viewer-steps", "damaged-audio-files", "files-missing"}
         or owned_root.parent.name != "cases"
     ):
         raise ValueError("Watcher cleanup requires its exact owned directory.")
@@ -115,6 +115,9 @@ def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
                 raise WatcherCleanupRefused(
                     "album_removal_mismatch", "Watcher fixture removal failed; transaction rolled back.",
                     removed_album_count=result["removed_album_count"] if result else None,
+                    # The two reasons the function keeps an album: a file still active, a root marked unhealthy.
+                    active_file_count=result["active_file_count"] if result else None,
+                    unhealthy_root_count=result["unhealthy_root_count"] if result else None,
                     owned_albums=len(album_ids), locked_album_rows=len(album_keys),
                     owned_files=len(files),
                 )

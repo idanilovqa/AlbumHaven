@@ -104,12 +104,15 @@ def test_existing_row_owners_carry_bounded_saved_selection(owner):
     assert row == before
 
 
-def test_album_detail_owner_preserves_the_same_concrete_selection(monkeypatch):
+def test_album_detail_owner_preserves_the_same_concrete_selection_and_carries_the_stored_type(monkeypatch):
     row = album_row()
     repository = browse.PostgresLibraryBrowseRepository({}, connect=lambda _: pytest.fail("No extra query permitted"))
     monkeypatch.setattr(repository, "_load_album_detail_rows", lambda *args, **kwargs: [deepcopy(row)])
     monkeypatch.setattr(repository, "_attach_duplicate_sources", lambda *args, **kwargs: None)
     monkeypatch.setattr(repository, "_apply_private_album_rating_overlays", lambda *args, **kwargs: None)
+    # The MusicBrainz and Discogs blocks are one keyed read of their own, unrelated to the saved selection.
+    monkeypatch.setattr(browse, "_album_musicbrainz_detail", lambda *args, **kwargs: {
+        "type": {"album_type": "single", "release_key": "album:72", "source": "user"}})
     monkeypatch.setattr(browse, "_album_musicbrainz_artist", lambda *args, **kwargs: None)
     # Main's outside-copy annotation is its own keyed read, unrelated to the saved selection.
     monkeypatch.setattr(browse, "_annotate_album_tracks_with_outside_copies", lambda *args, **kwargs: None)
@@ -120,6 +123,7 @@ def test_album_detail_owner_preserves_the_same_concrete_selection(monkeypatch):
     result = repository._build_album_detail_payload_with_connection(
         "artist::release", client_surface_class="private_web", connection=object())
     assert result["album_id"] == 72
+    assert (result["type_key"], result["release_key"], result["type_chosen"]) == ("single", "album:72", True)
     assert {key: result[key] for key in expected_projection()} == expected_projection()
     assert "PRIVATE_" not in json.dumps(result)
 

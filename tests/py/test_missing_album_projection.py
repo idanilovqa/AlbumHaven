@@ -48,7 +48,7 @@ def _read_on_one_connection_without_the_index(monkeypatch, repository) -> None:
     from music_app.services import library_browse_postgres as browse
 
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: nullcontext(_CONNECTION))
-    monkeypatch.setattr(browse.problematic_index, "listed_as_missing", lambda _repository, _key, _connection: None)
+    monkeypatch.setattr(browse.problematic_index, "listed_as_missing", lambda _repository, _key, _connection, _answer: None)
     monkeypatch.setattr(browse, "_lay_pending_ignored_repairs", lambda rows, _connection: rows)
 
 
@@ -114,7 +114,7 @@ def test_problematic_detail_reaches_missing_projection_after_empty_active_album(
     assert requested_missing_keys == [album_key]
     assert detail["key"] == album_key
     assert detail["detail_loaded"] is True
-    assert detail["problem_reasons"] == ["Album not found"]
+    assert detail["problem_reasons"] == ["Files missing"]
     assert detail["tracks"] == []
     assert not detail.get("open_directory_ref")
 
@@ -138,7 +138,7 @@ def test_problematic_detail_prefers_missing_tombstone_over_same_key_active_album
         lambda album: {
             "key": album["key"],
             "inventory_status": album.get("inventory_status", "active"),
-            "problem_reasons": list(album.get("problem_reasons") or ["Album not found"]),
+            "problem_reasons": list(album.get("problem_reasons") or ["Files missing"]),
         },
     )
 
@@ -147,7 +147,7 @@ def test_problematic_detail_prefers_missing_tombstone_over_same_key_active_album
     assert detail == {
         "key": album_key,
         "inventory_status": "missing",
-        "problem_reasons": ["Album not found"],
+        "problem_reasons": ["Files missing"],
     }
 
 
@@ -263,13 +263,16 @@ def test_missing_album_sql_requires_every_known_file_to_be_stale():
     assert "bool_and" in sql
 
 
-def test_search_loader_keeps_sql_wildcard_escape_semantics_and_alias_scope():
+def test_search_loader_keeps_sql_wildcard_escape_semantics_and_alias_scope(monkeypatch):
+    from music_app.services import library_browse_postgres as browse
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository,
         _root_sidebar_view_state,
     )
+    from tests.py.search_doubles import search_statement_on_a_double
 
     calls = []
+    monkeypatch.setattr(browse, "execute_on_one_plan", search_statement_on_a_double)
 
     class Cursor:
         def fetchall(self):
@@ -391,7 +394,7 @@ def test_missing_album_problem_is_album_level_non_excludable_and_path_free():
     detail = _problematic_album_detail_payload(album)
 
     assert summary is not None
-    assert summary["problem_reasons"] == ["Album not found"]
+    assert summary["problem_reasons"] == ["Files missing"]
     assert summary["inventory_status"] == "missing"
     assert summary.get("track_paths", []) == []
     assert detail is not None
@@ -399,8 +402,8 @@ def test_missing_album_problem_is_album_level_non_excludable_and_path_free():
         {
             "row_key": "transatlantic::smpte-the-roine-stolt-mixes::album-not-found",
             "album_key": "transatlantic::smpte-the-roine-stolt-mixes",
-            "reason": "Album not found",
-            "display_reason": "Album not found",
+            "reason": "Files missing",
+            "display_reason": "Files missing",
             "excludable": False,
         }
     ]

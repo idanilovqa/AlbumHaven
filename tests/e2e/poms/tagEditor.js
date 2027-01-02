@@ -40,9 +40,11 @@ export function measureRepairAlert(alert) {
 }
 
 // Runs in the page. Returns a live list that a read-only observer fills with the message and measurement of each
-// presentation, taken when the alert is visible on its required surface. A function sent to the page travels
-// alone, so its measurement is the body of measureRepairAlert again; a test holds the two to the same text.
-export function inspectRepairAlert(alert, options) {
+// presentation from now on: the alert becomes visible, or a visible alert takes another message (a save's running
+// notice becomes its saved one without closing). An alert that waits for a free place is hidden meanwhile
+// (data-notification-deferred), so its message counts once it is placed, and never when no place is found. A function sent to the page travels alone, so its measurement is
+// the body of measureRepairAlert again; a test holds the two to the same text.
+export function inspectRepairAlert(alert, messageSelector) {
   const measure = () => {
     const bounds = alert.getBoundingClientRect();
     const overlaps = [];
@@ -75,34 +77,30 @@ export function inspectRepairAlert(alert, options) {
       overlaps,
     };
   };
-  const messageSelector = typeof options === 'string' ? options : options.messageSelector;
-  const requiresSurface = typeof options !== 'string' && Boolean(options.surfaceSelector);
-  const surface = !requiresSurface
-    ? null
-    : document.querySelector(options.surfaceSelector);
   const presentations = [];
-  let shown = false;
+  const readShownMessage = () => (alert.classList.contains('is-visible')
+    ? String(alert.querySelector(messageSelector)?.textContent || '').trim()
+    : null);
+  // An alert already on screen belongs to an earlier action, also when it is moved to another place.
+  let shownMessage = readShownMessage();
   const record = () => {
-    const surfaceStyle = surface ? getComputedStyle(surface) : null;
-    const surfaceActive = !requiresSurface || Boolean(surface && (
-      !surface.hidden
-      && surfaceStyle.display !== 'none'
-      && surfaceStyle.visibility !== 'hidden'
-    ));
-    const visible = alert.classList.contains('is-visible') && surfaceActive;
-    if (visible && !shown) {
-      const message = String(alert.querySelector(messageSelector)?.textContent || '').trim();
-      presentations.push({ message, ...measure() });
-    }
-    shown = visible;
+    const message = readShownMessage();
+    if (message === shownMessage) return;
+    const waiting = message !== null && alert.hasAttribute('data-notification-deferred');
+    if (message !== null && !waiting) presentations.push({ message, ...measure() });
+    shownMessage = waiting ? null : message;
   };
   const observer = new MutationObserver(record);
-  observer.observe(alert, { attributes: true, attributeFilter: ['class'] });
-  if (surface) observer.observe(surface, { attributes: true, attributeFilter: ['class', 'hidden', 'style'] });
-  record();
+  observer.observe(alert, { attributes: true, attributeFilter: ['class', 'data-notification-deferred'] });
   // The alert node outlives the delivery, so the caller stops observing once it has read the list.
   presentations.stop = () => observer.disconnect();
   return presentations;
+}
+
+// Runs in the page and only reads. True once the alert is on screen or has closed again: one that took another
+// message stays is-visible while it waits, hidden, for its place.
+export function isRepairAlertPresented(alert) {
+  return alert.hidden || (alert.classList.contains('is-visible') && !alert.hasAttribute('data-notification-deferred'));
 }
 
 // Relative luminance of a computed colour: rgb()/rgba() in 0-255 or color(srgb ...) in 0-1 (color-mix results).
@@ -153,7 +151,9 @@ export class TagEditor extends BasePage {
     this.trackNameInput = this.overlay.locator('input[data-tag-field="title"]');
     this.genreInput = this.overlay.locator('input[data-tag-field="genre"]');
     this.yearInput = this.overlay.locator('input[data-tag-field="year"]');
+    this.albumRatingInput = this.overlay.locator('input[data-tag-field="album_rating"]');
     this.editionInput = this.overlay.locator('input[data-tag-field="edition"]');
+    this.albumRatingInput = this.overlay.locator('input[data-tag-field="album_rating"]');
     this.albumTypeInput = this.overlay.locator('input[data-tag-field="album_type"]');
     this.title = this.overlay.locator('#tag-editor-title');
     this.trackNumberInput = this.overlay.locator('input[data-tag-field="track_number"]');
@@ -208,9 +208,48 @@ export class TagEditor extends BasePage {
     this.repairAlert = page.locator('#repair-alert');
     this.repairAlertMessage = page.locator(this.repairAlertMessageSelector);
     this.repairAlertLogHistory = page.locator(this.repairAlertLogHistorySelector);
+    // The on-page alert inside the repair alert carries its severity (warning, error, success).
+    this.repairAlertSeverity = this.repairAlert.locator('[data-on-page-alert]');
     this.repairAlertDismiss = this.repairAlert.getByRole('button', { name: 'Dismiss repair alert', exact: true });
     // Its own notice: the save's alert keeps its progress (owner, 2026-12-11).
     this.foldUncheckedNotice = page.locator('#toast-layer .toast').filter({ hasText: /fold couldn.t be checked/iu });
+    // A save the server did not answer, kept on the device to be sent again.
+    this.keptSaveNotice = page.locator('#toast-layer .toast').filter({ hasText: /tag edit is kept/iu });
+    // Delivery 2 tag warnings: the glowing fields, the hint under a field, the difference panel and the footer note.
+    this.glowingFields = this.form.locator('.ui-field-warning-glow');
+    this.musicbrainzHints = this.form.locator('.tag-editor-musicbrainz-hint');
+    this.musicbrainzPanel = this.form.locator('[data-tag-editor-musicbrainz-panel]');
+    this.musicbrainzPanelLines = this.musicbrainzPanel.locator('.musicbrainz-differs-list > li');
+    this.musicbrainzNote = this.overlay.locator('#tag-editor-musicbrainz-note');
+    // The confirm dialog in its MusicBrainz form (rows 7–8), named by its own title.
+    this.musicbrainzConfirmDialog = this.confirmOverlay.getByRole('dialog', {
+      name: 'This edit no longer matches MusicBrainz', exact: true,
+    });
+    this.musicbrainzConfirmDiffers = this.confirmOverlay.locator('#tag-edit-musicbrainz-differs');
+    this.musicbrainzConfirmDiffersLines = this.musicbrainzConfirmDiffers.locator('li');
+    this.musicbrainzConfirmNo = this.confirmOverlay.getByRole('button', { name: 'No', exact: true });
+    this.musicbrainzConfirmContinue = this.confirmOverlay.getByRole('button', { name: 'Continue', exact: true });
+    this.musicbrainzConfirmUnlink = this.confirmOverlay.getByRole('button', { name: 'Continue & Unlink', exact: true });
+    // "Saving makes a new album" (row 11, and with rows 7–8 the one combined dialog): the shared form dialog.
+    this.newAlbumOverlay = page.locator('#app-form-modal');
+    this.newAlbumDialog = this.newAlbumOverlay.getByRole('dialog', { name: 'Saving makes a new album', exact: true });
+    this.newAlbumSuggestions = this.newAlbumOverlay.locator('[data-new-album-suggestion]');
+    this.newAlbumDiffers = this.newAlbumOverlay.locator('.musicbrainz-differs-list > li');
+    this.newAlbumActions = this.newAlbumOverlay.locator('#app-form-cancel, #app-form-alternate, #app-form-submit');
+  }
+
+  // The hint line under one field (``album``, ``album_artist`` or ``title``).
+  musicbrainzHintFor(field) {
+    return this.form.locator(`input[data-tag-field="${field}"] + .tag-editor-musicbrainz-hint`);
+  }
+
+  musicbrainzHintIconFor(field) {
+    return this.musicbrainzHintFor(field).locator('.ui-external-link--musicbrainz');
+  }
+
+  // "Use this" for one field, in its hint line or its panel line.
+  musicbrainzUseThis(field) {
+    return this.form.locator(`[data-use-musicbrainz-value="${field}"]`);
   }
 
   // Owner-approved (2026-11-29): the library state a saved notification returns to is the one after the save's
@@ -221,22 +260,6 @@ export class TagEditor extends BasePage {
     ), { timeout });
   }
 
-  async readLibraryReturnState() {
-    // parity-check: allow-read-only-measurement-evaluate -- compare the canonical library view and real scroll before and after native Status navigation
-    return this.page.evaluate(() => {
-      const scroll = document.querySelector('#albums-scroll');
-      if (!scroll || typeof state === 'undefined' || !state.view) {
-        throw new Error('Saved notification delivery requires the canonical library view');
-      }
-      return {
-        url: location.href,
-        artist: String(state.view.selected_artist || ''),
-        query: String(state.view.query || ''),
-        scrollTop: scroll.scrollTop,
-      };
-    });
-  }
-
   async readRepairAlertOverlap() {
     // parity-check: allow-read-only-measurement-evaluate -- measure notification bounds against independently hit-tested actionable controls
     return this.repairAlert.evaluate(measureRepairAlert);
@@ -245,17 +268,14 @@ export class TagEditor extends BasePage {
   // True once the current alert has been put on screen (or has already closed again).
   async readRepairAlertPresentationSettled() {
     // parity-check: allow-read-only-measurement-evaluate -- read the alert's own presentation state without changing it
-    return this.repairAlert.evaluate((alert) => alert.hidden || alert.classList.contains('is-visible'));
+    return this.repairAlert.evaluate(isRepairAlertPresented);
   }
 
   // A live list of each presentation from now on, measured as readRepairAlertOverlap does while it is
   // shown, so a timed toast that closes before it can be read is still proven rendered and placed.
-  async recordRepairAlertPresentations(options = {}) {
-    // parity-check: allow-read-only-measurement-evaluate -- observe the alert's class without changing it and measure each presentation
-    return this.repairAlert.evaluateHandle(inspectRepairAlert, {
-      messageSelector: this.repairAlertMessageSelector,
-      ...options,
-    });
+  async recordRepairAlertPresentations() {
+    // parity-check: allow-read-only-measurement-evaluate -- observe the alert's class and waiting mark without changing them and measure each presentation
+    return this.repairAlert.evaluateHandle(inspectRepairAlert, this.repairAlertMessageSelector);
   }
 
   async stopRecordingRepairAlertPresentations(presentations) {

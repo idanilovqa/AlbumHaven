@@ -33,7 +33,7 @@ class FakeEventSource {
 
 function load({ locks = 'granted', allows = true, channel = true } = {}) {
   FakeEventSource.instances = [];
-  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
+  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], coverSaves: [], soundReleases: [], artwork: [], savedLists: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
   const timers = [];
   const channels = [];
   const context = {
@@ -71,6 +71,10 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
       calls.viewRefreshRevisions.push(revision);
       calls.ratedAlbumKeys.push([...ratedAlbumKeys].sort());
     },
+    refreshSavedLists: (mode, changed) => { calls.savedLists.push([mode, changed && [...changed]]); },
+    refreshAlbumsAfterCoverSave: async (albumKeys) => { calls.coverSaves.push([...albumKeys].sort()); },
+    followEditsQueueSoundReleases: async (states) => { calls.soundReleases.push([...states].map(([key, became]) => [key, became]).sort()); },
+    refreshEditsQueueAfterChange: async () => { calls.soundReleases.push('read again'); },
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
     loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
     loadUtilityLibrarySettings: async () => { calls.settings += 1; },
@@ -154,15 +158,40 @@ test('each change kind goes to the owner of the surface that shows it', () => {
   source.emit('change', { kinds: ['loops'], refs: {} }, '3');
   source.emit('change', { kinds: ['appearance'], refs: {} }, '4');
   source.emit('change', { kinds: ['library_settings'], refs: {} }, '5');
+  source.emit('change', { kinds: ['playlist.updated'], refs: { saved_lists: ['p1'] } }, '6');
   runTimers();
 
   assert.equal(calls.viewRefreshes, 0, 'none of these needs the gallery refetched');
+  assert.deepEqual(calls.savedLists, [['playlists', ['p1']]]);
   assert.deepEqual(calls.artwork, ['Night'], 'only artwork this tab has loaded or shows');
   assert.equal(calls.loops, 1);
   assert.deepEqual(calls.loopLoads, [{ force: true, background: true }], 'the open Loops list keeps its view');
   assert.equal(calls.appearance, 1);
   assert.equal(calls.appearanceOptions?.background, true, 'never disables the open editor');
   assert.equal(calls.settings, 1);
+});
+
+test('what becomes of an approved release found by sound goes to the Edits Queue alone, by its album, the newest word last', () => {
+  const { context, calls, runTimers } = load();
+  context.startLibraryLiveEvents(1);
+  const source = FakeEventSource.instances[0];
+  const tell = (refs, revision) => source.emit('change', { kinds: ['sound_releases'], refs }, String(revision));
+
+  tell({ sound_release_saving_album_keys: ['a'] }, 2);
+  tell({ sound_release_saving_album_keys: ['b'] }, 3);
+  tell({ sound_release_album_keys: ['a'] }, 4);
+  tell({ sound_release_held_album_keys: ['c'] }, 5);
+  runTimers();
+  source.emit('change', { kinds: ['loops'], refs: {} }, '6');
+  runTimers();
+  assert.deepEqual(calls.soundReleases, [[['a', 'left'], ['b', 'saving'], ['c', 'held']]], 'together, and once');
+  assert.equal(calls.viewRefreshes, 0, 'no other view is read again');
+
+  tell({ bulk: ['sound_releases'] }, 7);
+  runTimers();
+  source.emit('resync', {}, '8');
+  runTimers();
+  assert.deepEqual(calls.soundReleases.slice(1), ['read again', 'read again'], 'no album named: the queue is read again');
 });
 
 test('unsaved Appearance and Library settings edits are never replaced', () => {
@@ -187,6 +216,7 @@ test('a resync refreshes every surface and an unknown kind still refreshes the v
   runTimers();
   assert.equal(calls.viewRefreshes, 1);
   assert.deepEqual(calls.artwork, ['Night', 'Day']);
+  assert.deepEqual(calls.savedLists, [['playlists', null], ['album-tops', null]]);
   assert.equal(calls.loops, 1);
   assert.equal(vm.runInContext('libraryLiveEvents.cursor', context), 90);
 
@@ -467,4 +497,70 @@ test('bounded interaction: a refused stream after many failed reconnects schedul
     growth: { metric: 'timers', largeMinusSmallMax: 0 },
   });
   assert.deepEqual(large, small);
+});
+
+const coverSave = (...keys) => ({ kinds: ['covers'], refs: { cover_album_keys: keys } });
+
+test('a cover save that names its album reads that album alone, here and in a sibling tab', () => {
+  const holder = load();
+  holder.context.startLibraryLiveEvents(1);
+  FakeEventSource.instances[0].emit('change', coverSave('saved'), '2');
+  holder.runTimers();
+  assert.deepEqual([holder.calls.coverSaves, holder.calls.viewRefreshes], [[['saved']], 0]);
+
+  const sibling = load({ locks: 'held-elsewhere' });
+  sibling.context.startLibraryLiveEvents(1);
+  sibling.channels[0].receive(holder.calls.posted[0]);
+  sibling.runTimers();
+  assert.deepEqual([sibling.calls.coverSaves, sibling.calls.viewRefreshes], [[['saved']], 0]);
+});
+
+for (const [name, events] of [
+  ['a cover change that names no album', [{ kinds: ['covers'], refs: {} }]],
+  ['a bulk cover change', [{ kinds: ['covers'], refs: { cover_album_keys: ['saved'], bulk: ['covers'] } }]],
+  ['a named and an unnamed cover change together', [coverSave('saved'), { kinds: ['covers'], refs: {} }]],
+  ['a cover save with a second kind in its event', [{ kinds: ['covers', 'inventory'], refs: { cover_album_keys: ['saved'], inventory_revisions: ['9'] } }]],
+  ['a cover save and a rating in one window', [coverSave('saved'), { kinds: ['ratings'], refs: { album_keys: ['rated'] } }]],
+]) {
+  test(`${name} loads the whole view, every kept album with it`, () => {
+    const { context, calls, runTimers } = load();
+    context.startLibraryLiveEvents(1);
+    events.forEach((event, index) => FakeEventSource.instances[0].emit('change', event, String(index + 2)));
+    runTimers();
+    assert.deepEqual(calls.coverSaves, []);
+    assert.deepEqual([calls.viewRefreshes, calls.viewRefreshRevisions], [1, [Infinity]]);
+  });
+}
+
+test('cover saves one after another are read at most once a second, together', () => {
+  const { context, calls, runTimers, advance } = load();
+  context.startLibraryLiveEvents(1);
+  const [source] = FakeEventSource.instances;
+  source.emit('change', coverSave('first'), '2');
+  runTimers();
+  source.emit('change', coverSave('second'), '3');
+  runTimers();
+  source.emit('change', coverSave('third'), '4');
+  runTimers();
+  assert.deepEqual(calls.coverSaves, [['first']]);
+  advance(1000);
+  runTimers();
+  assert.deepEqual(calls.coverSaves, [['first'], ['second', 'third']]);
+  assert.equal(calls.viewRefreshes, 0);
+});
+
+test('the page counts the changes that may concern a cover, and none while no stream or no server head exists', () => {
+  const { context } = load();
+  assert.equal(context.liveCoverChangesSeen(41), null, 'not started');
+
+  context.startLibraryLiveEvents(41);
+  const [source] = FakeEventSource.instances;
+  assert.equal(context.liveCoverChangesSeen(41), 0);
+  source.emit('change', { kinds: ['ratings'], refs: { album_keys: ['a'] } }, '42');
+  assert.equal(context.liveCoverChangesSeen(42), 0);
+  source.emit('change', { kinds: ['covers'], refs: { cover_album_keys: ['a'] } }, '43');
+  source.emit('change', { kinds: ['covers'], refs: {} }, '44');
+  source.emit('resync', {}, '45');
+  assert.equal(context.liveCoverChangesSeen(45), 3);
+  assert.equal(context.liveCoverChangesSeen(null), null, 'the server has no stream');
 });

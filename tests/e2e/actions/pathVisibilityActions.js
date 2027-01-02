@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { GlobalPlayer, SettingsModalAppBar, UtilityTabBar } from '../poms/index.js';
 import { PathExposurePage } from '../poms/pathExposurePage.js';
 import { GlobalPlayerActions } from './globalPlayerActions.js';
@@ -15,6 +15,7 @@ import { InvitationPage } from '../phase7/poms/authPages.js';
 import { invitationPathFrom, signIn } from '../phase7/actions/authActions.js';
 import { assignCapabilityProfile, expectExactCapabilityProfile } from '../phase7/actions/capabilityProfileEnrollment.js';
 import { ROLE_PROFILES } from '../phase7/actions/capabilityProfiles.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 export const LISTENER = ROLE_PROFILES.find((profile) => profile.name === 'Listener');
 
@@ -39,12 +40,9 @@ export async function uninstallPathVisibilityFixture(fixture, { managedAppLifecy
   try {
     if (fixture) await removeAlbumSourceOwnershipFixture(fixture);
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  await rescanForNextCase({ galleryActions, appBarActions });
 }
 
 /**

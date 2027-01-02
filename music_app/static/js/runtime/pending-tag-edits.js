@@ -153,7 +153,10 @@ const pendingTagEdits = (() => {
     if (result.code === 'duplicate_request') return 'waiting';
     if (typeof result.ok !== 'boolean') throw new Error(`Save answered ${resent.status}`);
     if (!resent.ok || !result.ok) {
-      entry.last_error = String(result.error || 'The server refused this save.');
+      // A resend has no page to ask which rating to keep: nothing was written, and saving again asks.
+      entry.last_error = result.error === 'rating_choice_required'
+        ? 'These albums have different ratings, so nothing was saved. Edit the tags again to choose the rating to keep.'
+        : String(result.error || 'The server refused this save.');
       return 'failed';
     }
     // A save without a file write keeps no journal entry, so its accepted answer is final.
@@ -344,6 +347,22 @@ const pendingTagEdits = (() => {
       if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
         void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
       }
+    },
+    // Saves the server has not taken (waiting, being sent again, or refused) with their album and edits: the
+    // Edits Queue lists them as data corrections not yet written. A finishing save the server already holds.
+    unsaved() {
+      return entries.filter((entry) => entry.state !== 'finishing')
+        .map((entry) => ({ id: entry.id, state: entry.state, album: entry.payload.album || entry.album, updates: entry.payload.updates || {} }));
+    },
+    // The next write (Write to files) sends these saves again at once, refused ones included.
+    resend(ids) {
+      const wanted = new Set(ids);
+      entries.forEach((entry) => {
+        if (wanted.has(entry.id) && entry.state !== 'finishing') Object.assign(entry, { state: 'waiting', last_error: '' });
+      });
+      delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
+      publish();
+      schedule(0);
     },
     subscribe(listener) {
       listeners.add(listener);

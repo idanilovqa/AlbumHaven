@@ -43,6 +43,8 @@ _TV_USER_AGENT = re.compile(
     re.IGNORECASE,
 )
 _MOBILE_USER_AGENT = re.compile(r"android|iphone|ipad|ipod|mobile", re.IGNORECASE)
+# Android's WebView names itself so; the phone app's page runs in one, a phone's browser does not.
+_APP_WEBVIEW_USER_AGENT = re.compile(r";\s*wv\)")
 
 
 def client_surface_from_request(request) -> str:
@@ -66,3 +68,18 @@ def client_surface_from_request(request) -> str:
     ):
         return "mobile"
     return surface
+
+
+def request_is_from_phone_app(request) -> bool:
+    """Tell the phone app's page from a phone's browser: both are the "mobile" surface.
+
+    The app is a server-authenticated native context, a client that names itself mobile, or a page in Android's
+    WebView. Like the surface itself this only narrows what an account may do; it grants nothing.
+    """
+    trusted = normalize_client_surface_class(request.scope.get("album_haven.authenticated_client_surface"))
+    hint = str(request.headers.get("x-album-haven-client-surface", "")).casefold()
+    return (
+        trusted == "mobile"
+        or hint == "mobile"
+        or bool(_APP_WEBVIEW_USER_AGENT.search(request.headers.get("user-agent", "")))
+    )

@@ -8,7 +8,10 @@ const runtimeRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static'
 const proposedRuntimeFiles = [
   'album-artbox.js',
   'gallery-main-components.js',
+  'gallery-album-types.js',
   'gallery-main-state.js',
+  'artist-family-cards.js',
+  'artist-biography.js',
   'gallery-main-interactions.js',
 ];
 const bootstrapGalleryEventHandlersSource = fs.readFileSync(
@@ -180,6 +183,9 @@ function loadRuntime(overrides = {}) {
       .replaceAll('"', '&quot;'),
     console,
     hasHydratedLibraryNonAlbumTracks: () => false,
+    resolveViewAlbumTop: view => String(view?.selected_album_top || ''),
+    syncAlbumTopActions() {},
+    albumTopSummary: count => `${count} albums`,
     albumHasDisplayCover: album => Boolean(album?.cover_url),
     buildAlbumDisplayCoverUrl: album => album?.cover_url || '',
     buildAlbumLightboxCoverUrl: album => album?.cover_url || '',
@@ -493,6 +499,8 @@ test('an open Album Types menu hydrates deferred loose tracks after navigation c
     hidden: true,
     matches: () => false,
     setAttribute() {},
+    dataset: {},
+    querySelector: () => ({ dataset: {}, contains: () => false }),
     contains: () => false,
     classList: { add() {}, remove() {} },
   };
@@ -506,7 +514,7 @@ test('an open Album Types menu hydrates deferred loose tracks after navigation c
       body: { appendChild() {} },
     },
   });
-  context.ensureGalleryMainState = () => ({ albumTypes: [], sources: {} });
+  context.ensureGalleryMainState = () => ({ hiddenAlbumTypes: [], sources: {} });
   context.focusGalleryMainSurface = () => {};
   context.hydrateDeferredNonAlbumTracks = async () => { hydrationCount += 1; };
   context.openGalleryMainSurface('album-types', anchor, surface);
@@ -694,6 +702,8 @@ test('artist info transfers between the gallery header and visible family separa
     },
     window: { addEventListener() {}, innerHeight: 800, innerWidth: 1000 },
     requestAnimationFrame: callback => { frames.push(callback); return frames.length; },
+    // The gallery start loads the romanized artist names; none are stored here.
+    fetch: async () => ({ ok: true, json: async () => ({ names: {} }) }),
   });
   context.ensureGalleryMainState = () => ({});
   context.observeArtistFamilyPanelBounds = () => null;
@@ -761,6 +771,134 @@ test('mobile artist info clears its desktop-only body height constraint', () => 
   assert.deepEqual(removed, [
     'top', 'left', 'right', 'max-width', '--artist-info-panel-max-height', '--artist-info-body-max-height',
   ]);
+});
+
+test('the artist panel opens at the left edge of the gallery\'s own bar, whatever other bars the page keeps', () => {
+  // The page's first bar is the phone's page header, hidden on a wide window: it has no place.
+  const bars = { '[data-gallery-bar]': { left: 0 }, '[data-gallery-bar-instance="gallery"]': { left: 318.4 } };
+  const context = loadRuntime({
+    window: { innerWidth: 1400 },
+    document: { querySelector: selector => (bars[selector] ? { getBoundingClientRect: () => bars[selector] } : null) },
+  });
+  const surface = { matches: () => false, dataset: {}, style: {} };
+  requireContract(context, 'placeGalleryAnchoredSurface')(surface, { getBoundingClientRect: () => ({ left: 640, right: 664, bottom: 171 }) }, 'left');
+  assert.deepEqual({ ...surface.style }, { top: '170px', maxWidth: surface.style.maxWidth, left: '318px', right: 'auto' });
+  // A menu opened to the right, such as Album types, hangs from its own button's right edge and reads no bar.
+  const menu = { matches: () => false, dataset: {}, style: {} };
+  context.placeGalleryAnchoredSurface(menu, { getBoundingClientRect: () => ({ left: 1300, right: 1340, bottom: 171 }) }, 'right');
+  assert.deepEqual({ ...menu.style }, { top: '170px', right: '60px', left: 'auto' });
+});
+
+// An open artist panel and what the window does to it. `fits` says whether the panel ends above the window's bottom.
+function openArtistInfoThroughResize({ mobile = false, sheet = false, fits = true, triggers = null } = {}) {
+  const calls = [];
+  const scroll = { scrollTop: 80, style: { removeProperty() {} }, getBoundingClientRect: () => ({ top: 100, bottom: 500 }) };
+  const anchor = { isConnected: true, dataset: { artist: 'Fable Quartet' }, setAttribute() {}, closest: () => null,
+    getBoundingClientRect: () => ({ top: 300, bottom: 320 }) };
+  const body = { scrollTop: 64 };
+  const limits = {};
+  const classes = new Set(sheet ? ['is-mobile-artist-dialog'] : ['trigger-anchor-surface']);
+  const surface = {
+    matches: selector => selector === '.artist-info-overlay',
+    dataset: {},
+    classList: { contains: name => classes.has(name) },
+    querySelector: selector => (selector === '.artist-info-overlay__body' ? body
+      : selector === ':scope > header' ? { getBoundingClientRect: () => ({ height: 90 }) } : null),
+    // A body given its whole height again shows from its start, as a browser's does.
+    style: { removeProperty: (name) => { delete limits[name]; body.scrollTop = 0; }, setProperty: (name, value) => { limits[name] = value; } },
+    getBoundingClientRect: () => ({ bottom: fits ? 480 : 620 }),
+    setAttribute() {},
+  };
+  const context = loadRuntime({
+    window: { innerHeight: 500, innerWidth: mobile ? 390 : 1400 },
+    getComputedStyle: () => ({}),
+    cssEscape: value => value,
+    document: {
+      getElementById: id => (id === 'albums-scroll' ? scroll : null),
+      querySelector: () => null,
+      querySelectorAll: selector => (selector === '[data-artist-info-trigger]' ? (triggers || [anchor]) : []),
+    },
+    testAnchor: anchor,
+    testSurface: surface,
+  });
+  context.usesMobilePageLayout = () => mobile;
+  context.syncMobileArtistInfoDialog = (target, open) => {
+    calls.push(['sheet', target === surface, open]);
+    if (mobile) classes.add('is-mobile-artist-dialog'); else classes.delete('is-mobile-artist-dialog');
+  };
+  context.clearTriggerAnchor = (target) => { calls.push(['unjoined', target === surface]); classes.delete('trigger-anchor-surface'); };
+  context.activateTriggerSurface = target => calls.push(['kept the open one', target === surface]);
+  const place = context.positionGalleryAnchoredSurface;
+  context.positionGalleryAnchoredSurface = (target, placedAt) => calls.push(['placed', target === surface && placedAt === anchor]);
+  vm.runInContext(
+    "galleryMainSurfaceController = createAnchoredSurfaceController(); galleryMainSurfaceController.activate({ key: 'artist:Fable Quartet', anchor: testAnchor, surface: testSurface });",
+    context,
+  );
+  const isOpen = () => vm.runInContext('galleryMainSurfaceController.current()?.surface === testSurface', context);
+  return { context, calls, scroll, body, limits, isOpen, place, keep: requireContract(context, 'keepGalleryArtistInfoThroughResize') };
+}
+
+test('a resized window leaves the gallery where it is and the open artist panel read where it was read', () => {
+  for (const fits of [true, false]) {
+    const { calls, scroll, body, limits, isOpen, keep } = openArtistInfoThroughResize({ fits });
+    keep();
+    assert.equal(isOpen(), true);
+    assert.equal(scroll.scrollTop, 80, 'the gallery is not scrolled for the panel');
+    assert.equal(body.scrollTop, 64, 'the panel shows what it showed');
+    assert.deepEqual(calls.filter(([what]) => what === 'placed'), [['placed', true]], 'it is placed at its "i" once');
+    // Too tall for the window now, it is fitted above its bottom where it hangs.
+    assert.deepEqual(Object.keys(limits), fits ? [] : ['--artist-info-panel-max-height', '--artist-info-body-max-height']);
+  }
+});
+
+test('after a resize the panel is fitted wherever the gallery then moves its "i", until the user scrolls', () => {
+  const { context, limits, keep, place } = openArtistInfoThroughResize({ fits: false });
+  let userScrolls = 3;
+  context.virtualGrid = { getUserScrollIntentGeneration: () => userScrolls };
+  const heights = () => ['--artist-info-panel-max-height', '--artist-info-body-max-height'].map(name => limits[name]);
+  const again = () => { for (const name of Object.keys(limits)) delete limits[name]; place(context.testSurface, context.testAnchor, 'left'); return heights(); };
+  assert.deepEqual(again(), [undefined, undefined], 'no resize yet');
+  keep();
+  const fitted = again();
+  assert.ok(fitted.every(value => /^\d+px$/.test(value)), `fitted again: ${fitted}`);
+  userScrolls += 1;
+  assert.deepEqual(again(), [undefined, undefined], 'the user scrolled: the panel follows its "i"');
+});
+
+test('the open artist panel closes on a resized wide window only when no "i" of its artist is on screen', () => {
+  const { isOpen, keep } = openArtistInfoThroughResize({ triggers: [] });
+  keep();
+  assert.equal(isOpen(), true, 'its own "i" is on screen');
+  const gone = openArtistInfoThroughResize({ triggers: [] });
+  gone.context.testAnchor.isConnected = false;
+  gone.context.closeGalleryMainSurface = () => vm.runInContext('galleryMainSurfaceController.close(false)', gone.context);
+  gone.keep();
+  assert.equal(gone.isOpen(), false);
+});
+
+test('crossing between the phone and the wide layout keeps the artist panel open with what it shows', () => {
+  // The resize comes before the gallery is drawn for the other layout: the panel waits for that.
+  const toPhone = openArtistInfoThroughResize({ mobile: true });
+  toPhone.keep();
+  assert.deepEqual(toPhone.calls, []);
+  toPhone.keep({ layoutChanged: true });
+  assert.equal(toPhone.isOpen(), true);
+  assert.deepEqual(toPhone.calls, [['sheet', true, true], ['unjoined', true], ['kept the open one', true]],
+    'it becomes the sheet, joined to no trigger, and stays the open panel');
+  assert.equal(toPhone.body.scrollTop, 64);
+  // Further resizes of the phone-wide window, such as a hidden address bar, announce no new panel.
+  toPhone.calls.length = 0;
+  toPhone.keep();
+  assert.deepEqual(toPhone.calls, [['sheet', true, true]]);
+
+  const toWide = openArtistInfoThroughResize({ sheet: true });
+  toWide.keep();
+  assert.deepEqual(toWide.calls, []);
+  toWide.keep({ layoutChanged: true });
+  assert.equal(toWide.isOpen(), true);
+  assert.deepEqual(toWide.calls, [['sheet', true, true], ['placed', true]], 'it hangs from its "i" again');
+  assert.equal(toWide.body.scrollTop, 64);
+  assert.equal(toWide.scroll.scrollTop, 80);
 });
 
 test('Album Types uses the same theme-inheriting stacked-sleeves icon before and after hydration', () => {
@@ -837,6 +975,46 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   const artistHeading = buildFamilyArtistHeaderHtml({ artist: 'Flying Colors', albumCount: 4 });
   assert.match(artistHeading, /class="artist-name"[^>]*>Flying Colors</);
   assert.match(artistHeading, /Flying Colors[\s\S]*4 albums/);
+  // A section header reads the names its cards show: one name, or every spelling of one artist as "A / B", while
+  // it still scrolls to and opens information for the tagged artist.
+  const corrected = buildFamilyArtistHeaderHtml({ artist: 'A&Z', infoArtist: 'A&Z', albumCount: 2, displayName: 'A-Z' });
+  assert.match(corrected, /<h2 class="artist-name">A-Z<\/h2>/);
+  assert.match(corrected, /data-scroll-artist="A&amp;Z"/);
+  assert.match(corrected, /data-artist="A&amp;Z"/);
+  const groupNames = requireContract(context, 'galleryGroupCardArtistNames');
+  // A header joins the names its cards show only for albums that resolve to the group artist's own MBID: one
+  // MusicBrainz artist under several names reads "A / B"; a different corrected name of that MBID still shows.
+  const own = { artist_mbid: '00000000-0000-4000-8000-00000000a001' };
+  const other = '00000000-0000-4000-8000-00000000b002';
+  assert.equal(groupNames({ artist: 'A&Z', artist_musicbrainz: own, albums: [
+    { album_artist: 'A&Z', display_artist: 'A-Z', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'A&Z', display_artist: 'A-Z', album_artist_mbid: own.artist_mbid }] }), 'A-Z');
+  assert.equal(groupNames({ artist: 'Nick Cave', artist_musicbrainz: own, albums: [
+    { album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'Nick Cave', album_artist_mbid: own.artist_mbid }] }), 'Nick Cave & Co / Nick Cave');
+  assert.equal(groupNames({ artist: 'Vessel Choir', artist_musicbrainz: own, albums: [
+    { album_artist: 'Vessel Choir', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'Vessel, Choir', album_artist_mbid: own.artist_mbid }] }), 'Vessel Choir / Vessel, Choir');
+  // Never another artist's name: a guest, family member, joint credit or compilation of another MBID, or an album
+  // with no MBID proof, whatever its tag says.
+  assert.equal(groupNames({ artist: 'Vessel Choir', artist_musicbrainz: own, albums: [
+    { album_artist: 'Vessel Choir', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'Orrin Vale', display_artist: 'Orrin Vale', album_artist_mbid: other },
+    { album_artist: 'Vessel Choir & Orrin Vale' },
+    { album_artist: 'Vessel, Choir' }] }), 'Vessel Choir');
+  // An artist with no MBID keeps its own name (the header falls back to it).
+  assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Vessel Choir', display_artist: 'Vessel Choir Live' },
+    { album_artist: 'Vessel, Choir' }] }), '');
+  assert.equal(groupNames({ artist: 'Solo', artist_musicbrainz: own, albums: [] }), '');
+  assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, artist_musicbrainz: own,
+    albums: [{ album_artist: 'One', album_artist_mbid: own.artist_mbid }] }), '');
+});
+
+test('virtual gallery section headers name each group by the names its cards show', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  const calls = source.match(/buildFamilyArtistHeaderHtml\(\{[^}]*\}/gu) || [];
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.match(call, /displayName: galleryGroupCardArtistNames\(\w+\)/u);
 });
 
 test('current GalleryBar owner keeps desktop and mobile metadata to two lines without running under the controls', () => {
@@ -856,25 +1034,31 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   const infoAt = markup.indexOf('data-artist-info-trigger');
   const countryAt = markup.indexOf('Russia');
   const countAt = markup.indexOf('4 albums');
-  const firstGenreAt = markup.indexOf('Heavy Metal');
+  // Genre labels read in lower case, whatever the source's spelling.
+  const firstGenreAt = markup.indexOf('heavy metal');
   assert.ok(nameAt >= 0 && nameAt < infoAt && infoAt < countryAt && countryAt < countAt && countAt < firstGenreAt);
-  assert.match(markup, /gallery-bar__title[\s\S]*data-artist-info-trigger[\s\S]*data-gallery-context-metadata[\s\S]*Russia[\s\S]*<\/div>[\s\S]*<span class="gallery-bar__summary"[\s\S]*4 albums[\s\S]*Heavy Metal/);
+  assert.match(markup, /gallery-bar__title[\s\S]*data-artist-info-trigger[\s\S]*data-gallery-context-metadata[\s\S]*Russia[\s\S]*<\/div>[\s\S]*<span class="gallery-bar__summary"[\s\S]*4 albums[\s\S]*heavy metal/);
   assert.match(markup, /class="ui-metadata-pill ui-metadata-pill--country"[^>]*>Russia</);
-  assert.equal((markup.match(/ui-metadata-pill--genre/g) || []).length, 5, 'desktop owns four genres; the phone line two only the top one');
-  assert.match(markup, />Heavy Metal</);
-  assert.match(markup, />Power Metal</);
-  assert.match(markup, />Hard Rock</);
-  assert.match(markup, />Fourth Genre</);
+  // Line two, desktop and phone alike, holds only the highest-ranked genre (the info panel lists more).
+  assert.equal((markup.match(/ui-metadata-pill--genre/g) || []).length, 2, 'one top genre on each of the two summary lines');
+  assert.match(markup, />heavy metal</);
+  assert.doesNotMatch(markup, /Power Metal|Hard Rock|Fourth Genre/i);
   assert.doesNotMatch(markup, /gallery-bar__actions[\s\S]*MusicBrainz/);
   // The information panel keeps the country and up to three genres.
   const panelMetadata = requireContract(context, 'buildGalleryArtistInfoMetadataHtml')(projection);
   assert.match(panelMetadata, /^<span class="ui-metadata-pill ui-metadata-pill--country">Russia<\/span>/);
   assert.equal((panelMetadata.match(/ui-metadata-pill--genre/g) || []).length, 3);
-  assert.doesNotMatch(panelMetadata, /Fourth Genre/);
+  assert.match(panelMetadata, />heavy metal<[\s\S]*>power metal<[\s\S]*>hard rock</);
+  assert.doesNotMatch(panelMetadata, /Fourth Genre/i);
   assert.match(galleryMainInteractionsSource, /buildGalleryArtistInfoMetadataHtml\(group\.artist_musicbrainz\)/);
 
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill\s*\{[^}]*display:\s*inline-flex/s);
-  assert.match(buttonComponentCssSource, /\.ui-metadata-pill--genre\s*\{[^}]*background:\s*#11202a[^}]*border[^;]*#4199c3[^}]*color:\s*#8bd9ff/is);
+  // Genre pills take the shared gold option; the genre class only marks them and has no colour.
+  assert.doesNotMatch(buttonComponentCssSource, /\.ui-metadata-pill--genre\s*\{/);
+  assert.doesNotMatch(buttonComponentCssSource, /#4199c3|#8bd9ff/);
+  assert.match(buttonComponentCssSource, /\.ui-metadata-pill--gold\s*\{[^}]*--ui-metadata-pill-gold-fill:\s*#1f1910;[^}]*--ui-metadata-pill-gold-ink:\s*var\(--library-source-hoard, #d5a757\);/s);
+  assert.match(buttonComponentCssSource, /:root\[data-appearance-mode='light'\] \.ui-metadata-pill--gold\s*\{[^}]*--ui-metadata-pill-gold-fill:\s*#f8f0e1;[^}]*--ui-metadata-pill-gold-ink:\s*var\(--library-source-hoard, #865b13\);/s);
+  assert.doesNotMatch(buttonComponentCssSource, /ui-metadata-pill--violet/, 'genres are no longer violet');
   // Country pill: the owner-approved violet (2026-11-07), as tokens with a light-theme variant.
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill--country\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#1c1730;[^}]*--ui-metadata-pill-country-border:\s*#8b6fd6;[^}]*--ui-metadata-pill-country-ink:\s*#cbb8ff;[^}]*background:\s*var\(--ui-metadata-pill-country-fill\)/s);
   assert.match(buttonComponentCssSource, /:root\[data-appearance-mode='light'\] \.ui-metadata-pill--country\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#f1ecfd;[^}]*--ui-metadata-pill-country-ink:\s*#4a2e99;/s);
@@ -882,10 +1066,10 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(markup, /data-gallery-context-metadata><span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">Russia<\/span><\/span><\/span>/,
     'the first line ends with the country pill');
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): the phone's second line is the count and only the top genre.
-  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
+  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">heavy metal<\/span><\/span><\/span><\/span>/,
     'mobile line two carries the count and only the top genre');
-  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span>/,
-    'desktop keeps count and ranked genres on its second line');
+  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">heavy metal<\/span><\/span><\/span><\/span>/,
+    'desktop line two, like the phone\'s, carries the count and only the top genre');
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-bar__artist-country::before\s*\{[^}]*content:/s);
   // Owner (2026-12-01): one fat dot, owned by the genres group and shown only before a visible genre; no dot
   // between genres, which are spaced by the group's gap.
@@ -896,12 +1080,15 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(galleryMainCssSource, /\.gallery-bar__summary\s*\{[^}]*display:\s*flex;[^}]*white-space:\s*nowrap/s);
   assert.doesNotMatch(galleryMainCssSource + mobileLayoutCssSource, /\.gallery-bar__artist-metadata\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.equal((markup.match(/data-gallery-context-mobile-summary/g) || []).length, 1, 'mobile metadata has one owner');
-  assert.match(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^}]*grid-template-rows:\s*24px auto/s);
+  assert.match(mobileLayoutCssSource, /\[data-gallery-bar-layout="mobile-primary"\] \{[^}]*--gallery-bar-title-line:\s*22px;[^}]*grid-template-rows:\s*minmax\(var\(--gallery-bar-title-line\), auto\) minmax\(16px, auto\);/s);
+  assert.doesNotMatch(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^{}]*\{[^}]*grid-template-rows/s,
+    'the artist header keeps the two rows every header shares');
   // Owner (MOBILE-SETTINGS-HEADER 2, 6, 7; 2026-11-18): one line that stops before the title-line buttons.
   assert.match(mobileLayoutCssSource, /gallery-bar__artist-mobile-summary\s*\{[^}]*grid-column:\s*text \/ actions;[^}]*flex-wrap:\s*nowrap;[^}]*overflow:\s*hidden/s);
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): moved controls share line two; the header never grows a third line.
   assert.match(mobileLayoutCssSource, /is-controls-below > \.gallery-bar__actions\s*\{[^}]*grid-row:\s*2;/s);
-  assert.doesNotMatch(mobileLayoutCssSource, /grid-template-rows:\s*24px 40px auto/);
+  // FTC-GALLERY-HDR-001: on a desktop the moved controls are taller than the sub-line; it stays right under the name.
+  assert.match(galleryMainCssSource, /\.gallery-bar\.is-controls-below \.gallery-bar__summary\s*\{[^}]*align-self:\s*start;/s);
   assert.match(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^}]*\.gallery-bar__summary\s*\{\s*display:\s*none;/s);
   assert.match(galleryMainCssSource, /\.gallery-bar__artist-genres\s*\{[^}]*overflow:\s*hidden/s);
 });
@@ -926,6 +1113,42 @@ test('artist GalleryBar moves controls down before allowing the name to ellipsiz
   context.syncGalleryBarNameFit(bar, { textContent: 'A very long artist name', scrollWidth: 260, clientWidth: 100 });
   assert.equal(classes.has('is-controls-below'), true);
   assert.equal(classes.has('is-name-wrapping'), false, 'artist names never create a third metadata row');
+});
+
+test('a series header fits like an artist header: one name line, controls below when it is long', () => {
+  for (const innerWidth of [390, 1440]) {
+    const classes = new Set();
+    const context = loadRuntime({ window: { innerWidth } });
+    const bar = {
+      dataset: { galleryContextKind: 'series' },
+      classList: { add: value => classes.add(value), remove: value => classes.delete(value) },
+      querySelector: selector => ({ '[data-gallery-context-summary]': { textContent: '2 albums' } }[selector] || null),
+    };
+    const name = { textContent: 'Synthetic Series Of A Thousand Albums You Should Hear', scrollWidth: 420, clientWidth: 200 };
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), true, `${innerWidth}: a long series name moves the controls below`);
+    assert.equal(classes.has('is-name-wrapping'), false, `${innerWidth}: a series name never wraps`);
+    name.textContent = 'Short';
+    name.scrollWidth = 60;
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), false, `${innerWidth}: a short series name keeps the controls on its line`);
+  }
+});
+
+test('a series header puts its album count on the sub-line on every width', () => {
+  const context = loadRuntime({ window: { innerWidth: 390 } });
+  for (const mobile of [true, false]) {
+    const content = context.resolveSeriesGalleryBarContent({ series: { name: 'Synthetic Series', type_label: 'List' }, albumCount: 2, mobile });
+    assert.equal(content.inlineTotal, '', `${mobile ? 'phone' : 'desktop'}: no total on the name line`);
+    assert.match(content.metadataHtml || content.summary, /2 albums/u, `${mobile ? 'phone' : 'desktop'}: the count is the sub-line`);
+  }
+});
+
+test('a hidden header action stays hidden on a phone (the Artist Family button on a series page)', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  const phone = css.slice(css.indexOf('.gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid'));
+  assert.match(phone.slice(0, 400), /\.gallery-bar \.gallery-action-button\[hidden\] \{ display: none; \}/u,
+    'the phone button rule\'s display must not draw a hidden action');
 });
 
 test('a hidden artist GalleryBar keeps its fitted rows for the frame it is shown again', () => {
@@ -1026,20 +1249,26 @@ test('GalleryBar name fit cache follows same-viewport Artist Tree width changes'
   );
 });
 
-test('GalleryBar distinguishes confirmed-empty genres and never leaks metadata into family contexts', () => {
+test('GalleryBar shows no genre pill or text for an artist with no genre and never leaks metadata into family contexts', () => {
   const context = loadRuntime();
   const buildGalleryBarHtml = requireContract(context, 'buildGalleryBarHtml');
-  const confirmedEmpty = buildGalleryBarHtml({
-    contextKind: 'single-artist', artist: 'Unknown Artist', albumCount: 1,
-    artist_musicbrainz: { country: null, genres: ['Genre unavailable'] },
-  });
-  assert.match(confirmedEmpty, /ui-metadata-pill--genre-unavailable[^>]*>Genre unavailable</);
+  // No genre, or the placeholder for none, shows no pill.
+  for (const genres of [['Genre unavailable'], [], null, ['', '  ']]) {
+    const noGenre = buildGalleryBarHtml({
+      contextKind: 'single-artist', artist: 'Unknown Artist', albumCount: 1,
+      artist_musicbrainz: { country: 'Finland', genres },
+    });
+    assert.doesNotMatch(noGenre, /ui-metadata-pill--genre|Genre unavailable|unavailable/i, JSON.stringify(genres));
+    assert.match(noGenre, /ui-metadata-pill--country">Finland</, 'the country pill still shows');
+  }
+  const withGenre = context.galleryArtistGenrePillsHtml({ genres: ['Genre unavailable', 'power metal'] }).join('');
+  assert.equal(withGenre, '<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">power metal</span>');
 
   const family = buildGalleryBarHtml({
     contextKind: 'family', primaryArtist: 'Kipelov', artistCount: 2, albumCount: 6,
     artist_musicbrainz: { country: 'Russia', genres: ['Heavy Metal'] },
   });
-  assert.doesNotMatch(family, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
+  assert.doesNotMatch(family, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
 
   const familyHeader = requireContract(context, 'buildFamilyArtistHeaderHtml')({
     artist: 'Kipelov', albumCount: 4,
@@ -1049,8 +1278,8 @@ test('GalleryBar distinguishes confirmed-empty genres and never leaks metadata i
     label: 'Family', albumCount: 2,
     artist_musicbrainz: { country: 'Russia', genres: ['Heavy Metal'] },
   });
-  assert.doesNotMatch(familyHeader, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
-  assert.doesNotMatch(separator, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
+  assert.doesNotMatch(familyHeader, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
+  assert.doesNotMatch(separator, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
 });
 
 test('stored artist metadata survives the existing sticky-context projection into current owners', () => {
@@ -1134,11 +1363,7 @@ test('Combine similar artists sits in its own row directly below the Artist Fami
   const liveCombineRow = livePanel.indexOf('artist-family-panel__combine-row');
   assert.ok(liveHeaderEnd >= 0 && liveHeaderEnd < liveCombineRow);
   assert.doesNotMatch(livePanel.slice(0, liveHeaderEnd), /data-toggle-combine-similar-artists/);
-  assert.match(triggerAnchorCssSource, /:is\([^}]*\.artist-family-panel__combine-row \.gallery-switch[^}]*\)\s*\{[^}]*transition:\s*background-color 150ms ease/);
-  assert.match(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch, \.ui-filter-pill\):hover[^{}]*\{\s*background: var\(--dropdown-item-hover-background/);
-  assert.doesNotMatch(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch:hover[^{}]*\{\s*background: transparent/);
-  assert.match(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch:active[^}]*\{[^}]*background:\s*var\(--dropdown-item-hover-background[^}]*border-color:\s*transparent/);
-  assert.match(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\),\s*:root \.artist-family-panel__combine-row \.gallery-switch:active/);
+  assert.doesNotMatch(triggerAnchorCssSource, /artist-family-panel__combine-row/, 'the panel\'s switches are switch rows like any other');
   assert.match(triggerAnchorCssSource, /\):hover:not\(:where\(\.gallery-switch\)\):not\(:disabled\):not\(\[aria-disabled="true"\]\)\s*\{\s*background: var\(--dropdown-item-hover-background/);
   assert.match(galleryMainCssSource, /\.gallery-switch, \.gallery-type-choice, \.gallery-menu-action[^}]*background:\s*transparent/);
   assert.match(galleryMainCssSource, /\.gallery-switch\[hidden\], \.gallery-menu-action\[hidden\]\s*\{\s*display:\s*none;/,
@@ -1178,10 +1403,50 @@ test('Artist Family pills disable native dragging while the primary artist stays
   );
 });
 
+test('the Artist Family panel says why each artist is listed and lists those not in the library after the pills', () => {
+  const card = { key: 'k', name: 'Ada Birk', reasons: ['Member from the start, 1980–1989'], missing: [], source: 'musicbrainz',
+    musicbrainz_url: null, discogs_url: null, in_library: true, artists: ['Ada Birk'] };
+  const context = loadRuntime({
+    buildUtilitySectionHeading: title => `<h4>${title}</h4>`,
+    state: {
+      view: {
+        selected_artist: 'Velnar',
+        primary_artist_groups: [{ artist: 'Velnar', albums: [{}] }],
+        family_artist_groups: [{ artist: 'Ada Birk', albums: [{}] }],
+        artist_family: { artist: 'Velnar', pending: false, cut: false, cards: [card,
+          { ...card, key: 'k2', name: 'Bo Falk', reasons: ['Current member'], in_library: false, artists: [] }] },
+      },
+      gallery: { mainState: createStateForContract() },
+    },
+  });
+  const markup = context.buildGalleryFamilyPanelBody();
+  const primary = markup.slice(0, markup.indexOf('</button>'));
+  assert.match(primary, /data-gallery-family-artist="Velnar"/);
+  assert.doesNotMatch(primary, /__detail/, 'the artist itself needs no reason');
+  assert.match(markup, /data-gallery-family-artist="Ada Birk"[\s\S]*Member from the start, 1980–1989[\s\S]*<h4>Not in your library<\/h4>[\s\S]*Bo Falk/);
+  assert.equal(markup.match(/data-gallery-family-artist=/g).length, 2, 'only local artists can be selected');
+});
+
+test('the Artist Family panel of a person the library has no artist of has no row for the person', () => {
+  const band = { key: 'k', name: 'Velnar', reasons: ['Member'], missing: [], source: 'musicbrainz',
+    musicbrainz_url: null, discogs_url: null, in_library: true, artists: ['Velnar'] };
+  const view = person => ({ selected_artist: 'Bo Falk', related_artists: ['Velnar'], primary_artist_groups: [],
+    family_artist_groups: [{ artist: 'Velnar', albums: [{}] }],
+    artist_family: { artist: 'Bo Falk', pending: false, cut: false, person, cards: [band] } });
+  const rows = person => {
+    const context = loadRuntime({ state: { view: view(person), gallery: { mainState: createStateForContract() } } });
+    const markup = context.buildGalleryFamilyPanelBody();
+    return { names: [...markup.matchAll(/data-gallery-family-artist="([^"]*)"/g)].map(match => match[1]),
+      divided: markup.includes('artist-family-panel__primary-divider') };
+  };
+  assert.deepEqual(rows(true), { names: ['Velnar'], divided: false });
+  assert.deepEqual(rows(false).names, ['Bo Falk', 'Velnar'], 'an artist of the library keeps the row, albums in this view or not');
+});
+
 function createStateForContract() {
   return {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep'],
+    hiddenAlbumTypes: [],
     view: 'cards',
     familyArtists: [],
   };
@@ -1493,15 +1758,7 @@ test('a search with an artist selected loads that artist\'s loose tracks only on
 test('the live Album types menu starts with unavailable loose tracks disabled', () => {
   assert.match(
     indexTemplateSource,
-    /\[\('studio', 'Studio'\), \('ep', 'EP'\), \('live', 'Live'\), \('demo', 'Demo'\), \('compilation', 'Compilation'\), \('single', 'Single'\)\]/,
-  );
-  assert.match(
-    indexTemplateSource,
-    /data-gallery-album-type="\{\{ value \}\}"[^>]*aria-pressed="\{\{ 'true' if value in \['studio', 'ep', 'compilation'\] else 'false' \}\}" disabled aria-disabled="true"/,
-  );
-  assert.match(
-    indexTemplateSource,
-    /\{% endfor %\}[\s\S]*?<div class="gallery-menu-divider"><\/div>[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-divider"><\/div>[\s\S]*?data-open-non-album-tracks="1"/,
+    /data-gallery-album-type-list><\/div>\s*<div class="gallery-menu-group">[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-open-non-album-tracks="1"/,
   );
   assert.match(
     indexTemplateSource,
@@ -1513,7 +1770,7 @@ test('the live Album types menu starts with unavailable loose tracks disabled', 
   );
   assert.match(
     galleryMainInteractionsSource,
-    /typeAnchor[\s\S]*?openGalleryMainSurface\('album-types'[\s\S]*?hydrateDeferredNonAlbumTracksForAlbumTypes\(\)/,
+    /typeAnchor[\s\S]*?syncGalleryAlbumTypeControls\([^\n]*opening: true[\s\S]*?openGalleryMainSurface\('album-types'[\s\S]*?hydrateDeferredNonAlbumTracksForAlbumTypes\(\)/,
   );
   assert.match(
     galleryMainCssSource,
@@ -1623,16 +1880,12 @@ test('the collapsed Gallery view control hides the inactive icon instead of over
   assert.doesNotMatch(css, /border-left:/);
 });
 
-test('client Gallery state defaults to all sources, Studio plus EP and Compilation, cards, and an unfiltered gallery', () => {
+test('client Gallery state defaults to all sources, every album type, cards, and an unfiltered gallery', () => {
   const context = loadRuntime();
  const createGalleryMainState = requireContract(context, 'createGalleryMainState');
- assert.deepEqual(
-  plain(vm.runInContext('GALLERY_RELEASE_TYPES', context)),
-  ['studio', 'ep', 'live', 'demo', 'compilation', 'single'],
- );
  assert.deepEqual(plain(createGalleryMainState()), {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: [],
     showFeaturedOn: true,
     splitAlbums: 'show',
     view: 'cards',
@@ -1640,14 +1893,12 @@ test('client Gallery state defaults to all sources, Studio plus EP and Compilati
   });
 });
 
-test('explicit release-type choices remain intact instead of acquiring default compilations', () => {
+test('the types turned off are the state\'s own copy', () => {
   const context = loadRuntime();
-  const createGalleryMainState = requireContract(context, 'createGalleryMainState');
-  for (const albumTypes of [[], ['studio', 'ep'], ['compilation']]) {
-    const created = createGalleryMainState({ albumTypes });
-    assert.deepEqual(plain(created.albumTypes), albumTypes);
-    assert.notEqual(created.albumTypes, albumTypes);
-  }
+  const hiddenAlbumTypes = ['live'];
+  const created = requireContract(context, 'createGalleryMainState')({ hiddenAlbumTypes });
+  assert.deepEqual(plain(created.hiddenAlbumTypes), ['live']);
+  assert.notEqual(created.hiddenAlbumTypes, hiddenAlbumTypes);
 });
 
 test('new primary artist navigation resets filters while preserving the display preference', () => {
@@ -1655,7 +1906,7 @@ test('new primary artist navigation resets filters while preserving the display 
   const resetGalleryMainStateForPrimaryArtist = requireContract(context, 'resetGalleryMainStateForPrimaryArtist');
   const reset = resetGalleryMainStateForPrimaryArtist({
     sources: { main_library: false, new_arrivals: true, hoard: false },
-    albumTypes: ['compilation'],
+    hiddenAlbumTypes: ['compilation'],
     view: 'covers',
     familyArtists: ['Neal Morse'],
     familySelectionExplicit: true,
@@ -1663,7 +1914,7 @@ test('new primary artist navigation resets filters while preserving the display 
 
   assert.deepEqual(plain(reset), {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: [],
     showFeaturedOn: true,
     splitAlbums: 'show',
     view: 'covers',
@@ -1671,7 +1922,7 @@ test('new primary artist navigation resets filters while preserving the display 
   });
 });
 
-test('source, featured relationship, unavailable type, view, and family transitions retain durable values', () => {
+test('source, featured relationship, album type, view, and family transitions retain durable values', () => {
   const context = loadRuntime();
   const createGalleryMainState = requireContract(context, 'createGalleryMainState');
   const reduceGalleryMainState = requireContract(context, 'reduceGalleryMainState');
@@ -1683,7 +1934,7 @@ test('source, featured relationship, unavailable type, view, and family transiti
   state = reduceGalleryMainState(state, { type: 'toggle-family-artist', artist: 'Flying Colors' });
   assert.deepEqual(plain(state), {
     sources: { main_library: true, new_arrivals: true, hoard: false },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: ['compilation'],
     showFeaturedOn: false,
     splitAlbums: 'show',
     view: 'covers',
@@ -1701,16 +1952,16 @@ test('Featured On is a relationship facet conjunctive with source and release fi
   const groups = [{
     artist: 'Guest Artist',
     albums: [
-      { key: 'owned-main-studio', artist_relationship: 'owned', release_type: 'studio', source: 'main_library' },
-      { key: 'featured-main-studio', artist_relationship: 'featured', release_type: 'studio', source: 'main_library' },
-      { key: 'featured-hoard-studio', artist_relationship: 'featured', release_type: 'studio', source: 'hoard' },
-      { key: 'featured-main-compilation', artist_relationship: 'featured', release_type: 'compilation', source: 'main_library', is_compilation: true },
+      { key: 'owned-main-studio', artist_relationship: 'owned', type_key: 'studio', source: 'main_library' },
+      { key: 'featured-main-studio', artist_relationship: 'featured', type_key: 'studio', source: 'main_library' },
+      { key: 'featured-hoard-studio', artist_relationship: 'featured', type_key: 'studio', source: 'hoard' },
+      { key: 'featured-main-compilation', artist_relationship: 'featured', type_key: 'compilation', source: 'main_library', is_compilation: true },
     ],
   }];
 
   let filterState = createGalleryMainState({
     sources: { main_library: true, new_arrivals: false, hoard: false },
-    albumTypes: ['studio'],
+    hiddenAlbumTypes: ['compilation'],
   });
   assert.deepEqual(
     plain(filterGalleryModel({ groups, filterState })).groups[0].albums.map(album => album.key),
@@ -1724,7 +1975,7 @@ test('Featured On is a relationship facet conjunctive with source and release fi
   });
 });
 
-test('relationship controls synchronize and dispatch without enabling release-type controls', () => {
+test('relationship and album type controls synchronize and dispatch', () => {
   const featuredAttributes = new Map();
   const featured = {
     dataset: { galleryFeaturedOn: '1' },
@@ -1735,14 +1986,10 @@ test('relationship controls synchronize and dispatch without enabling release-ty
     dataset: { gallerySplitAlbums: '1' },
     setAttribute(name, value) { splitAttributes.set(name, value); },
   };
-  const releaseType = {
-    dataset: { galleryAlbumType: 'studio' },
-    setAttribute() {},
-    disabled: false,
-  };
+  const releaseType = { dataset: { galleryAlbumType: 'studio' } };
   const state = { gallery: { mainState: {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep'],
+    hiddenAlbumTypes: [],
     showFeaturedOn: false,
     splitAlbums: 'show',
     view: 'cards',
@@ -1757,7 +2004,6 @@ test('relationship controls synchronize and dispatch without enabling release-ty
       querySelectorAll: selector => ({
         '[data-gallery-featured-on]': [featured],
         '[data-gallery-split-albums]': [split],
-        '[data-gallery-album-type]': [releaseType],
       })[selector] || [],
     },
   });
@@ -1766,7 +2012,6 @@ test('relationship controls synchronize and dispatch without enabling release-ty
   assert.equal(splitAttributes.get('aria-valuenow'), '2');
   assert.equal(splitAttributes.get('aria-valuetext'), 'Show Split Albums');
   assert.equal(featured.disabled, false);
-  assert.equal(releaseType.disabled, true);
 
   context.transitionGalleryMain = action => actions.push(action);
   const prevented = [];
@@ -1788,6 +2033,12 @@ test('relationship controls synchronize and dispatch without enabling release-ty
     { type: 'set-split-albums', mode: 'separate' },
   ]);
   assert.equal(prevented.length, 2);
+
+  context.handleGalleryMainClick({
+    preventDefault: () => prevented.push(true),
+    target: { closest: selector => selector === '[data-gallery-album-type]' ? releaseType : null },
+  });
+  assert.deepEqual(plain(actions.at(-1)), { type: 'toggle-album-type', albumType: 'studio' });
 });
 
 test('all-artists Album Types action is inert while library-wide Loose Tracks navigation still opens', () => {
@@ -1864,7 +2115,7 @@ test('Artist Family panel counts remain based on the full family selection', () 
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
         familySelectionExplicit: true,
@@ -1888,9 +2139,9 @@ test('Artist Family counts follow Sources but ignore Album type filtering', () =
       primary_artist_groups: [{
         artist: 'Neal Morse',
         albums: [
-          { key: 'studio-main', release_type: 'studio', source: 'main_library' },
-          { key: 'comp-main', release_type: 'compilation', source: 'main_library' },
-          { key: 'studio-hoard', release_type: 'studio', source: 'hoard' },
+          { key: 'studio-main', type_key: 'studio', source: 'main_library' },
+          { key: 'comp-main', type_key: 'compilation', source: 'main_library' },
+          { key: 'studio-hoard', type_key: 'studio', source: 'hoard' },
         ],
       }],
       family_artist_groups: [],
@@ -1898,7 +2149,7 @@ test('Artist Family counts follow Sources but ignore Album type filtering', () =
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: false, hoard: false },
-        albumTypes: ['studio'],
+        hiddenAlbumTypes: ['compilation'],
         view: 'cards',
         familyArtists: [],
       },
@@ -1911,7 +2162,7 @@ test('Artist Family counts follow Sources but ignore Album type filtering', () =
   assert.equal(getFilteredGalleryMainModel().totals.albumCount, 1);
   assert.equal(getGalleryFamilyPanelModel().totals.albumCount, 2);
 
-  state.gallery.mainState.albumTypes = ['compilation'];
+  state.gallery.mainState.hiddenAlbumTypes = ['studio'];
   assert.equal(getFilteredGalleryMainModel().totals.albumCount, 1);
   assert.equal(getGalleryFamilyPanelModel().totals.albumCount, 2);
 
@@ -1936,7 +2187,7 @@ test('Artist Family panel loads the complete known family even when the current 
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -1997,7 +2248,7 @@ test('Artist Family resolves an IR8 member identity to its visible split-release
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -2050,7 +2301,7 @@ test('Artist Family prefers nonempty exact groups over broad album-credit alias 
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -2126,7 +2377,7 @@ test('Artist Family panel uses fixed-width reusable filter pills with optional a
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -2139,9 +2390,11 @@ test('Artist Family panel uses fixed-width reusable filter pills with optional a
   const markup = buildGalleryFamilyPanelBody();
   const textOnlyPill = buildFilterPillHtml({ label: 'Text only', count: 3 });
 
-  assert.match(markup, /class="ui-filter-pill artist-family-panel__artist is-active is-primary"[^>]*data-gallery-family-artist="Neal Morse"/);
-  assert.match(markup, /class="ui-filter-pill artist-family-panel__artist is-active"[^>]*data-gallery-family-artist="Cosmic Cathedral"/);
-  assert.match(markup, /title="Cosmic Cathedral"/);
+  assert.match(markup, /class="ui-filter-pill ui-filter-pill--clipped artist-family-panel__artist is-active is-primary"[^>]*data-gallery-family-artist="Neal Morse"/);
+  assert.match(markup, /class="ui-filter-pill ui-filter-pill--clipped artist-family-panel__artist is-active"[^>]*data-gallery-family-artist="Cosmic Cathedral"/);
+  // A cut name is shown whole by the HoverLabel, not by the browser's own title.
+  assert.match(markup, /artist-family-panel__name" data-hover-label>Cosmic Cathedral</);
+  assert.doesNotMatch(markup, / title=/);
   assert.match(galleryMainCssSource, /\.artist-family-panel\s*\{[^}]*width:\s*min\(390px, 92vw\)/);
   assert.doesNotMatch(galleryMainCssSource, /\.artist-family-panel\s*\{[^}]*width:\s*max-content/);
   assert.match(markup, /ui-filter-pill__artwork artist-family-panel__artwork/);
@@ -2187,34 +2440,16 @@ test('Artist Family panel sends deferred artwork through the shared gallery cove
   assert.equal(panelBody.scrollTop, 12);
 });
 
-test('all unavailable release types remain inert while catalog-backed facts are classified', () => {
+test('the gallery filters by the types left on, and by nothing until one is turned off', () => {
   const context = loadRuntime();
-  const classifyGalleryReleaseType = requireContract(context, 'classifyGalleryReleaseType');
   const createGalleryMainState = requireContract(context, 'createGalleryMainState');
   const reduceGalleryMainState = requireContract(context, 'reduceGalleryMainState');
   const filterGalleryModel = requireContract(context, 'filterGalleryModel');
-  assert.equal(classifyGalleryReleaseType({ release_type: 'studio' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ release_type: 'album', is_compilation: true }), 'compilation');
-  assert.equal(classifyGalleryReleaseType({ release_type: 'ep', title: 'Definitely Live' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'World Tour (Live)' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Early Demos' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Collected Works: Compilation' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Radio Single' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Ordinary Record' }), 'studio');
-
-  assert.deepEqual(plain(createGalleryMainState().albumTypes), ['studio', 'ep', 'compilation']);
   assert.equal(createGalleryMainState().splitAlbums, 'show');
   for (const mode of ['hide', 'separate', 'show']) {
     assert.equal(reduceGalleryMainState(createGalleryMainState(), { type: 'set-split-albums', mode }).splitAlbums, mode);
   }
   assert.equal(reduceGalleryMainState(createGalleryMainState(), { type: 'set-split-albums', mode: 'bogus' }).splitAlbums, 'show');
-  for (const albumType of ['studio', 'live', 'demo', 'compilation', 'ep', 'single']) {
-    const state = createGalleryMainState();
-    assert.deepEqual(
-      plain(reduceGalleryMainState(state, { type: 'toggle-album-type', albumType })),
-      plain(state),
-    );
-  }
 
   const filtered = plain(filterGalleryModel({
     groups: [
@@ -2229,7 +2464,7 @@ test('all unavailable release types remain inert while catalog-backed facts are 
     ],
     filterState: {
       sources: { main_library: true, new_arrivals: true, hoard: true },
-      albumTypes: ['studio', 'ep', 'compilation'],
+      hiddenAlbumTypes: [],
       view: 'cards',
       familyArtists: [],
     },
@@ -2239,6 +2474,17 @@ test('all unavailable release types remain inert while catalog-backed facts are 
     { key: 'family', albums: ['single'] },
   ]);
   assert.deepEqual(filtered.totals, { artistCount: 2, albumCount: 4 });
+
+  const typed = [{ artist: 'Neal Morse', albums: [
+    { key: 'studio', type_key: 'studio' }, { key: 'live', type_key: 'live' }, { key: 'unknown', type_key: 'unknown' }, { key: 'waiting' },
+  ] }];
+  const shown = (filterState) => plain(filterGalleryModel({ groups: typed, filterState })).groups
+    .flatMap((group) => group.albums.map((album) => album.key));
+  const withoutLive = reduceGalleryMainState(createGalleryMainState(), { type: 'toggle-album-type', albumType: 'live' });
+  assert.deepEqual(shown(createGalleryMainState()), ['studio', 'live', 'unknown', 'waiting']);
+  assert.deepEqual(shown(withoutLive), ['studio', 'unknown'], 'an album still waiting for its type is of no chosen type');
+  assert.deepEqual(shown(reduceGalleryMainState(withoutLive, { type: 'toggle-album-type', albumType: 'live' })),
+    ['studio', 'live', 'unknown', 'waiting']);
 
   const withoutSplits = plain(filterGalleryModel({
     groups: [{
@@ -2556,7 +2802,7 @@ test('local Gallery filters preserve the current URL and browser history', () =>
     replaceState: (...args) => historyCalls.push(['replaceState', ...args]),
   };
   applyGalleryClientTransition({
-    state: { sources: { main_library: true }, albumTypes: ['studio', 'ep'], view: 'cards', familyArtists: [] },
+    state: { sources: { main_library: true }, hiddenAlbumTypes: [], view: 'cards', familyArtists: [] },
     action: { type: 'set-view', view: 'covers' },
     location,
     history,
@@ -2572,7 +2818,7 @@ test('enabling a source omitted by a direct category URL requests hidden source 
   const buildGallerySourceHydrationView = requireContract(context, 'buildGallerySourceHydrationView');
   const nextState = {
     sources: { main_library: true, new_arrivals: true, hoard: false },
-    albumTypes: ['studio', 'ep'],
+    hiddenAlbumTypes: [],
     view: 'cards',
     familyArtists: [],
   };
@@ -2610,7 +2856,7 @@ test('source filtering keeps duplicated albums when any provenance category rema
     }],
     filterState: {
       sources: { main_library: false, new_arrivals: false, hoard: true },
-      albumTypes: ['studio', 'ep'],
+      hiddenAlbumTypes: [],
       view: 'cards',
       familyArtists: [],
     },
@@ -2645,7 +2891,7 @@ test('Artist Family connector measures the trigger gap and tracks the Gallery bo
   const synchronized = [];
   const context = loadRuntime({
     window: { innerWidth: 1200 },
-    syncTriggerAnchor: (panel, anchor) => synchronized.push([panel, anchor]),
+    syncTriggerAnchor: (panel, anchor, { place }) => { place(); synchronized.push([panel, anchor]); },
   });
   const panel = { dataset: {}, style: {} };
   const anchor = {
@@ -2693,8 +2939,7 @@ test('full root gallery summary preserves client-filtered and query totals', () 
   const filtered = { artistCount: 2, albumCount: 3 };
   const filters = [
     { sources: { hoard: false } },
-    { albumTypes: ['studio'] },
-    { albumTypes: ['studio', 'ep'] },
+    { hiddenAlbumTypes: ['live'] },
     { showFeaturedOn: false },
     { familyArtists: ['Artist'] },
     { familySelectionExplicit: true },
@@ -3254,6 +3499,60 @@ test('Home keeps its context through density refreshes and returns to Gallery on
   assert.equal(bar.dataset.galleryContextKind, 'gallery');
 });
 
+// A series header's edit icon follows its i; a scroll re-render keeps the same icon, another
+// series replaces it, and a header that is not one series' (or a viewer who may not change the type) has none.
+test('U3: the series header edit icon follows the i, stays across re-renders and leaves with the series', () => {
+  const nodes = {};
+  const node = (html) => {
+    const element = { html, dataset: {}, setAttribute() {}, remove() { delete nodes[key]; } };
+    const key = /data-series-kind-edit/.test(html) ? 'kindEdit' : 'info';
+    element.getAttribute = (name) => (html.match(new RegExp(`${name}="([^"]*)"`)) || [])[1] ?? null;
+    nodes[key] = element;
+  };
+  const anchors = [];
+  const insertAfter = (slot) => (position, html) => { anchors.push([slot, position]); node(html); };
+  const name = { textContent: '', insertAdjacentHTML: insertAfter('name') };
+  const summary = { textContent: '', innerHTML: '' };
+  const bar = { hidden: false, offsetHeight: 54, dataset: {},
+    querySelector: (selector) => ({ '[data-gallery-context-name]': name, '[data-gallery-context-summary]': summary,
+      '[data-artist-info-trigger]': nodes.info && { ...nodes.info, insertAdjacentHTML: insertAfter('info') },
+      '[data-series-kind-edit]': nodes.kindEdit }[selector] || null) };
+  const series = (mbid, seriesName) => ({ mbid, name: seriesName, type_label: 'Album series' });
+  const context = loadRuntime({ URL, window: { innerWidth: 1180, location: { href: 'https://albumhaven.example/' } },
+    state: { gallery: {}, ui: {}, view: { query: '', selected_artist: '', selected_series: 'one', series: series('one', 'One'),
+      artist_groups: [], artist_count: 1, album_count: 2 } },
+    document: { querySelectorAll: () => [],
+      querySelector: (selector) => (selector === '[data-gallery-bar-instance="gallery"]' ? bar : null),
+      getElementById: (id) => (id === 'albums-scroll' ? { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) } : null) },
+  });
+  let allowed = true;
+  context.canReviewMusicBrainzCorrections = () => allowed;
+  context.updateGalleryMainControls = () => {};
+  context.state.gallery.mainState = context.createGalleryMainState();
+
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'one');
+  assert.deepEqual(anchors.map(([slot]) => slot), ['name', 'info'], 'the i after the name, the edit icon after the i');
+  const first = nodes.kindEdit;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, first, 'a re-render keeps the same icon');
+
+  context.state.view.selected_series = 'two';
+  context.state.view.series = series('two', 'Two');
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'two');
+
+  allowed = false;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'no icon for a viewer who may not change the type');
+  allowed = true;
+  context.updateGalleryMainChrome();
+  context.state.view.selected_series = '';
+  context.state.view.series = null;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'an artist gallery header has no series edit icon');
+});
+
 test('sticky artist changes only after the complete label is hidden, including reverse scrolling', () => {
   const context = loadRuntime();
   const groups = [{ artist: 'Previous', albumCount: 2, top: 0, labelBottom: 40 },
@@ -3379,6 +3678,7 @@ test('retained gallery chrome leaves unchanged Artist Family DOM untouched and s
   body.dataset.galleryRenderSignature = JSON.stringify({
     filters: mainState,
     groups: groups.map(group => [group.artist, group.albums.length]),
+    family: '',
   });
   context.getFilteredGalleryMainModel = () => ({ groups, totals: { artistCount: 1, albumCount } });
   context.getGalleryFamilyPanelGroups = () => groups;
@@ -3496,6 +3796,18 @@ test('ID-012: each click on the Split Albums switch moves Show -> Separate -> Hi
   assert.match(galleryMainCssSource, /data-switch-position="1"\] \.gallery-switch__track \{ background: color-mix\(in oklch, #4da3ff 72%, var\(--appearance-play, #4bc173\)\); \}/);
 });
 
+test('artist information links Discogs once, at the top, and shows no block of Discogs names or relations', () => {
+  const start = galleryMainInteractionsSource.indexOf('function renderGalleryArtistInfo(');
+  const rest = galleryMainInteractionsSource.slice(start);
+  const builder = rest.slice(0, rest.search(/\r?\n}\r?\n/));
+  assert.equal(builder.match(/buildGalleryArtistExternalLinksHtml\(/g)?.length, 1, 'the MusicBrainz and Discogs links are built once');
+  assert.equal(builder.match(/\$\{links\}/g)?.length, 1, 'and stand in one place');
+  assert.doesNotMatch(builder, /Discogs/, 'nothing else of Discogs is put into the window');
+  // Real name, Member of, Formerly in, Also known as, Also written: read and drawn nowhere in the client.
+  const client = galleryMainInteractionsSource + fs.readFileSync(path.join(runtimeRoot, 'discogs-information.js'), 'utf8');
+  assert.doesNotMatch(client, /artists\/relationships|data-artist-info-discogs|Real name|Member of|Formerly in|Also known as|Also written/);
+});
+
 test('artist information links MusicBrainz and Discogs only for an accepted match, as icon and text', () => {
   const ButtonComponent = require('../../../music_app/static/js/button-component.js');
   const context = loadRuntime({ ButtonComponent, state: { view: { query: '' } } });
@@ -3531,12 +3843,12 @@ test('the artist panel ends its text with one disabled Open full page and lists 
   const builder = galleryMainInteractionsSource.slice(galleryMainInteractionsSource.indexOf('function renderGalleryArtistInfo('));
   assert.match(builder, /const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">\$\{GALLERY_ARTIST_FULL_PAGE_LABEL\}<\/button>`;/,
     'disabled for every artist, with the same title Full page had');
-  assert.match(builder, /<p data-artist-info-summary\$\{isLongBiography \? ' data-artist-info-long' : ''\}>\$\{escapeHtml\(summary\)\} \$\{fullPage\}<\/p>\$\{links \? `<div class="artist-info-overlay__links">\$\{links\}<\/div>` : ''\}/,
-    'the control is the last item of the text, and the service links follow below it');
-  // An artist matched under another name shows the MusicBrainz name as its title and
-  // names the tag under its links; a split artist lists its MusicBrainz artists first.
-  assert.match(builder, /<\/div>` : ''\}\$\{identities\}\$\{credit\}/);
-  assert.match(builder, /data-artist-info-credit>Tagged as \$\{escapeHtml\(artist\)\} in your files\.<\/p>/);
+  assert.match(builder, /<p data-artist-info-summary\$\{isLongBiography \? ' data-artist-info-long' : ''\}>\$\{escapeHtml\(summary\)\} \$\{fullPage\}<\/p>\$\{biographySource\}\$\{links \? `<div class="artist-info-overlay__links">\$\{links\}<\/div>` : ''\}/,
+    'the control is the last item of the text; the biography source, then the service links follow below it');
+  // An artist matched under another name shows the MusicBrainz name as its title, with no
+  // "Tagged as" line; a split artist lists its MusicBrainz artists.
+  assert.match(builder, /<\/div>` : ''\}\$\{identities\}/);
+  assert.doesNotMatch(galleryMainInteractionsSource, /Tagged as|data-artist-info-credit/);
   assert.match(builder, /<h2>\$\{escapeHtml\(displayName\)\}<\/h2>/);
   assert.match(builder, /scrollHeight <= summaryElement\.clientHeight \+ 1\) summaryElement\.removeAttribute\('data-artist-info-long'\)/,
     'text that fits in five lines gets no clamp or fade');

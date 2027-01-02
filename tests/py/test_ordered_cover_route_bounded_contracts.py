@@ -97,7 +97,7 @@ def test_selected_covers_save_route_contract_checks_only_the_selected_album_at_p
     from music_app.services.ordered_cover_selection import prepare_selection, validate_save_request
 
     def persist(config, *, track_paths, album_root, expected_album_id, expected_revision, mutation_id,
-                references, commit_guard, downloads):
+                references, commit_guard, downloads, settle_written):
         # The adapter's cover mutation: it reads the root settings once on its connection and settles
         # every selected source in `prepare_selection` before the commit.
         request = validate_save_request(

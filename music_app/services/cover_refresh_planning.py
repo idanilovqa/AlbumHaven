@@ -225,7 +225,7 @@ def build_cover_refresh_jobs(
         if cover_value not in cover_edges:
             cover_edges[cover_value] = _local_cover_edge(cover_path, entry, entry_cover_path)
         job["local_cover_edge"] = cover_edges[cover_value]
-        if cover_edges[cover_value] < minimum_edge:
+        if cover_edges[cover_value] < minimum_edge or entry.get("cover_search_open"):
             job["needs_cover_fetch"] = True
         elif job.get("selected_cover_path"):
             job["needs_cover_fetch"] = False

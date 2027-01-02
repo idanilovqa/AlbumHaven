@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
+import { expect } from './clockExpect.js';
 import { authenticatedPageGet } from './authenticatedPageRequest.js';
 
 export function problemDetailExpectation(payload) {

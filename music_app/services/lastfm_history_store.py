@@ -4,13 +4,12 @@ Every function runs on the caller's connection and leaves the commit to it."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date
 from typing import Any
 
 from music_app.services.lastfm import LastfmScrobble
 from music_app.services.lastfm_play_matching import LocalSong, Play, SongPlays, artist_key
 from music_app.services.name_repair import repaired_names
-from music_app.services.lastfm_track_numbers import track_numbers_sql
+from music_app.services.lastfm_track_numbers import plays_of_numbers, track_numbers_sql
 
 _NAME_IDENTITY = "md5({0}artist || chr(31) || {0}title || chr(31) || {0}album || chr(31) || {0}mbid)"
 _SONGS_SQL = """
@@ -92,8 +91,13 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
     if artist_ids is None:
         rows = connection.execute(_SONGS_SQL, (library_id,)).fetchall()
     else:
+        # Each side by its own index: one "or" over both tables reads every song and album of the library.
         rows = connection.execute(
-            _SONGS_SQL + " and (t.artist_id = any(%s) or a.artist_id = any(%s))",
+            _SONGS_SQL + """ and t.id in (
+                select id from library.local_tracks where artist_id = any(%s)
+                union
+                select songs.id from library.local_albums albums
+                join library.local_tracks songs on songs.album_id = albums.id where albums.artist_id = any(%s))""",
             (library_id, list(artist_ids), list(artist_ids))).fetchall()
     songs = [LocalSong(
         id=row["id"], album_id=row["album_id"],
@@ -180,10 +184,7 @@ def read_track_plays(connection: Any, account_id: int, library_id: int,
             from library.local_track_files f
             join library.local_tracks t on t.id = f.track_id and t.library_id = %s
             where f.private_path = any(%s)""", (account_id, library_id, list(track_refs))).fetchall()
-    return {row["private_path"]: (
-        row["numbers"]["plays"], row["numbers"]["estimated"],
-        row["numbers"]["love_removed_on"] and date.fromisoformat(row["numbers"]["love_removed_on"]))
-        for row in rows if row["numbers"]}
+    return {row["private_path"]: plays_of_numbers(row["numbers"]) for row in rows if row["numbers"]}
 
 
 def add_artist_links(connection: Any, account_id: int, links: Iterable[tuple[str, int]]) -> None:

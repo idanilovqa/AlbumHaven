@@ -31,7 +31,9 @@ export class TrackModal extends BasePage {
     this.mobileBackButton = page.locator('#mobile-back-button');
     this.title = page.locator(this.titleSelector);
     this.subtitle = page.locator(this.subtitleSelector);
-    this.splitChooser = this.dialog.getByRole('group', { name: 'Current releases' });
+    // An open album regrouped into several albums asks which one to open; nothing else shows this dialog.
+    this.splitChooser = page.getByRole('dialog', { name: 'Album regrouped' });
+    this.splitChooserChoices = this.splitChooser.locator('[data-album-release-choice]');
     this.changedAlbumNotice = page.locator('#toast-layer .toast', {
       hasText: 'This album changed—choose it again in the gallery.',
     });
@@ -51,6 +53,7 @@ export class TrackModal extends BasePage {
     this.coverLookupButton = page.locator(this.coverLookupButtonSelector);
     this.fastCoverFetchButton = page.locator(this.fastCoverFetchButtonSelector);
     this.releaseTabs = page.locator('#track-modal-tabs [data-track-tab-index]');
+    this.unselectedReleaseTabs = this.releaseTabs.and(page.locator('[aria-selected="false"]'));
     this.duplicateSourceTabs = page.locator('#track-modal-duplicate-tabs [data-track-duplicate-source-index]');
     this.duplicateWarning = page.locator('#track-modal-duplicate-warning [data-on-page-alert]');
     // Each duplicate copy's chip: its tab, its folder icon (naming its folder in its tooltip) and its Problematic
@@ -75,6 +78,10 @@ export class TrackModal extends BasePage {
     this.lightboxNextButton = page.locator('#image-lightbox-next');
     this.header = this.dialog.locator('.album-details-header');
     this.headerTags = this.header.locator('.album-details-header__tag');
+    this.headerReleaseType = this.header.locator('.album-details-header__release-type');
+    this.headerGenrePills = this.header.locator('.album-details-header__genres > .ui-metadata-pill--genre:visible');
+    // The release pages under the album art (MusicBrainz, Discogs).
+    this.releasePageLinks = this.dialog.locator('.album-details-service-links .ui-external-link');
     this.headerActions = this.dialog.locator('.album-details-header__actions .action-button');
     this.missingAlert = this.dialog.locator('[data-on-page-alert="error"]');
     this.removeMissingAlbumButton = this.dialog.locator('[data-remove-missing-album="1"]');
@@ -307,12 +314,15 @@ export class TrackModal extends BasePage {
       const titleStyle = getComputedStyle(title);
       const titleText = document.createRange();
       titleText.selectNodeContents(title);
+      // The words a fitted title leaves out are drawn without size and are no line of it.
+      const rest = title.querySelector('.album-details-header__rest');
+      if (rest) titleText.setEndBefore(rest);
       return {
         header: box(title.closest(selectors.header)),
         dialog: box(document.querySelector(selectors.dialogBox)),
         close: box(document.querySelector(selectors.close)),
         title: {
-          clipped: title.scrollWidth > title.clientWidth,
+          clipped: title.hasAttribute('data-text-shortened') || title.scrollWidth > title.clientWidth,
           ellipsis: titleStyle.textOverflow,
           lineBoxes: new Set([...titleText.getClientRects()].filter((rect) => rect.width > 0)
             .map((rect) => Math.round(rect.top))).size,

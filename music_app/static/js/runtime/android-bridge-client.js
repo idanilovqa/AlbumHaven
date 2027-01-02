@@ -18,6 +18,7 @@ const ANDROID_BRIDGE_POLICY = /* android-bridge-policy */ {
     "playback.media_session.v1": "optional",
     "playback.resumption.v1": "optional",
     "playback.album_details.v1": "optional",
+    "playback.display_artist.v1": "optional",
     "playback.takeover.v1": "optional",
     "sandbox.select.v1": "optional",
     "updates.manual.v1": "optional",
@@ -130,6 +131,8 @@ function sendAndroidBridgeCommand(name, payload = {}) {
 // requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable).
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
+  // The shell asks on every return, also one that never hid the page.
+  resyncAndroidNativePlayback();
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
     if (document.visibilityState !== 'hidden') {
@@ -284,6 +287,9 @@ const ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY = 'albumhaven.androidNativeQueue.v2'
 // after the session, the process or the device restarted (playback.resumption.v1).
 const ANDROID_NATIVE_RESUMPTION_CAPABILITY = 'playback.resumption.v1';
 const ANDROID_NATIVE_ALBUM_DETAILS_CAPABILITY = 'playback.album_details.v1';
+// Queue items may carry `displayArtist`, the card's name for the artist, which Android's notification
+// and lock screen show; `artist` stays the tag that claims, scrobbles and listens report.
+const ANDROID_NATIVE_DISPLAY_ARTIST_CAPABILITY = 'playback.display_artist.v1';
 // `loadQueue` may carry `takeover`. A shell without it refuses that key, so its page never takes
 // playback over: it fails closed before anything is asked of the server.
 const ANDROID_NATIVE_TAKEOVER_CAPABILITY = 'playback.takeover.v1';
@@ -321,6 +327,9 @@ const androidNativePlayback = {
   ownerIntent: false,
   // The seek whose target the seekbar holds until Android reports it (androidNativeReportedSeconds).
   seekHold: null,
+  // The unanswered question of what Android plays now (resyncAndroidNativePlayback); 0 when none.
+  resyncPending: 0,
+  resyncSequence: 0,
   refs: new Map(),
   snapshot: { currentTime: 0, duration: 0, paused: true, ended: false, src: '', readyState: 0 },
 };
@@ -360,15 +369,18 @@ function androidNativeText(value) {
 // The album queue `track` plays in, from its first track so Android's previous reaches what the
 // web's previous does (`playCompactQueueOffset`), then the albums the web's own queue continues
 // into (`resolveNextPlaybackContextQueue`), so Android plays album to album gaplessly. Each album is
-// one `queueGroup`: Android's previous and next stay inside it, as the web's do.
+// one `queueGroup`: Android's previous and next stay inside it, as the web's do. `artists` names
+// each item as its own album's card does.
 function androidNativeQueueWindow(track) {
   let queue = state.player.playbackQueue;
+  const shownArtist = (item, album) => (typeof albumTrackShownArtist === 'function'
+    ? albumTrackShownArtist(item, album) : String(item?.artist || ''));
   const tracks = (Array.isArray(queue?.tracks) ? queue.tracks : [])
     .filter(item => androidNativeReferenceIdentity(item));
   const start = tracks.findIndex(
     item => androidNativeReferenceIdentity(item) === androidNativeReferenceIdentity(track),
   );
-  if (start < 0) return { items: [track], groups: [0], currentIndex: 0 };
+  if (start < 0) return { items: [track], groups: [0], artists: [shownArtist(track, queue?.albumSnapshot)], currentIndex: 0 };
   const following = tracks.slice(start + 1, start + ANDROID_NATIVE_QUEUE_LIMIT);
   // Following tracks keep their place first; earlier ones fill what the limit leaves.
   const earlier = tracks.slice(Math.max(0, start - (ANDROID_NATIVE_QUEUE_LIMIT - 1 - following.length)), start);
@@ -376,6 +388,7 @@ function androidNativeQueueWindow(track) {
   const current = track.year || !tracks[start].year ? track : { ...track, year: tracks[start].year };
   const items = [...earlier, current, ...following];
   const groups = items.map(() => 0);
+  const artists = items.map(item => shownArtist(item, queue?.albumSnapshot));
   const albums = new Set([String(queue?.albumRef || '')]);
   while (items.length < ANDROID_NATIVE_QUEUE_LIMIT && typeof resolveNextPlaybackContextQueue === 'function') {
     queue = resolveNextPlaybackContextQueue(queue);
@@ -387,8 +400,9 @@ function androidNativeQueueWindow(track) {
       .slice(0, ANDROID_NATIVE_QUEUE_LIMIT - items.length);
     items.push(...next);
     groups.push(...next.map(() => albums.size - 1));
+    artists.push(...next.map(item => shownArtist(item, queue.albumSnapshot)));
   }
-  return { items, groups, currentIndex: earlier.length };
+  return { items, groups, artists, currentIndex: earlier.length };
 }
 
 function cachedAndroidNativePlaybackRef(path) {
@@ -469,6 +483,8 @@ function androidNativeListenKey(item) {
 function buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSeconds, autoplay, keepCurrent = false) {
   const resumable = hasAndroidCapability(ANDROID_NATIVE_RESUMPTION_CAPABILITY);
   const albumDetails = hasAndroidCapability(ANDROID_NATIVE_ALBUM_DETAILS_CAPABILITY);
+  const displayArtists = hasAndroidCapability(ANDROID_NATIVE_DISPLAY_ARTIST_CAPABILITY);
+  const shownArtist = index => androidNativeText(queueWindow.artists?.[index]);
   const payload = {
     queueRevision: revision,
     items: queueWindow.items.map((item, index) => ({
@@ -484,6 +500,8 @@ function buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSecond
       queueGroup: queueWindow.groups[index],
       ...(resumable && refs[index].resumeToken ? { resumeToken: refs[index].resumeToken } : {}),
       ...(albumDetails && androidNativeText(item.year) ? { year: androidNativeText(item.year).slice(0, 32) } : {}),
+      ...(displayArtists && shownArtist(index) && shownArtist(index) !== androidNativeText(item.artist)
+        ? { displayArtist: shownArtist(index) } : {}),
     })),
     currentIndex: queueWindow.currentIndex,
     positionMs: Math.max(0, Math.round((Number(startSeconds) || 0) * 1000)),
@@ -647,6 +665,12 @@ async function adoptAndroidNativePlayback(persistedState) {
   const tracks = await readAndroidNativeAttachment(live);
   // A queue this document started while the paths were asked for wins.
   if (!tracks || native.revision !== 0) return false;
+  const saved = [persistedState?.track, ...(persistedState?.playbackQueue?.tracks || [])];
+  // Android's queue does not know the playlist or Album Top a song is played from; the saved player does.
+  for (const item of tracks) {
+    const savedList = saved.find((kept) => kept?.path === item.path)?.savedList;
+    if (savedList) item.savedList = savedList;
+  }
   const track = tracks[live.currentIndex];
   const playing = live.state !== 'paused';
   native.revision = live.queueRevision;
@@ -666,7 +690,7 @@ async function adoptAndroidNativePlayback(persistedState) {
   if (live.state === 'playing') native.ownership = 'owned';
   native.mode = { playing: 'playing', paused: 'paused', loading: 'starting', buffering: 'buffering' }[live.state];
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(live.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(live),
     duration: Number(track.durationSeconds) || Math.max(0, Number(live.durationMs) || 0) / 1000,
     paused: !playing,
     ended: false,
@@ -692,7 +716,10 @@ async function adoptAndroidNativePlayback(persistedState) {
 
 function sendAndroidNativeTransport(name, payload = {}) {
   if (!androidNativePlayback.appliedRevision) return Promise.resolve(false);
-  return sendAndroidBridgeCommand(name, payload).then(() => true);
+  const sent = sendAndroidBridgeCommand(name, payload).then(() => true);
+  // The page's own command changes what plays: a state asked for before it is asked for again.
+  if (androidNativePlayback.resyncPending) resyncAndroidNativePlayback();
+  return sent;
 }
 
 // The sandbox app writes these lines to the phone's log, so a stop nobody asked for can be traced.
@@ -935,7 +962,7 @@ function followAndroidNativeSystemStep(payload) {
   native.streamId += 1;
   native.firstFrameNotified = false;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -953,11 +980,29 @@ function followAndroidNativeSystemStep(payload) {
   if (typeof updatePlayerUi === 'function') updatePlayerUi();
 }
 
+// The place Android plays at now. A slow phone handles an answer or an event a second or two after Android
+// read its position; Android names that moment on the same phone's clock, and a playing song has gone on
+// since. Never past the song's end, nor past the end of the loop it is in. The position stands as sent when
+// an older app names no moment, and when the wait reads as impossible: the clock was set meanwhile.
+const ANDROID_NATIVE_POSITION_MAX_WAIT_MS = 10_000;
+
+function androidNativeSecondsNow(payload) {
+  const native = androidNativePlayback;
+  const read = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const readAtMs = Number(payload.positionAtMs) || 0;
+  const waitedMs = Date.now() - readAtMs;
+  if (payload.state !== 'playing' || !readAtMs
+      || waitedMs < 0 || waitedMs > ANDROID_NATIVE_POSITION_MAX_WAIT_MS) return read;
+  const loopEnd = native.loop && read <= native.loop.endSeconds ? native.loop.endSeconds : 0;
+  const end = loopEnd || Math.max(0, Number(payload.durationMs) || 0) / 1000 || Infinity;
+  return Math.max(read, Math.min(end, read + waitedMs / 1000));
+}
+
 // Android reports the seek target from the moment it takes a seek; a position it sent before that
 // still names the old place and would pull the seekbar back, so it reads as the target.
 function androidNativeReportedSeconds(payload) {
   const native = androidNativePlayback;
-  const reported = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const reported = androidNativeSecondsNow(payload);
   const hold = native.seekHold;
   if (!hold) return reported;
   if (hold.streamId !== native.streamId || performance.now() > hold.untilMs
@@ -983,6 +1028,38 @@ function catchUpAndroidNativeItem(payload, cause) {
     cause, queueRevision: payload.queueRevision, pageIndex: native.index, androidIndex: payload.currentIndex,
   });
   followAndroidNativeSystemStep(payload);
+  return true;
+}
+
+// Owner report, 2026-12-23: after songs played with the app in the background, the returned page ran
+// through every song and position since it left before it reached the one playing. Android's events
+// wait while a hidden page does not run and all arrive, in order, once it does. So a return asks
+// Android what plays now. The answer comes after every event Android sent before it: the songs,
+// states and positions that arrive until then are old and are dropped, and the answer is applied as
+// one state, as a change from Android's own controls would be. Ownership, errors and expired
+// references are still heard. False when Android plays no queue of this page.
+const ANDROID_NATIVE_RESYNC_DROPPED_EVENTS = new Set([
+  'playback.state', 'playback.position', 'playback.currentItem', 'playback.loopWrapped',
+]);
+
+function resyncAndroidNativePlayback() {
+  const native = androidNativePlayback;
+  if (!isAndroidNativePlayback() || !native.appliedRevision) return false;
+  native.resyncSequence += 1;
+  const token = native.resyncSequence;
+  native.resyncPending = token;
+  sendAndroidBridgeCommand('playback.snapshot').then((payload) => {
+    if (native.resyncPending !== token) return;
+    native.resyncPending = 0;
+    // A queue the page loaded or stopped meanwhile tells its own state.
+    if (payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision) return;
+    noteAndroidNativeSampleRate(payload);
+    catchUpAndroidNativeItem(payload, 'return');
+    handleAndroidNativeState({ ...payload, initiator: 'system' });
+  }, () => {
+    // Unanswered: the next events are heard again, and each names the item Android plays.
+    if (native.resyncPending === token) native.resyncPending = 0;
+  });
   return true;
 }
 
@@ -1038,6 +1115,10 @@ function handleAndroidNativePosition(payload) {
   catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
+  // A hidden page draws nothing. An app that still sends positions while it is away leaves thousands
+  // waiting for the return; redrawing the player for each held the returned page past the app's
+  // watchdog, which loaded it again. The time is kept, and the return draws the state Android gives.
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
     observeAndroidNativeFacade(handleStreamingPlaybackPosition({
       generation: native.generation, streamId: native.streamId, trackPath,
@@ -1074,7 +1155,7 @@ function handleAndroidNativeCurrentItem(payload) {
   native.index = payload.currentIndex;
   native.streamId += 1;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -1177,6 +1258,14 @@ function registerAndroidNativePlaybackEvents() {
         }
         return;
       }
+      // Sent before the state a return asked for, which replaces it (resyncAndroidNativePlayback).
+      if (androidNativePlayback.resyncPending && ANDROID_NATIVE_RESYNC_DROPPED_EVENTS.has(name)) return;
+      // A hidden page cannot tell a song or state change of now from one that waited while it did
+      // not run, so it asks what plays now instead of applying the change: the first frame of a
+      // return already shows the current song at its current time.
+      if ((name === 'playback.state' || name === 'playback.currentItem')
+          && typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          && resyncAndroidNativePlayback()) return;
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });

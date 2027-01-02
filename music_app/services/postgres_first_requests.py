@@ -3,7 +3,8 @@
 A fresh Postgres backend loads its catalog and statistics while it plans its first statements (0.4-2.7 s for
 the search query), so each warm connection runs the selected-artist, search and Cover Look Up reads once,
 through the same repositories, with values that match nothing. The pool runs them read-only, one connection
-at a time and never beside a request, and rolls them back.
+at a time and never beside a request. The plans of the search and Album Details statements stay on
+the connection.
 """
 from __future__ import annotations
 
@@ -16,13 +17,15 @@ _LOGGER = logging.getLogger(__name__)
 _NO_PATH = "/album-haven-warm-up/none"
 _NO_REFERENCE = "AlbumHavenWarmUpNone00"
 _NO_MATCH_QUERY = "albumhavenwarmupnone"
+# No artist has this name; it asks for both label reads: a Latin form and the artists of a "(qualifier)" name.
+_NO_ARTIST_LABEL = "\u05d0 albumhavenwarmupnone (none)"
 
 
 def first_request_warmers(config: Mapping[str, object]) -> dict[str, Callable[[Callable[..., object]], None]]:
     """Per pool workload: the warm-up `postgres_connections.prewarm_connection_pool` runs on its connections."""
     return {
-        "browse": lambda connect: _run(_browse_reads(config, connect)),
-        "default": lambda connect: _run(_cover_lookup_reads(config, connect)),
+        "browse": lambda connect: _run((*_page_reads(config, connect), *_browse_reads(config, connect))),
+        "default": lambda connect: _run((*_cover_lookup_reads(config, connect), *_page_reads(config, connect))),
         "cover-references": lambda connect: _run(_cover_reference_reads(config, connect)),
         "cover_inventory": lambda connect: _run(_cover_inventory_reads(config, connect)),
         "track-references": lambda connect: _run(_track_reference_reads(config, connect)),
@@ -53,6 +56,9 @@ def _browse_reads(config, connect):
         lambda: repository.build_search_payload(query_params={"q": _NO_MATCH_QUERY}),
         # A save's album lookups.
         lambda: repository.build_album_payloads_by_track_paths({_NO_PATH}),
+        # Last: a read that fails and rolls back drops the connection's prepared statements.
+        repository.plan_search_statements,
+        repository.plan_album_detail_statements,
     )
 
 
@@ -69,6 +75,20 @@ def _cover_lookup_reads(config, connect):
         lambda: AlbumIdentityLineageRepository(config, connect=connect).resolve(
             album_id=0, album_key=_NO_PATH, track_paths={_NO_PATH},
         ),
+    )
+
+
+def _page_reads(config, connect):
+    from music_app.services.artist_labels import attach_artist_labels
+    from music_app.services.musicbrainz_correction_display import project_correction_display
+
+    # What every gallery page adds to its albums and artists after it is built: the stored corrections its cards
+    # show and its artists' labels. An idle gallery connection serves them, else a request connection.
+    return (
+        lambda: project_correction_display(
+            config, {"key": _NO_PATH, "name": _NO_MATCH_QUERY, "album_artist": _NO_MATCH_QUERY}, connect=connect,
+        ),
+        lambda: attach_artist_labels(config, {"artist": _NO_ARTIST_LABEL}, connect=connect),
     )
 
 

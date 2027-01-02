@@ -77,6 +77,32 @@ test("FTC-TAGS-062 a lenient CUE END enables Apply, moves the next track's start
       await expect(tagEditor.cueEndInput).toHaveValue('00:10:00');
       await tagEditorActions.close();
     });
+
+    await stepLogger.step('An Album Rating is saved for the CUE album, shows on its card at once and stays after a reload', async () => {
+      const openArtist = async () => {
+        await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
+        await galleryActions.waitForGalleryReady();
+      };
+      const openEditor = () => tagEditorActions.openForAlbum({
+        artist: ARTIST, album: ALBUM, year: YEAR, expectedTrackCount: TRACKS.length, galleryActions, trackModalActions,
+      });
+      const cardShowsTheRating = (when) => expect.poll(
+        // The stars an owner can click are a slider named "Album rating": the number stands beside them.
+        async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).text,
+        { message: `the card shows the rating ${when}`, timeout: 15000 },
+      ).toBe('4/10');
+      await openArtist();
+      await openEditor();
+      await tagEditorActions.setAlbumRating(4);
+      await tagEditorActions.applyCueTagsAndWaitForSave();
+      await tagEditorActions.close();
+      await cardShowsTheRating('at once');
+      await openArtist();
+      await cardShowsTheRating('after a reload');
+      await openEditor();
+      await expect(tagEditor.albumRatingInput, 'Edit Tags reads it back').toHaveValue('4');
+      await tagEditorActions.close();
+    });
   } catch (error) {
     originalFailure = error;
   } finally {

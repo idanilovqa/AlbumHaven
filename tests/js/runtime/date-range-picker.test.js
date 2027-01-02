@@ -51,6 +51,7 @@ function mountPicker(counter, rowCount) {
     getComputedStyle: () => ({ backgroundColor: 'rgb(20, 24, 28)', getPropertyValue: () => '' }),
     MutationObserver: observer,
     ResizeObserver: observer,
+    addEventListener(type, listener) { counter.count('listeners'); windowListeners.set(type, listener); },
     CustomEvent: class { constructor(type, init) { Object.assign(this, { type }, init); } },
     Event: class { constructor(type) { this.type = type; } },
   });

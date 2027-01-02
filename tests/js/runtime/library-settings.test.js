@@ -314,7 +314,7 @@ test('a trigger-width choice list grows to its longest choice within the viewpor
     createElement: () => makeNode(null), querySelector: () => null };
   context.addEventListener = () => {}; context.removeEventListener = () => {};
   context.innerHeight = 800;
-  context.syncTriggerAnchor = () => {}; context.clearTriggerAnchor = () => {};
+  context.syncTriggerAnchor = (_menu, _trigger, { place }) => place(); context.clearTriggerAnchor = () => {};
   const open = (triggerWidth, viewportWidth, naturalWidth) => {
     context.innerWidth = viewportWidth; contentWidth = naturalWidth;
     const trigger = makeNode({ left: 20, top: 100, bottom: 140, width: triggerWidth });
@@ -671,23 +671,65 @@ test('mobile Library path actions remain read-only despite server manage permiss
   assert.equal(context.librarySettingsReadOnlyClient(), false);
 });
 
-test('Library Data Corrections is the last section, defaults to Display only, and saves the chosen mode', () => {
+test('Library Data Corrections is the next-to-last section, defaults to Display only, and saves the chosen mode', () => {
   const { context } = loadHelpers();
   context.state.utility.librarySettings.loaded = true;
   context.state.utility.librarySettings.allowedActions['library.files.edit_tags'] = true;
   const markup = context.buildUtilityLibrarySettingsDetail();
   const corrections = markup.indexOf('Library data corrections');
-  assert.ok(corrections > 0 && corrections > markup.lastIndexOf('<section'));
+  const sections = [...markup.matchAll(/<section/g)].map((match) => match.index);
+  assert.ok(corrections > sections.at(-2) && corrections < sections.at(-1), 'only Convert rare lossless formats to follows it');
   assert.doesNotMatch(markup, /data-save-library-settings|data-reload-library-settings|Save library settings/, 'the page actions live in the Settings footer');
   assert.doesNotMatch(markup, /Album ratings/);
   assert.match(markup, /<p[^>]*>Corrects text metadata across your whole library\.<\/p>/);
   assert.match(markup, /value="display_only" data-library-metadata-corrections="display_only"\s+checked[^>]*><span>Display only<\/span>/);
   assert.match(markup, /value="write_tags" data-library-metadata-corrections="write_tags"\s+ ><span>Write in tags<\/span>/);
   // The shared radio component owns the hand cursor; radios themselves show no hover outline.
-  assert.equal((markup.match(/<label class="appearance-option ui-radio-option">/g) || []).length, 2);
+  assert.equal((markup.match(/<label class="appearance-option ui-radio-option">/g) || []).length, 4);
   const radio = { disabled: false, getAttribute: () => 'write_tags', closest: selector => (selector.includes('data-library-metadata-corrections') ? radio : null) };
   assert.equal(context.handleLibrarySettingsClick({ target: radio, preventDefault() {} }), true);
   assert.equal(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).metadata_corrections, 'write_tags');
+});
+
+test('Fix certain cover problems automatically is a switch of Library data corrections, on by default, and saves off', () => {
+  const { context } = loadHelpers();
+  context.state.utility.librarySettings.loaded = true;
+  assert.equal(context.getLibrarySettingsDraft().cover_fixes, 'automatic');
+  const section = context.buildLibraryDataCorrectionsSection(context.getLibrarySettingsDraft());
+  assert.equal((section.match(/id="library-cover-fixes"/g) || []).length, 1);
+  assert.match(section, /Fix certain cover problems automatically/);
+  assert.ok(section.includes("<p class=\"library-settings-section-description\">When an album shows another recording's cover and its own cover is in its folder, the app uses that one. No file is written; Undo is in Cover Look Up.</p>"));
+  context.document = { getElementById: () => null };
+  const toggle = { id: 'library-cover-fixes', disabled: false, closest: selector => (selector.includes('#library-cover-fixes') ? toggle : null) };
+  assert.equal(context.handleLibrarySettingsClick({ target: toggle, preventDefault() {} }), true);
+  assert.equal(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).cover_fixes, 'off');
+  assert.equal(context.handleLibrarySettingsClick({ target: toggle, preventDefault() {} }), true);
+  assert.equal(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).cover_fixes, 'automatic');
+  // Without the manage permission a click changes nothing.
+  context.state.utility.librarySettings.allowedActions = {};
+  assert.equal(context.handleLibrarySettingsClick({ target: toggle, preventDefault() {} }), true);
+  assert.equal(context.getLibrarySettingsDraft().cover_fixes, 'automatic');
+});
+
+test('Convert rare lossless formats to is the last section, defaults to FLAC, says which files it affects, and saves MP3', () => {
+  const { context } = loadHelpers();
+  context.state.utility.librarySettings.loaded = true;
+  const markup = context.buildUtilityLibrarySettingsDetail();
+  const section = markup.slice(markup.lastIndexOf('<section'));
+  assert.match(section, /Convert rare lossless formats to/);
+  assert.match(section, /<p[^>]*>Used when you approve converting or splitting \.wv, \.iso\.wv, \.ape, \.tta, \.dsf or \.mdf files\. FLAC, WAV, MP3, M4A, OGG and Opus files are never converted\.<\/p>/);
+  assert.match(section, /value="flac" data-library-rare-lossless-format="flac"\s+checked\s+><span>FLAC<\/span>/);
+  assert.match(section, /value="mp3" data-library-rare-lossless-format="mp3"\s+ ><span>MP3 \(quality loss\)<\/span>/);
+  const radio = { disabled: false, getAttribute: () => 'mp3', closest: selector => (selector.includes('data-library-rare-lossless-format') ? radio : null) };
+  assert.equal(context.handleLibrarySettingsClick({ target: radio, preventDefault() {} }), true);
+  assert.equal(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).rare_lossless_format, 'mp3');
+  // Without the manage permission both choices are visibly disabled and a click changes nothing.
+  context.state.utility.librarySettings.allowedActions = {};
+  const locked = context.buildLibraryRareLosslessFormatSection(context.getLibrarySettingsDraft());
+  assert.equal((locked.match(/type="radio"[^>]*\sdisabled>/g) || []).length, 2);
+  const flac = { disabled: true, getAttribute: () => 'flac', closest: selector => (selector.includes('data-library-rare-lossless-format') ? flac : null) };
+  assert.equal(context.handleLibrarySettingsClick({ target: flac, preventDefault() {} }), true);
+  assert.equal(context.getLibrarySettingsDraft().rare_lossless_format, 'mp3');
 });
 
 test('Library Data Corrections is visibly disabled without the manage permission', () => {

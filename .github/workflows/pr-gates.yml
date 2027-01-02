@@ -406,7 +406,7 @@ jobs:
     env: &instrumentation-env
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
-      REAL_SERVER_LEG: ${{ matrix.leg.job == 'api36-real-server' }}
+      REAL_SERVER_LEG: ${{ startsWith(matrix.leg.job, 'api36-real-server') }}
       # The update cases run first on this leg's fresh emulator, so they never lean on state another
       # case left behind (run 50984342845: after the battery cases, the page never got updates.state).
       UPDATE_LEG: ${{ matrix.leg.job == 'api36-shell-update' }}
@@ -605,7 +605,7 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.leg.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
+            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" ${{ matrix.leg.job }} || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.leg.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
@@ -741,6 +741,32 @@ jobs:
       # on a contract that did not measure its registered entry.
       - name: Verify bounded interaction JavaScript contract evidence
         run: node scripts/run-bounded-interactions.cjs --node-evidence "$RUNNER_TEMP/node-tests"
+
+      # Report only: each count limit above what its test measured, widest first.
+      - name: Report the count limits of the JavaScript contracts
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/node-tests/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+
+      # The Linux fpcalc the repository carries (music_app/vendor/fpcalc), on Linux: its SHA-256 is compared
+      # with the pinned value before the program is first run, then the fingerprint tests run it on made-up
+      # songs and must reach the texts pinned in the test file, the same the Windows program makes in the
+      # Python jobs. Nothing is downloaded but pytest and its dependencies, which this job lacks; the tests use no
+      # database, and tests/py/conftest.py is written for the Windows Python jobs and is left out.
+      - name: Check and run the Linux fingerprint program
+        shell: bash
+        run: |
+          set -euo pipefail
+          program=music_app/vendor/fpcalc/linux-x86_64/fpcalc
+          pinned="$(sed -n 's|^ *"linux-x86_64/fpcalc": "\([0-9a-f]\{64\}\)",.*|\1|p' music_app/services/sound_fingerprint.py)"
+          [[ "$pinned" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::No pinned SHA-256 for the Linux fpcalc was found."; exit 1; }
+          echo "$pinned  $program" | sha256sum --check --strict -
+          test -x "$program" || { echo "::error::The Linux fpcalc is not stored as a program."; exit 1; }
+          uv pip install --system --python "${{ env.pythonLocation }}" "$(grep -E '^pytest==' requirements.txt)"
+          python -m pytest -q --noconftest -p no:cacheprovider -rs tests/py/test_sound_fingerprint.py | tee "$RUNNER_TEMP/fingerprint-tests.txt"
+          if grep -q "no fpcalc is carried for this computer" "$RUNNER_TEMP/fingerprint-tests.txt"; then
+            echo "::error::The fingerprint tests did not run the carried Linux fpcalc."; exit 1
+          fi
 
       # Fails the job when the Android classification above failed. The tests still ran, so one run
       # reports both.
@@ -1012,7 +1038,7 @@ jobs:
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
   test_python:
-    name: &python-name "Python Tests: ${{ matrix.shard }}/8"
+    name: &python-name "Python Tests: ${{ matrix.shard }}/14"
     needs:
       - review_scope
       - review_prerequisites
@@ -1023,10 +1049,11 @@ jobs:
     timeout-minutes: &python-timeout-minutes 30
     strategy:
       fail-fast: &python-fail-fast false
-      # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
-      # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first. The shards are
-      # tests/ci/ci-waves.json's units of test_python, which the plan puts in this wave or in the copy's; the name
-      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 8, since a copy's job-total is only its own list's length.
+      # Fourteen shards of three pytest workers each: the heaviest has 17.9 minutes of tests (each file at its slowest
+      # measured run, 2026-12-30) and 20.4 with the 2.5 a job takes besides, so it stays within its limit on a machine
+      # 1.4 times slower still; with twelve it had 23.3 and 1.2. A shard's three workers take its heavy units first. The
+      # shards are tests/ci/ci-waves.json's units of test_python, which the plan puts in this wave or in the copy's; the name
+      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 14, since a copy's job-total is only its own list's length.
       matrix:
         shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave1_json != '[]' && needs.review_scope.outputs.test_python_wave1_json || '["none"]') }}
     env: &python-env
@@ -1276,7 +1303,7 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/8
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/14
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
@@ -3526,6 +3553,9 @@ jobs:
         id: plan
         run: node scripts/ci/plan-codex-review.cjs --output-dir .tmp/codex-review
 
+      - name: Install the parser the runtime bundle is built with
+        run: npm ci --ignore-scripts
+
       - name: Verify generated runtime parity before review
         run: |
           node <<'NODE'
@@ -4396,6 +4426,12 @@ jobs:
           npm ci
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
 
+      # Report only: each count limit above what its test measured, widest first. Without the evidence it prints none.
+      - name: Report the count limits of the Python contracts
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+
       # The gate's own check of scope's reuse claim: the named run must still prove every job and leg main skipped.
       - name: Verify main-run reuse
         if: ${{ github.event_name == 'push' && needs.review_scope.outputs.reuse_json != 'null' }}
@@ -4619,7 +4655,9 @@ jobs:
 
       # Report only: this run's measured times that left TARGET MET, each beside its value in the last recorded run and
       # its recorded maximum (tests/ci/performance-recorded-maxima.json), read from the performance results the flake
-      # report downloaded. It never changes this job's conclusion: a time over its hard ceiling fails in its own job.
+      # report downloaded. Then every limit beside its slowest recorded value, the ones above the rule marked, so each
+      # release shows a limit a speed-up left too wide. It never changes this job's conclusion: a time over its hard
+      # ceiling fails in its own job.
       - name: Report the measures that left TARGET MET
         if: ${{ !cancelled() && steps.flake_report.conclusion != 'skipped' }}
         continue-on-error: true
@@ -4628,6 +4666,8 @@ jobs:
         run: >-
           node scripts/ci/performance-recorded-maxima.cjs report
           --artifacts "$RUNNER_TEMP/flake-report-inputs"
+          --summary "$GITHUB_STEP_SUMMARY"
+          && node scripts/ci/performance-recorded-maxima.cjs limits
           --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload flake report

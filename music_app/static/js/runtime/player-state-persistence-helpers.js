@@ -20,6 +20,8 @@ function buildPersistedPlayerTrack(track) {
     ...(Number(track.durationSeconds) > 0
       ? { durationSeconds: Number(track.durationSeconds) }
       : {}),
+    // The playlist or Album Top it is played from (saved-lists.js).
+    ...(track.savedList?.ref ? { savedList: { mode: String(track.savedList.mode), ref: String(track.savedList.ref) } } : {}),
   };
 }
 
@@ -385,6 +387,7 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
+      restartReason: 'restored after a page load',
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,

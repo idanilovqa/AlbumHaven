@@ -14,6 +14,10 @@
 /* A phone's pinch sets the size (1 to 1.6) for every track table on its pages; titles ellipsize as rows grow. */
 #mobile-page-outlet .album-track-table { zoom: var(--album-track-table-scale, 1); }
 
+/* The table's header: its actions stand on the right, above the first row. */
+.album-track-table__header { display: flex; justify-content: flex-end; align-items: center; min-height: 18px; padding: 0 2px 4px; }
+.album-track-table__header-actions { display: inline-flex; align-items: center; gap: 6px; }
+
 /* Column priority: #, Track and Length always fit; Problem appears only when needed; File path yields first. */
 .album-track-table { container-type: inline-size; }
 .album-track-table__frame { --album-track-table-columns: 36px minmax(0, 1fr) minmax(54px, auto); min-width: 0; }
@@ -31,9 +35,12 @@
 .album-track-table[data-track-preference-columns] .album-track-table__disc {
   --album-track-title-column: minmax(0, 1fr);
   --album-track-preference-pair: 78px 52px 30px;
+  --album-track-cover-column: ;
+  --album-track-song-columns: ;
   --album-track-path-column: ;
   --album-track-problem-column: ;
-  --album-track-preference-columns: 36px var(--album-track-title-column) var(--album-track-preference-pair) var(--album-track-path-column) var(--album-track-problem-column) minmax(54px, auto);
+  --album-track-number-column: 36px;
+  --album-track-preference-columns: var(--album-track-number-column) var(--album-track-cover-column) var(--album-track-title-column) var(--album-track-song-columns) var(--album-track-preference-pair) var(--album-track-path-column) var(--album-track-problem-column) var(--album-track-length-column, minmax(54px, auto));
 }
 .album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(140px, 1fr); --album-track-path-column: minmax(160px, .9fr); }
 .album-track-table[data-track-preference-columns][data-track-problem-column] .album-track-table__disc { --album-track-problem-column: 20px; }
@@ -44,9 +51,43 @@
   .album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(0, 1fr); --album-track-path-column: ; }
   .album-track-table[data-track-preference-columns] [data-cdt-column="path"] { display: none; }
 }
+/* A playlist's songs: a cover that opens full size, and an album of their own. A narrower table names the album
+   and its year under the title instead, and the artist under them. */
+.album-track-table[data-track-song-columns] .album-track-table__disc { --album-track-cover-column: 32px; --album-track-song-columns: minmax(0, .8fr); }
+.album-track-table[data-track-song-columns] [data-cdt-column="album"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-track-table[data-track-song-columns] [role="cell"][data-cdt-column="album"] { color: var(--appearance-muted, var(--muted)); }
+.album-track-table__secondary-album { order: -1; display: var(--album-track-secondary-album, inline); }
+.album-track-table__secondary-mark { display: var(--album-track-secondary-mark, inline); }
+.album-track-table .utility-artbox-trigger { display: block; width: 100%; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
+.album-track-table .utility-artbox-trigger:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+@container (min-width: 800px) {
+  /* The second line is a container of its own, so its inner part is told by a property. */
+  .album-track-table[data-track-song-columns] .album-track-table__secondary { --album-track-secondary-album: none; }
+}
+@container (max-width: 799px) {
+  .album-track-table[data-track-song-columns] .album-track-table__disc { --album-track-cover-column: 42px; --album-track-song-columns: ; }
+  .album-track-table[data-track-song-columns] .album-track-table__secondary { --album-track-secondary-lines: flex; --album-track-secondary-mark: none; }
+  .album-track-table[data-track-song-columns] [data-cdt-column="album"] { display: none; }
+}
+/* A playlist's row is moved by the handle left of its number. The number's cell takes no position of its own: the
+   playing row's spectrum in it runs around the row, so the handle stands in the cell's padding by its margin. */
+.album-track-table[data-track-movable] .album-track-table__disc { --album-track-number-column: 58px; }
+.album-track-table[data-track-movable] [data-cdt-column="number"] { padding-left: 22px; }
+.album-track-table__grip { position: absolute; z-index: 1; inset-block: 0; display: grid; place-items: center; width: 30px; margin-left: -30px; padding: 0; border: 0 !important; border-radius: 6px; background: none !important; box-shadow: none !important; color: var(--appearance-muted, var(--muted)); opacity: .5; cursor: grab; touch-action: none; }
+.album-track-table__grip svg { width: 18px; height: 18px; fill: currentColor; }
+.album-track-table__row.is-carried .album-track-table__grip, .album-track-table__grip:focus-visible { color: var(--text); opacity: 1; }
+.album-track-table__grip:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: -3px; }
+.album-track-table__row.is-carried { border-radius: 9px; background: color-mix(in srgb, var(--text) 14%, var(--panel, #1a1a1a)) !important; box-shadow: 0 10px 22px #000a; }
+@media (hover: hover) {
+  .album-track-table__row:hover .album-track-table__grip { color: var(--text); opacity: 1; }
+}
+/* Selected songs on their way to a playlist in the side panel. */
+.carried-songs { min-width: 0; padding: 6px 12px; font-size: .85rem; pointer-events: none; }
+.is-carrying, .is-carrying * { cursor: grabbing !important; }
+#sidebar-list .navigation-tree-item.is-drop-target { outline: 1px solid var(--appearance-player-accent, var(--accent)) !important; outline-offset: -1px; }
 .album-track-table__tools { display: none; justify-content: flex-end; margin-bottom: 4px; }
 @container (max-width: 639px) {
-  .album-track-table[data-track-field="plays"] .album-track-table__disc { --album-track-preference-pair: 52px 30px; }
+  .album-track-table[data-track-field="plays"] .album-track-table__disc { --album-track-preference-pair: 34px 30px; }
   .album-track-table[data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 78px 30px; }
   .album-track-table[data-track-field="none"] .album-track-table__disc { --album-track-preference-pair: 30px; }
   .album-track-table:not([data-track-field="rating"]) [data-cdt-column="rating"],
@@ -55,6 +96,13 @@
 }
 @container (max-width: 479px) {
   .album-track-table[data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 40px 30px; }
+  /* A playlist's song has a cover too: every other column is as narrow as what it shows, the title takes the rest. */
+  .album-track-table[data-track-song-columns] .compact-data-table { --cdt-gap: 6px; }
+  .album-track-table[data-track-song-columns] .compact-data-table-row { padding-inline: 8px; }
+  .album-track-table[data-track-song-columns] .album-track-table__disc { --album-track-number-column: 28px; --album-track-cover-column: 38px; --album-track-length-column: 40px; }
+  .album-track-table[data-track-movable] .album-track-table__disc { --album-track-number-column: 44px; }
+  .album-track-table[data-track-song-columns][data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 34px 28px; }
+  .album-track-table[data-track-song-columns] [role="columnheader"] { font-size: .66rem; }
   .album-track-table__track-rating .stars { display: none; }
   .album-track-table__track-rating .rating-sheet-open { display: block; margin: 0 auto; }
 }
@@ -86,11 +134,13 @@
    A collapsed section hides its length and keeps one hairline. */
 .album-track-table__disc--collapsible > summary.album-track-table__disc-heading { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 6px 4px 8px; color: var(--appearance-ink, var(--text)); font-size: .92rem; font-weight: 500; }
 .album-track-table__disc--collapsible > summary::before { align-self: center; color: var(--appearance-ink, var(--text)); }
+/* Among lines of text instead of a table: the arrow on their edge, the name at the indent of their rows. */
+.album-track-table__disc--collapsible[data-heading-edge="flush"] > summary.album-track-table__disc-heading { gap: 0; padding-inline: 0; }
+.album-track-table__disc--collapsible[data-heading-edge="flush"] > summary::before { flex: none; width: .84rem; margin-right: 0; transform-origin: .18em 50%; }
 .album-track-table__disc-title { font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
 .album-track-table__disc-count { color: var(--appearance-muted, var(--muted)); font-size: .78rem; }
 .album-track-table__disc--collapsible:not([open]) > summary { border-bottom: 1px solid color-mix(in srgb, var(--appearance-line, var(--border)) 80%, transparent); }
 .album-track-table__title[data-title-prefix]::before { content: attr(data-title-prefix); }
-.album-track-table [data-track-row-path] { user-select: none; }
 /* Loading skeleton rows sized like real rows. */
 @keyframes album-track-table-skeleton { to { background-position: -200% 0; } }
 .album-track-table__skeleton { display: block; height: 10px; border-radius: 999px; background: linear-gradient(90deg, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 25%, color-mix(in srgb, var(--appearance-ink, var(--text)) 16%, transparent) 50%, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 75%); background-size: 200% 100%; animation: album-track-table-skeleton 1.2s ease-in-out infinite; }
@@ -112,15 +162,16 @@
 :root[data-appearance-mode='light'] :is(.utility-detected-table, .utility-track-problem-table) .compact-data-table {
   border-color: var(--album-track-table-edge, color-mix(in srgb, var(--appearance-line, var(--border)) 72%, transparent));
   border-radius: 9px;
-  overflow: visible;
   background: var(--album-track-table-surface, var(--appearance-table-surface, color-mix(in srgb, var(--appearance-card, var(--panel, #101a29)) 94%, var(--appearance-ink, var(--text, #f3f6fa)))));
   color: var(--appearance-ink, var(--text));
 }
-/* Each summary (main-album total and final total) receives the table edge handoff. */
+/* Each summary (a disc's length, main-album total and final total) receives the table edge handoff. */
+.album-track-table__disc .compact-data-table:has(+ .album-track-table__total),
 .album-track-table__frame:has(.album-track-table__total) .album-track-table__disc:is(:last-of-type, :has(> .album-track-table__total)) .compact-data-table {
   position: relative;
   border-bottom-right-radius: 0;
 }
+.album-track-table__disc .compact-data-table:has(+ .album-track-table__total)::after,
 .album-track-table__frame:has(.album-track-table__total) .album-track-table__disc:is(:last-of-type, :has(> .album-track-table__total)) .compact-data-table::after {
   content: '';
   pointer-events: none;
@@ -140,8 +191,8 @@
 .album-track-table .compact-data-table-row { position: relative; isolation: isolate; }
 /* Keep offscreen row geometry exact while skipping its controls and text layout. The estimate is the height of
    the row's content; the browser adds the row's own padding and border to it. A one-line row's content is its
-   28px number and Play cell at every density. */
-.album-track-table__disc--collapsible .album-track-table__row {
+   28px number and Play cell at every density. A playlist's songs are one group without a fold, but as many. */
+:is(.album-track-table__disc--collapsible, .album-track-table[data-track-song-columns]) .album-track-table__row {
   line-height: 1.2;
   content-visibility: auto;
   contain-intrinsic-block-size: auto 28px;
@@ -171,8 +222,8 @@
 }
 @media (hover: hover) { .album-track-table .album-track-table__row--search-match:hover { background: color-mix(in srgb, var(--album-track-accent) 15%, transparent); } }
 /* The track a cleared search had found blinks exactly twice in the full list, slowly, then goes plain
-   (LOOSE-SEARCH-CLEAR-01, owner; it was three 0.8 s blinks, owner 2026-11-21). LOOSE_TRACKS_FOUND_FLASH_MS in
-   modal-and-overlay-helpers.js is the whole animation, 2 x 1.2 s. */
+   (LOOSE-SEARCH-CLEAR-01, owner; it was three 0.8 s blinks, owner 2026-11-21), as does the Edits Queue row it is
+   opened at. ALBUM_TRACK_TABLE_FOUND_FLASH_MS in album-track-table.js is the whole animation, 2 x 1.2 s. */
 .album-track-table__row--found { animation: album-track-table-found 1.2s ease-in-out 2; }
 @keyframes album-track-table-found {
   50% { background: color-mix(in srgb, currentColor 22%, transparent); box-shadow: inset 3px 0 0 var(--album-track-accent); }
@@ -180,6 +231,7 @@
 @media (prefers-reduced-motion: reduce) {
   .album-track-table__row--found { animation: none; background: color-mix(in srgb, currentColor 14%, transparent); }
 }
+[data-track-input="pointer"] .album-track-table__row:focus-visible:not(.album-track-table__row--playing, .album-track-table__row--current) { outline: none; }
 .album-track-table__row--playing {
   border-radius: 8px;
   outline: 1px solid color-mix(in srgb, var(--album-track-accent) 86%, transparent);
@@ -276,9 +328,47 @@
   100% { opacity: 0; transform: rotate(1turn) scale(1); filter: brightness(1); }
 }
 .album-track-table .album-track-table__section-row { min-height: 0; padding-block: 7px; background: color-mix(in srgb, var(--appearance-ink, var(--text)) 6%, transparent); }
-.album-track-table__section-title { font-weight: 750; color: var(--appearance-ink, var(--text)); }
+.album-track-table__section-row > * { min-width: 0; max-width: 100%; }
+.album-track-table__section-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; color: var(--appearance-ink, var(--text)); }
+/* A heading and its edition's icon share one centre line; a long heading ends in "…" before the icon. */
+.album-track-table__section-heading { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.album-track-table__section-heading > a { flex: none; }
 .album-track-table__title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A covered track's original band after its title, dimmed: "(Ironvale cover)". */
+.album-track-table__cover-of { margin-left: 0.15em; color: var(--appearance-muted, var(--muted)); }
+/* A title's version note ("(Instrumental)", " - Live"), dimmed beside the song's name (album-track-table.js). */
+.album-track-table__title-note { color: var(--appearance-muted, var(--muted)); }
+/* A title's Latin form after the album details' "•" separator, dimmed (S7, 1A). */
+.album-track-table__transliteration { color: var(--appearance-muted, var(--muted)); }
+.album-track-table__transliteration > [aria-hidden="true"] { margin: 0 8px; }
+/* Settings "Exclude languages" (D2 row 21) hides a shown Latin form at once; the next render drops it. */
+:root[data-excluded-latin-languages~="jpn"] .album-track-table__transliteration[data-latin-language="jpn"],
+:root[data-excluded-latin-languages~="zho"] .album-track-table__transliteration[data-latin-language="zho"],
+:root[data-excluded-latin-languages~="kor"] .album-track-table__transliteration[data-latin-language="kor"],
+:root[data-excluded-latin-languages~="ell"] .album-track-table__transliteration[data-latin-language="ell"],
+:root[data-excluded-latin-languages~="ara"] .album-track-table__transliteration[data-latin-language="ara"],
+:root[data-excluded-latin-languages~="heb"] .album-track-table__transliteration[data-latin-language="heb"],
+:root[data-excluded-latin-languages~="tha"] .album-track-table__transliteration[data-latin-language="tha"],
+:root[data-excluded-latin-languages~="other"] .album-track-table__transliteration[data-latin-language="other"] { display: none; }
+/* The credit line is dimmed, its artist names, "feat." and a year alike, in every track table; a featured artist is
+   told apart by an underline alone (a linked one by the text link's underlined variant). */
 .album-track-table__secondary { display: block; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; }
+.album-track-table__credit-guest { text-decoration-line: underline; text-underline-offset: .18em; }
+/* A title sharing its text line with a badge ("Local only") or an edition's icon: they sit centred on the title's
+   line and stay in view, the title ellipsizing before them. The line's own height is the font's (normal), so the
+   title text's box is its glyphs' box and centring the two centres the glyphs. */
+.album-track-table__title-line {
+  display: inline-flex; align-items: center; gap: 8px; max-inline-size: 100%; line-height: normal; vertical-align: top;
+}
+.album-track-table__title-line > * { flex: none; }
+.album-track-table__title-line > .album-track-table__title-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A title's translation (matcher 12): dimmed and italic on a line of its own, so it never reads as the credit line. */
+.album-track-table__translation {
+  display: block; overflow: hidden; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; font-style: italic;
+  line-height: 1.15; text-overflow: ellipsis; white-space: nowrap;
+}
+.album-track-table:not([data-density='default']) .album-track-table__row--translated [data-cdt-column="title"] { max-block-size: none; }
+.album-track-table__row--translated .album-track-table__title { padding-block: 3px; }
 .album-track-table__mobile-meta { display: none; }
 .album-track-table__metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .album-track-table__metric-empty { color: var(--appearance-muted, var(--muted)); }
@@ -297,7 +387,7 @@
 .album-track-table [data-cdt-column="year"],
 .album-track-table [data-cdt-column="popularity"] { text-align: center; }
 .album-track-table__secondary { container-type: inline-size; overflow: hidden; }
-.album-track-table__secondary > span { display: block; width: max-content; }
+.album-track-table__secondary > span { display: var(--album-track-secondary-lines, block); flex-direction: column; width: max-content; }
 .album-track-table__secondary.is-credit-overflowing > span { animation: running-line-pan var(--running-line-duration) linear infinite alternate; }
 /* Turning off album table motion also stops credit panning. */
 .album-track-table[data-playing-animation='disabled'] .album-track-table__secondary > span { animation: none; }
@@ -307,11 +397,32 @@
 /* Default density (pages of loose tracks): between Album Details' compact rows and the earlier roomy rows
    (owner, 11-29: those felt enormous). Normal text size and a small gap between the title and its second line. */
 .album-track-table[data-density='default'] .album-track-table__secondary { margin-top: 3px; font-size: max(.78em, .7rem); line-height: 1.25; }
+/* Phone: the Latin form stays on the title's line after its dot, and a covered track's original band after its space,
+   as on a desktop; that line wraps where it runs out of room instead of cutting them off, and the translation and
+   the credit keep their lines below.
+   Only a row with either may grow; a credit alone keeps sharing the compact row (INT-036). */
+@media (max-width: 900px) {
+  .album-track-table:not([data-density='default']) .album-track-table__row--covered [data-cdt-column="title"],
+  .album-track-table:not([data-density='default']) .album-track-table__row--latin [data-cdt-column="title"] { max-block-size: none; }
+  .album-track-table__row--covered .album-track-table__title,
+  .album-track-table__row--latin .album-track-table__title { padding-block: 3px; white-space: normal; line-height: 1.25; }
+  /* A word joiner keeps the dot on the title's last character, which a CJK title could otherwise break after. */
+  .album-track-table__transliteration > [aria-hidden="true"]::before { content: '\2060'; }
+  .album-track-table__row--covered .album-track-table__secondary,
+  .album-track-table__row--latin .album-track-table__secondary { margin-top: 2px; }
+}
 /* Two-line rows keep within the approved 50px at the app's 16px root (a row read 51.8px with the default 7px). */
 .album-track-table[data-density='default'] .album-track-table__row--secondary { padding-top: 6px; padding-bottom: 6px; }
+.album-track-table[data-density='default'][data-track-song-columns] .album-track-table__row--secondary,
 .album-track-table[data-density='default'] .album-track-table__disc--collapsible .album-track-table__row--secondary {
   /* The title's line, the gap under it and the second line, as the rules above set them. */
   contain-intrinsic-block-size: auto calc(1.2em + 3px + 1.25 * max(.78em, .7rem));
+}
+@container (max-width: 799px) {
+  /* The album and the artist stand on lines of their own there. */
+  .album-track-table[data-density='default'][data-track-song-columns] .album-track-table__row--secondary {
+    contain-intrinsic-block-size: auto calc(1.2em + 3px + 2.5 * max(.78em, .7rem));
+  }
 }
 .album-track-table__path { display: block; min-width: 0; overflow: hidden; color: var(--appearance-muted, var(--muted)); font-size: 0.72rem; text-overflow: ellipsis; white-space: nowrap; }
 .album-track-table .track-duration { margin-left: 0; color: var(--appearance-ink, var(--text)); }
@@ -383,7 +494,6 @@
   .album-track-table__row:hover .album-track-table__number { visibility: hidden; }
   .album-track-table__row:hover .album-track-table__play { opacity: 1; }
 }
-.album-track-table__title, .album-track-table__path { user-select: text; }
 .album-track-table__row, .album-track-table__title, .album-track-table__path { cursor: pointer; }
 
 @media (max-width: 720px) {

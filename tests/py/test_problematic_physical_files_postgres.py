@@ -78,7 +78,8 @@ def physical_catalog(request):
             owned = {}
 
             def album(label, directory, *, root_name="main", stale=False, size=1024,
-                      cached_size="same", compilation=False, identity=(None, None)):
+                      cached_size="same", compilation=False, identity=(None, None), read_problem=None,
+                      length=None):
                 library = other_library if root_name == "foreign" else library_id
                 artist = connection.execute("""
                     insert into library.local_artists(library_id, artist_key, name)
@@ -95,14 +96,15 @@ def physical_catalog(request):
                 """, (library, artist, key, label, base + "/cover.jpg", json.dumps(metadata))).fetchone()["id"]
                 track = connection.execute("""
                     insert into library.local_tracks
-                      (library_id, album_id, artist_id, track_key, title, disc_number, track_number)
-                    values (%s, %s, %s, %s, 'Track', 1, 1) returning id
-                """, (library, album_id, artist, key)).fetchone()["id"]
+                      (library_id, album_id, artist_id, track_key, title, disc_number, track_number, duration_seconds)
+                    values (%s, %s, %s, %s, 'Track', 1, 1, %s) returning id
+                """, (library, album_id, artist, key, length)).fetchone()["id"]
                 path = f"{base}/{directory}/{label}.flac"
                 entry = {"path": path, "album": label, "album_artist": "Contract Artist",
                          "artist": "Guest Artist" if compilation else "Contract Artist",
                          "title": "Track", "year": "2001", "track_number": 1,
-                         "disc_number": 1, "size": size if cached_size == "same" else cached_size}
+                         "disc_number": 1, "size": size if cached_size == "same" else cached_size,
+                         "audio_read_problem": read_problem}
                 connection.execute("""
                     insert into library.local_track_files
                       (track_id, library_root_id, private_path, file_size_bytes, metadata,
@@ -155,6 +157,9 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     second = album("Mixed Two", "mixed")
     empty = album("Empty Audio", "empty", size=0)
     canonical_empty = album("Canonical Empty", "canonical-empty", size=0, cached_size=1024)
+    damaged = album("Damaged Audio", "damaged", read_problem={"cause": "HeaderNotFoundError", "tags_read": False})
+    short = album("Short Audio", "short", length=0, read_problem={"cause": "UnderOneSecond", "tags_read": True})
+    album("Stale Damaged", "stale-damaged", stale=True, read_problem={"cause": "HeaderNotFoundError"})
     album("Stale Cached Zero", "stale-zero", size=1024, cached_size=0)
     album("Synthetic Cached Zero", "synthetic-zero", size=None, cached_size=0)
     album("Unknown Size", "unknown", size=None)
@@ -179,15 +184,17 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     candidate_ids = {row["album_id"] for row in _query(
         connection, candidate_summary=True, candidate_ids_only=True)}
     owned_ids = {value[0] for value in owned.values()}
-    assert candidate_ids & owned_ids == {first, second, empty, canonical_empty}
+    assert candidate_ids & owned_ids == {first, second, empty, canonical_empty, damaged, short}
 
     # Simulate page-sized selected-ID reads after candidate selection: every
     # affected record must retain context even when its companion is off-page.
     summaries = []
     for album_id, reason in [(first, "Mixed album metadata in one folder"),
                              (second, "Mixed album metadata in one folder"),
-                             (empty, "Empty audio file"),
-                             (canonical_empty, "Empty audio file")]:
+                             (empty, "Broken Files"),
+                             (canonical_empty, "Broken Files"),
+                             (damaged, "Broken Files"),
+                             (short, "Broken Files")]:
         rows = _query(connection, candidate_summary=True, selected_album_ids=True,
                       params={"album_ids": [album_id]})
         selected = [item for item in browse._problematic_album_projection_payloads(rows)
@@ -203,9 +210,54 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
                    for item in browse._problematic_album_projection_payloads(detail_rows)]
         assert len(details) == 1
         assert reason in details[0]["problem_reasons"]
+        if album_id in {damaged, short}:
+            [row] = details[0]["track_problem_rows"]
+            name = next(label for label, (identifier, _key) in owned.items() if identifier == album_id)
+            assert row["filename"].startswith(name) and row["reasons"] == [reason], "the album lists the song by name"
     assert sum("Mixed album metadata in one folder" in item["problem_reasons"]
                for item in summaries) == 2
-    assert sum("Empty audio file" in item["problem_reasons"] for item in summaries) == 2
+    assert sum("Broken Files" in item["problem_reasons"] for item in summaries) == 4
+
+
+@pytest.mark.parametrize("code", ["empty-audio-file", "damaged-audio-file",
+                                  browse._encoded_problem_reason_identity("Empty audio file"),
+                                  browse._encoded_problem_reason_identity("Damaged audio file")])
+def test_a_file_excluded_before_the_labels_became_one_stays_excluded(physical_catalog, code):
+    """The stored rule is read as it is: nothing rewrites it, and only the file it names is hidden."""
+    connection, album, owned = physical_catalog
+    broken = {"cause": "HeaderNotFoundError", "tags_read": False}
+    for label, facts in (("Empty Excluded", {"size": 0}), ("Damaged Excluded", {"read_problem": broken}),
+                         ("Empty Listed", {"size": 0}), ("Damaged Listed", {"read_problem": broken})):
+        album(label, label.replace(" ", "-").lower(), **facts)
+    paths = {}
+    for label in owned:
+        file = connection.execute("""
+            select files.private_path, tracks.library_id from library.local_track_files files
+            join library.local_tracks tracks on tracks.id = files.track_id where tracks.album_id = %s
+        """, (owned[label][0],)).fetchone()
+        paths[label] = file["private_path"]
+        if label.endswith("Excluded"):
+            connection.execute("insert into library.ignored_repairs (library_id, repair_key) values (%s, %s)",
+                               (file["library_id"], f"{file['private_path']}::problem-file::{code}"))
+
+    def listed(label):
+        """The album's reasons as the list and as its open entry show them; None for an album not listed."""
+        summary_rows = _query(connection, candidate_summary=True, selected_album_ids=True,
+                              params={"album_ids": [owned[label][0]]})
+        detail_rows = _query(connection, params={"album_key": owned[label][1]})
+        summaries = [browse._problematic_album_summary_payload(item)
+                     for item in browse._problematic_album_projection_payloads(summary_rows)]
+        details = [browse._problematic_album_detail_payload(item)
+                   for item in browse._problematic_album_projection_payloads(detail_rows)]
+        return [payload and payload["problem_reasons"] for payload in (*summaries, *details)]
+
+    assert {label: listed(label) for label in owned} == {
+        "Empty Excluded": [None, None], "Damaged Excluded": [None, None],
+        "Empty Listed": [["Broken Files"]] * 2, "Damaged Listed": [["Broken Files"]] * 2}
+    stored = connection.execute("select repair_key from library.ignored_repairs where repair_key like %s",
+                                (f"%::problem-file::{code}",)).fetchall()
+    assert {f"{paths[label]}::problem-file::{code}" for label in owned if label.endswith("Excluded")} <= {
+        row["repair_key"] for row in stored}
 
 
 @pytest.mark.parametrize("physical_catalog", ["explain"], indirect=True)

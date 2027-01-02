@@ -288,24 +288,6 @@ def _post_track_preference(
     )
 
 
-def _multipart_body(
-    *,
-    field_name: str,
-    filename: str,
-    content: bytes,
-    boundary: str = "album-haven-boundary",
-) -> tuple[bytes, str]:
-    body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
-        "Content-Type: application/octet-stream\r\n"
-        "\r\n"
-    ).encode("utf-8")
-    body += content
-    body += f"\r\n--{boundary}--\r\n".encode("utf-8")
-    return body, f"multipart/form-data; boundary={boundary}"
-
-
 def test_asgi_wave_b_routes_register_natively(asgi_app):
     from music_app.routes import api_wave_b_asgi_routes as asgi_routes
 
@@ -321,6 +303,7 @@ def test_asgi_wave_b_routes_register_natively(asgi_app):
         "/utilities/integrations/foobar/source/missing",
         "/utilities/integrations/foobar/source/upload",
         "/utilities/imports/local-playlists/analyze",
+        "/utilities/imports/local-playlists/entries",
         "/utilities/imports/local-playlists/import",
         "/utilities/integrations/lastfm",
         "/utilities/integrations/lastfm/scrobbles",
@@ -391,6 +374,7 @@ def test_asgi_integrations_and_foobar_asset_routes_preserve_payload_and_file_hea
         asgi_app,
         "GET",
         "/utilities/integrations/foobar/assets/how-to-modal-copy",
+        stays_connected=True,
     )
     download_status, download_headers, _download_body = _run_asgi_request(
         asgi_app,
@@ -426,7 +410,7 @@ def test_asgi_integrations_and_foobar_asset_routes_preserve_payload_and_file_hea
     assert "last_retry_summary" not in lastfm
     assert "sync_problem_count" not in lastfm
     assert foobar["help_route"] == "/utilities/integrations/foobar/help"
-    assert local_import["analyze_route"] == "/utilities/imports/local-playlists/analyze"
+    assert local_import["title"] == "Import Local Playlist"
     assert help_status == 200
     assert _decode_json(help_body)["reference_asset_count"] == 7
     assert asset_status == 200
@@ -1060,116 +1044,6 @@ def test_asgi_integrations_lastfm_enrichment_uses_route_sources(app, monkeypatch
         "listen_history_count": 42, "pending_scrobble_count": 7,
         "playback_statistics": statistics,
     }
-
-def test_asgi_local_playlist_import_preserves_missing_file_execute_and_supported_upload_contracts(app):
-    upload_body, content_type = _multipart_body(
-        field_name="playlist_file",
-        filename="road-trip.m3u",
-        content=b"#EXTM3U\n",
-    )
-    asgi_app = _make_asgi_app()
-
-    missing_status, _missing_headers, missing_body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/utilities/imports/local-playlists/analyze",
-    )
-    upload_status, _upload_headers, upload_response_body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/utilities/imports/local-playlists/analyze",
-        headers={"content-type": content_type},
-        body=upload_body,
-    )
-    execute_status, _execute_headers, execute_body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/utilities/imports/local-playlists/import",
-        json_body={"playlist_ref": "road-trip"},
-    )
-
-    assert missing_status == 400
-    assert _decode_json(missing_body) == {
-        "ok": False,
-        "error": "Select a local playlist file before running analysis.",
-    }
-    assert upload_status == 200
-    upload_payload = _decode_json(upload_response_body)
-    assert upload_payload["ok"] is True
-    assert upload_payload["analysis"]["source"]["filename"] == "road-trip.m3u"
-    assert upload_payload["analysis"]["source"]["size_bytes"] == 8
-    assert execute_status == 409
-    assert _decode_json(execute_body) == {
-        "ok": False,
-        "error": "Local playlist import execution lands in later phases after parser and persistence work.",
-    }
-
-
-def test_asgi_local_playlist_import_rejects_oversized_upload_before_multipart_parse(app, monkeypatch):
-    from music_app.routes import api_wave_b_asgi_routes as asgi_routes
-
-    parse_calls: list[object] = []
-    monkeypatch.setattr(
-        asgi_routes,
-        "_parse_multipart_file",
-        lambda *args, **kwargs: parse_calls.append(args) or None,
-    )
-    asgi_app = _make_asgi_app()
-
-    status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/utilities/imports/local-playlists/analyze",
-        headers={
-            "content-type": "multipart/form-data; boundary=album-haven-boundary",
-            "content-length": str(asgi_routes.MAX_LOCAL_PLAYLIST_ANALYZE_BYTES + 1),
-        },
-    )
-    reserved_status, _reserved_headers, reserved_body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/playlists",
-        headers={
-            "content-type": "multipart/form-data; boundary=album-haven-boundary",
-            "content-length": str(asgi_routes.MAX_LOCAL_PLAYLIST_ANALYZE_BYTES + 1),
-        },
-    )
-
-    assert status == 413
-    assert _decode_json(body) == {
-        "ok": False,
-        "error": "Selected playlist file is too large for Phase 3 analysis. Limit: 2 MiB.",
-    }
-    assert reserved_status == 409
-    assert _decode_json(reserved_body) == {
-        "ok": False,
-        "error": "Playlist mutations land on the dedicated /playlists route family in later phases.",
-    }
-    assert parse_calls == []
-
-
-def test_asgi_local_playlist_import_rejects_unsupported_extensions(app):
-    upload_body, content_type = _multipart_body(
-        field_name="playlist_file",
-        filename="notes.txt",
-        content=b"not a playlist",
-    )
-    asgi_app = _make_asgi_app()
-
-    status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/utilities/imports/local-playlists/analyze",
-        headers={"content-type": content_type},
-        body=upload_body,
-    )
-
-    assert status == 400
-    assert _decode_json(body) == {
-        "ok": False,
-        "error": "Unsupported playlist file. Supported extensions: .fpl, .m3u, .m3u8, .pls.",
-    }
-
 
 def test_asgi_lastfm_and_playback_routes_preserve_validation_side_effects(
     app,
@@ -2083,10 +1957,7 @@ def test_asgi_delete_loop_returns_404_when_loop_dependency_reports_missing(app, 
 @pytest.mark.parametrize(
     ("method", "path", "json_body"),
     [
-        ("POST", "/playlists", {"title": "Late Night Queue"}),
-        ("DELETE", "/playlists/playlist-1", None),
-        ("POST", "/playlists/playlist-1/items", {"track_ref": "track-1"}),
-        ("DELETE", "/playlists/playlist-1/items/item-1", None),
+        ("PATCH", "/playlists/playlist-1/items/item-1", {"position": 2}),
         ("PUT", "/playlists/playlist-1/cover", {"cover_asset_ref": "cover-1"}),
         ("POST", "/playlists/playlist-1/access-grants", {"viewer_ref": "user-2", "role": "editor"}),
         ("PATCH", "/playlists/playlist-1/access-grants/grant-1", {"role": "viewer"}),
@@ -2557,30 +2428,12 @@ def test_asgi_playlist_reserved_mutations_and_track_preferences_preserve_contrac
     track_preferences_postgres_runtime,
 ):
     track_ref = _track_ref(app)
-    upload_body, content_type = _multipart_body(
-        field_name="playlist_file",
-        filename="road-trip.m3u",
-        content=b"#EXTM3U\n",
-    )
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
     asgi_app.state.library_state = app.library_state
     asgi_app.state.flask_app = _NoFlaskBridge()
 
-    create_status, _create_headers, create_body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/playlists",
-        headers={"content-type": content_type},
-        body=upload_body,
-    )
-    update_status, _update_headers, update_body = _run_asgi_request(
-        asgi_app,
-        "PATCH",
-        "/playlists/playlist-1",
-        json_body={"title": "Later Night Queue"},
-    )
     item_reorder_status, _item_reorder_headers, item_reorder_body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -2618,22 +2471,6 @@ def test_asgi_playlist_reserved_mutations_and_track_preferences_preserve_contrac
         },
     )
 
-    assert create_status == 409
-    assert _decode_json(create_body) == {
-        "ok": False,
-        "error": (
-            "Supported local playlist files must use the separate local-playlist import flow "
-            "instead of the ordinary /playlists create route."
-        ),
-        "import_route": "/utilities/imports/local-playlists/import",
-        "analyze_route": "/utilities/imports/local-playlists/analyze",
-        "supported_extensions": [".fpl", ".m3u", ".m3u8", ".pls"],
-    }
-    assert update_status == 409
-    assert _decode_json(update_body) == {
-        "ok": False,
-        "error": "Playlist mutations land on the dedicated /playlists route family in later phases.",
-    }
     assert item_reorder_status == 409
     assert _decode_json(item_reorder_body) == {
         "ok": False,

@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 
 export class UtilityLogHistoryActions {
   constructor(utilityLogHistoryTab) {
@@ -54,6 +54,15 @@ export class UtilityLogHistoryActions {
       await this.utilityLogHistoryTab.activeListItem.getAttribute('data-utility-log-history-id')
       || '',
     );
+  }
+
+  // Undo of the selected entry's write, as a person presses it: Undo, then Undone in its place.
+  async undoSelectedWrite({ timeout = 60000 } = {}) {
+    const tab = this.utilityLogHistoryTab;
+    await expect(tab.undoWriteButton).toBeEnabled({ timeout });
+    await tab.undoWriteButton.click();
+    await expect(tab.undoneBadge).toBeVisible({ timeout });
+    await expect(tab.undoWriteButton).toHaveCount(0);
   }
 
   async readSelectedEntryId() {

@@ -3,7 +3,11 @@
 {% from "partials/page-gallery-bar.html" import page_gallery_bar %}
 {% from "partials/form-controls.html" import ui_radio_option, ui_path_input %}
 {% from "partials/switch.html" import ui_switch %}
-{% from "partials/section-heading.html" import ui_section_heading %}
+{% from "partials/in-page-tabs.html" import in_page_tabs %}
+{% from "partials/section-heading.html" import ui_section_heading, ui_section_fold %}
+{% from "partials/compact-data-table.html" import compact_data_table, data_table_row, data_table_cell %}
+{% from "partials/usage-tile.html" import usage_tile %}
+{% from "partials/step-flow.html" import step_flow %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -19,6 +23,7 @@
   <script src="/static/js/settings-navigation.js?v={{ runtime_asset_version | default(app_version) }}" defer></script>
   {% include "partials/appearance-bootstrap.html" %}
   <link rel="stylesheet" href="/static/css/runtime/alert-components.css">
+  <link rel="stylesheet" href="/static/css/runtime/compact-data-table.css?v={{ runtime_asset_version | default(app_version) }}">
   <link rel="stylesheet" href="/static/css/gallery-main.css?v={{ runtime_asset_version | default(app_version) }}">
   <link rel="stylesheet" href="/static/css/mobile-layout.css?v={{ runtime_asset_version | default(app_version) }}">
 </head>
@@ -32,6 +37,8 @@
     <div class="settings-outlet shell-main-surface" data-settings-outlet>
       {{ page_gallery_bar('Server', 'Settings that apply to everyone', settings_navigation=true) }}
       <section class="albums-scroll settings-main account-main server-settings-main">
+        {{ in_page_tabs('server-settings-tabs', 'Server settings', [('general', 'General', 'server-settings-general'), ('enhancement', 'Enhancement', 'server-settings-enhancement')]) }}
+        <div id="server-settings-general" role="tabpanel" aria-labelledby="server-settings-tabs-general">
         <form class="server-preview-settings" data-admin-server data-csrf-token="{{ csrf_token }}" aria-labelledby="album-previews-title" novalidate>
           <section class="account-section" aria-labelledby="album-previews-title">
             {{ ui_section_heading('Album previews', 'album-previews-title') }}
@@ -70,6 +77,154 @@
           {{ ui_switch('Automatic recovery', 'automatic_recovery', checked=true, disabled=true, description="Restart the library watcher if it stops, and restart the server if the watcher can't be restarted.", attributes={'data-watch-recovery-switch': true}) }}
         </section>
         {% endif %}
+        </div>
+        <div id="server-settings-enhancement" role="tabpanel" aria-labelledby="server-settings-tabs-enhancement" hidden>
+          {# Everything about AI. Nothing here asks a provider while the main switch is off. #}
+          <section class="account-section ai-enhancement" data-album-research aria-labelledby="ai-enhancement-title">
+            {{ ui_section_heading('AI enhancement', 'ai-enhancement-title') }}
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-album-research-error': '', 'aria-live': 'assertive'}) }}
+            {{ ui_switch('AI enhancement of search results', 'enabled', disabled=true, description='Searches the internet with your Claude and OpenAI keys. This costs money. The free searches go on while it is off.', attributes={'data-ai-enabled': true}) }}
+
+            {% call ui_section_fold('Spent this month', 'ai-spent-title') %}
+            <div class="usage-tiles" role="status">
+              {%- for key in ai_keys | default([]) %}{{ usage_tile(key.label, key.provider, attributes={'data-ai-key': key.label}) }}{% endfor -%}
+            </div>
+            <p data-ai-notices hidden></p>
+            {% endcall %}
+
+            {% call ui_section_fold('How an album is searched', 'ai-steps-title') %}
+            <p>Free sites first. Only what they leave open can go to the paid search.</p>
+            {{ step_flow('The searches in their order', [
+              {'key': 'in_line', 'name': 'In line', 'note': 'not looked at yet', 'path': 'M4 6h16M4 12h16M4 18h10'},
+              {'key': 'matching', 'name': 'MusicBrainz', 'note': 'wait here', 'icon': '/static/images/icons/service-musicbrainz.png'},
+              {'key': 'discogs', 'name': 'Discogs', 'note': 'wait here', 'icon': '/static/images/icons/service-discogs.png'},
+              {'key': 'linked_pages', 'name': "Artist's links", 'note': 'wait here', 'path': 'M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1.7 1.7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7'},
+              {'key': 'page_lists', 'name': 'Musify', 'note': 'wait here', 'path': 'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z'},
+              {'key': 'deezer', 'name': 'Deezer', 'note': 'wait here', 'icon': '/static/images/icons/deezer-icon-color-144.png'},
+              {'key': 'paid', 'name': 'Paid search', 'note': 'ready to be searched', 'path': 'm13 2-9 12h7l-1 8 10-13h-7z', 'tone': 'paid'},
+              {'key': 'youtube', 'name': 'YouTube', 'note': 'last, free: a few albums a day', 'icon': '/static/images/icons/youtubemusic-favicon-32.png'},
+            ]) }}
+            <p data-ai-sum role="status"></p>
+            <p data-ai-free-found hidden></p>
+            {% call on_page_alert(severity='info', role='status', hidden=true, attributes={'data-page-list-notice': ''}) %}{{ ui_button('Try again', size='small', hidden=true, attributes={'data-page-list-again': true}) }}{% endcall %}
+            <div class="ai-group-actions"><p data-ai-why="free"></p>{{ ui_button('Repeat free searches', size='small', disabled=true, attributes={'data-free-search-again': true}) }}</div>
+            {% endcall %}
+
+            {% call ui_section_fold('What the paid search covers', 'ai-groups-title') %}
+            <p data-ai-automatic></p>
+            {% call compact_data_table('ai-groups', 'What the paid search covers', [
+              {'key': 'group', 'label': 'Group'},
+              {'key': 'albums', 'label': 'Albums', 'visibility': 'desktop'},
+              {'key': 'searched', 'label': 'Searched', 'visibility': 'desktop'},
+              {'key': 'left', 'label': 'Not searched yet', 'visibility': 'desktop'},
+              {'key': 'cost', 'label': 'Cost to search the rest', 'visibility': 'desktop'},
+              {'key': 'search', 'label': 'Search'},
+              {'key': 'numbers', 'label': 'Numbers and cost', 'visibility': 'mobile'},
+            ], 'minmax(180px, 1.7fr) 64px 72px 112px minmax(130px, 1fr) 48px', 'minmax(0, 1fr) 48px') %}
+            {%- for group in [
+              {'name': 'unmatched', 'label': 'Albums not found', 'about': 'No match on MusicBrainz or Discogs.', 'switch': 'data-album-research-unmatched'},
+              {'name': 'extra_tracks', 'label': 'Albums with extra tracks', 'about': 'Matched, with files that no release lists.', 'switch': 'data-album-research-extra'},
+              {'name': 'doubtful_matches', 'label': 'Albums not surely matched', 'about': 'Matched, but not for certain.', 'switch': 'data-album-research-doubtful'},
+              {'name': 'genres', 'label': 'No genre', 'about': 'Neither MusicBrainz, Discogs nor the files name one.', 'switch': 'data-album-research-genres'},
+            ] %}
+              {%- call data_table_row(group.name) %}
+                {%- call data_table_cell('ai-groups', 'group') %}<strong>{{ group.label }}</strong><small>{{ group.about }}</small><small data-ai-artists="{{ group.name }}" hidden></small>{% endcall %}
+                {%- for column in ['albums', 'searched', 'left', 'cost'] %}{% call data_table_cell('ai-groups', column, 'desktop') %}<span data-ai-number="{{ group.name }}:{{ column }}"></span>{% endcall %}{% endfor %}
+                {%- call data_table_cell('ai-groups', 'search') %}{{ ui_switch('Search ' ~ group.label | lower, group.name, disabled=true, bare=true, attributes={group.switch: true}) }}{% endcall %}
+                {%- call data_table_cell('ai-groups', 'numbers', 'mobile') %}<small data-ai-number="{{ group.name }}:numbers"></small>{% endcall %}
+              {%- endcall %}
+              {%- call data_table_row(group.name ~ ':actions', attached=true) %}<div class="ai-group-actions"><p data-ai-why="{{ group.name }}" role="status"></p>{{ ui_button('Search again', size='small', disabled=true, aria_label='Search again, ' ~ group.label | lower, attributes={'data-ai-run': 'again_' ~ group.name}) }}{{ ui_button('Search the rest', size='small', variant='primary', disabled=true, aria_label='Search the rest, ' ~ group.label | lower, attributes={'data-ai-rest': group.name}) }}</div>{% endcall %}
+            {%- endfor %}
+            {% endcall %}
+            {% endcall %}
+
+            {% call ui_section_fold('Searches you started', 'ai-runs-title') %}
+            <div class="ai-runs" data-ai-runs role="status"></div>
+            {% endcall %}
+
+            {% call ui_section_fold('How to search', 'ai-how-title') %}
+            {{ ui_switch('Search new albums automatically', 'new_albums', disabled=true, description='Each album added from now on that the free sites do not have, once, within limits you set.', attributes={'data-ai-new-albums': true}) }}
+            <p data-ai-why="new_albums" hidden></p>
+            {{ ui_switch('Second search with the stronger model', 'second_search', disabled=true, description='When the first search proves nothing. Such an album costs more than twice as much.', attributes={'data-album-research-second-search': true}) }}
+            <p data-ai-why="second_search" hidden></p>
+            {% endcall %}
+
+            {% call ui_section_fold('More paid searches', 'ai-more-title', open=false) %}
+            {% call compact_data_table('ai-more', 'More paid searches', [
+              {'key': 'search', 'label': 'What it does'},
+              {'key': 'waiting', 'label': 'Waiting', 'visibility': 'desktop'},
+              {'key': 'cost', 'label': 'Cost for all', 'visibility': 'desktop'},
+              {'key': 'start', 'label': 'Start'},
+              {'key': 'numbers', 'label': 'Numbers and cost', 'visibility': 'mobile'},
+            ], 'minmax(200px, 2fr) 72px minmax(130px, 1fr) 130px', 'minmax(0, 1fr) auto') %}
+            {%- for run in [
+              {'kind': 'deep_search', 'label': 'Deep search', 'about': 'A longer search for albums that two searches left open.'},
+              {'kind': 'independent_look', 'label': 'Independent look', 'about': 'The other provider searches what the deep search left open.'},
+              {'kind': 'tags', 'label': 'Look up tags', 'about': 'Finds out what unknown tags mean.'},
+            ] %}
+              {%- call data_table_row(run.kind) %}
+                {%- call data_table_cell('ai-more', 'search') %}<strong>{{ run.label }}</strong><small>{{ run.about }}</small><small data-ai-why="{{ run.kind }}" hidden></small>{% endcall %}
+                {%- for column in ['waiting', 'cost'] %}{% call data_table_cell('ai-more', column, 'desktop') %}<span data-ai-number="{{ run.kind }}:{{ column }}"></span>{% endcall %}{% endfor %}
+                {%- call data_table_cell('ai-more', 'start') %}{{ ui_button(run.label, size='small', disabled=true, attributes={'data-ai-run': run.kind}) }}{% endcall %}
+                {%- call data_table_cell('ai-more', 'numbers', 'mobile') %}<small data-ai-number="{{ run.kind }}:numbers"></small>{% endcall %}
+              {%- endcall %}
+            {%- endfor %}
+            {% endcall %}
+            {% endcall %}
+          </section>
+          {# Paid work with an approval of its own, such as checking covers: each a ui_section_fold in here. Nothing is shown while there is none. #}
+          {% set other_paid_work %}
+          {%- for work in [
+            {'name': 'cover-checks', 'title': 'Cover checks', 'switch': 'Check covers with Claude',
+             'about': 'Claude looks at the covers the free search found. A wrong cover is replaced, and Undo brings it back. One you chose is never replaced.',
+             'left': 'Not checked yet', 'cost': 'Cost to check the rest', 'rows': [
+               {'name': 'missing', 'label': 'No cover', 'about': 'A right one found is put in.'},
+               {'name': 'unsettled', 'label': 'Cover not settled', 'about': 'Picked by Album Haven without a certain sign.'},
+               {'name': 'asked', 'label': 'Asked for by you', 'about': 'Check cover, in Cover Look Up.'},
+               {'name': 'existing', 'label': 'Cover the album came with', 'about': 'Looked at once, to find wrong ones.'},
+               {'name': 'all', 'label': 'All together', 'about': ''}]},
+            {'name': 'edition-covers', 'title': 'Covers of other editions', 'switch': 'Add covers of other editions',
+             'about': 'Claude tells different artwork from another copy of the same. A different cover is added next to yours, at most three in all. Covers you chose are left alone.',
+             'left': 'Not compared yet', 'cost': 'Cost to compare the rest', 'rows': [
+               {'name': 'all', 'label': 'Released with other covers', 'about': 'Their editions are read for free.'}]},
+            {'name': 'title-translations', 'title': 'Title translations', 'switch': 'Translate titles with Claude',
+             'about': 'What song and album titles in other languages mean in English, where no release says it. Only the titles are sent, each one once.',
+             'left': 'Not translated yet', 'cost': 'Cost to translate the rest', 'rows': [
+               {'name': 'all', 'label': 'Song and album titles', 'about': 'Shown dimmed under the title, marked as a machine translation.'}]},
+          ] %}
+          <div data-{{ work.name }}>
+            {%- set table = work.name ~ '-table' %}
+            {% call ui_section_fold(work.title, work.name ~ '-title') %}
+            <p>{{ work.about }}</p>
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-' ~ work.name ~ '-error': '', 'aria-live': 'assertive'}) }}
+            {{ ui_switch(work.switch, work.name | replace('-', '_'), checked=false, disabled=true, description='Costs money. You approve a number and a cost limit first.', attributes={'data-' ~ work.name ~ '-switch': true}) }}
+            <p data-{{ work.name }}-why role="status" hidden></p>
+            {% call compact_data_table(table, work.title, [
+              {'key': 'group', 'label': 'Group'},
+              {'key': 'left', 'label': work.left, 'visibility': 'desktop'},
+              {'key': 'cost', 'label': work.cost, 'visibility': 'desktop'},
+              {'key': 'numbers', 'label': 'Numbers and cost', 'visibility': 'mobile'},
+            ], 'minmax(180px, 1.7fr) 130px minmax(150px, 1fr)', 'minmax(0, 1fr) minmax(0, 1fr)') %}
+            {%- for row in work.rows %}
+              {%- call data_table_row(row.name) %}
+                {%- call data_table_cell(table, 'group') %}<strong>{{ row.label }}</strong>{% if row.about %}<small>{{ row.about }}</small>{% endif %}{% endcall %}
+                {%- for column in ['left', 'cost'] %}{% call data_table_cell(table, column, 'desktop') %}<span data-paid-number="{{ row.name }}:{{ column }}"></span>{% endcall %}{% endfor %}
+                {%- call data_table_cell(table, 'numbers', 'mobile') %}<small data-paid-number="{{ row.name }}:numbers"></small>{% endcall %}
+              {%- endcall %}
+            {%- endfor %}
+            {% endcall %}
+            <div class="ai-runs" data-{{ work.name }}-waiting role="status"></div>
+            {% endcall %}
+          </div>
+          {%- endfor %}
+          {% endset %}
+          {% if other_paid_work | trim %}
+          <section class="account-section ai-enhancement" data-other-paid-work aria-labelledby="other-paid-work-title">
+            {{ ui_section_heading('Other paid work', 'other-paid-work-title') }}
+            {{ other_paid_work }}
+          </section>
+          {% endif %}
+        </div>
       </section>
     </div>
   </main>

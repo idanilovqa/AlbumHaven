@@ -255,6 +255,24 @@ def parse_cue_program(text: str, *, source_name: str) -> CueProgram:
     )
 
 
+def bind_cue_program(program: CueProgram, file_name: str) -> CueProgram:
+    """A one-file sheet played by ``file_name`` instead of the file its FILE line names (an image renamed after
+    the sheet was written): its tracks take that file as their source."""
+    [source_ref] = program.files
+    return replace(program, files=(file_name,), tracks=tuple(
+        replace(track, source_ref=file_name) if track.source_ref == source_ref else track for track in program.tracks))
+
+
+# Audio before track 1's INDEX 01 shorter than this plays as the start of track 1 (no pause is added or removed:
+# every boundary stays where the sheet puts it); a longer one is a real hidden track, track 0.
+HIDDEN_TRACK_MINIMUM_FRAMES = 10 * 75
+
+
+def index_one_frame(track: CueTrack) -> int | None:
+    """Where the sheet starts ``track`` (its INDEX 01), even when its segment starts earlier."""
+    return next((index.frame for index in track.indexes if index.number == 1), track.start_frame)
+
+
 def resolve_cue_timeline(program: CueProgram, *, media_frames: Mapping[str, int]) -> CueProgram:
     """Attach exclusive segment ends using decoded per-source frame counts."""
     problems = list(program.problems)
@@ -291,7 +309,11 @@ def resolve_cue_timeline(program: CueProgram, *, media_frames: Mapping[str, int]
         resolved.append(replace(track, end_frame=end_frame))
 
     first_audio = audio_tracks[0] if audio_tracks else None
-    if first_audio is not None and first_audio.start_frame and first_audio.source_ref:
+    if (first_audio is not None and first_audio.start_frame and first_audio.source_ref
+            and first_audio.start_frame < HIDDEN_TRACK_MINIMUM_FRAMES):
+        position = program.tracks.index(first_audio)
+        resolved[position] = replace(resolved[position], start_frame=0)
+    elif first_audio is not None and first_audio.start_frame and first_audio.source_ref:
         hidden = CueTrack(
             number=0,
             mode="AUDIO",

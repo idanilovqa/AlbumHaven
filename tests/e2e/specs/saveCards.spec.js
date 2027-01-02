@@ -10,6 +10,7 @@ import {
 import {
   holdFoldDecision, holdFoldDecisionThenOutdateIt, holdSaveBeforeMediaWrite, holdStructuralSavePersistence,
 } from '../helpers/structuralSavePollWindowHelpers.js';
+import { rescanForNextCase } from '../helpers/libraryForNextCase.js';
 
 // Owner, 2026-11-22: cards change 150 ms after the Save click, with 200 ms of grace.
 const BUDGET_MS = 150 + 200;
@@ -64,7 +65,7 @@ test.afterEach(async ({ galleryActions, appBarActions }) => {
     ownedFixture = null;
   }
   // No restart: the functional app's cover-cache seeder refuses to start over a folded pair of albums.
-  await rescan({ galleryActions, appBarActions });
+  await rescanForNextCase({ galleryActions, appBarActions });
 });
 
 async function holdSave() {

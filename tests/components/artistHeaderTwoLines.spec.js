@@ -58,7 +58,7 @@ async function mount(page, width, profile) {
   await page.setViewportSize({ width, height: 700 });
   await page.setContent(`<!doctype html><html data-client-profile="${profile}"><body><div class="shell-layout"><main id="shell-main-surface" class="shell-main-surface"></main></div></body></html>`);
   for (const file of STYLES) await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
-  for (const content of [...SCRIPTS, `window.headerDots = ${headerDots};`]) await page.addScriptTag({ content });
+  for (const content of ["window.resolveViewAlbumTop = () => '';", ...SCRIPTS, `window.headerDots = ${headerDots};`]) await page.addScriptTag({ content });
 }
 
 async function header(page, { width, buttons, artist, addLater = 0 }) {
@@ -131,7 +131,7 @@ function expectTwoLines(seen, artist) {
   expect(country.cut, 'the country is never cut').toBe(false);
   for (const item of [seen.info, country]) expect(Math.abs(item.centre - seen.name.centre)).toBeLessThanOrEqual(1);
   // Line two: the count directly under the name's start, a fat dot and only the top genre.
-  expect(seen.line.labels, 'line two carries only the top genre').toEqual([context.artist_musicbrainz.genres[0]]);
+  expect(seen.line.labels, 'line two carries only the top genre').toEqual([context.artist_musicbrainz.genres[0].toLowerCase()]);
   expect(seen.genreCount).toBe(1);
   expect(seen.count.text).toBe(`${context.albumCount} albums`);
   expect(Math.abs(seen.count.left - seen.name.left), 'the count starts under the name').toBeLessThanOrEqual(1);
@@ -139,7 +139,9 @@ function expectTwoLines(seen, artist) {
   expect(seen.lineCentres.length, 'exactly two text lines').toBe(2);
 
   const controlsOnLineOne = seen.buttons.every((button) => button.top < seen.name.bottom);
-  const controlsOnLineTwo = seen.buttons.every((button) => Math.abs(button.centre - seen.count.centre) <= 2);
+  // Controls moved to line two sit beside the count, top-aligned with it (not centred on it), below the name.
+  const controlsOnLineTwo = seen.buttons.every((button) => Math.abs(button.top - seen.count.top) <= 4
+    && button.top >= seen.name.bottom - 4);
   expect(controlsOnLineOne || controlsOnLineTwo, 'controls share line one or line two, never a third line').toBe(true);
   if (controlsOnLineOne) {
     expect(seen.name.clipped, 'the name is not ellipsized while controls could move to line two').toBe(false);
@@ -214,23 +216,17 @@ async function desktopSummary(page, { width, artist }) {
   }, DESKTOP_ARTISTS[artist]);
 }
 
-test('desktop artist line two has one fat dot before the genres and none between them', async ({ page }) => {
-  const seen = await desktopSummary(page, { width: 1280, artist: 'ranked' });
-  expect(seen.shown).toEqual(['art rock', 'pop', 'pop rock']);
-  expect(seen.dots, 'exactly one fat dot, before the first genre').toEqual(['gallery-bar__artist-genres::before']);
-  for (const gap of seen.gaps) expect(Math.abs(gap - 6), 'genres are spaced by a small gap').toBeLessThanOrEqual(0.5);
-  expect(seen.lead, 'the dot and its spacing sit between the count and the first genre').toBeGreaterThan(12);
-  expect(seen.cut).toEqual([]);
-});
-
-test('desktop genres that do not fit are dropped whole and keep one fat dot', async ({ page }) => {
-  const seen = await desktopSummary(page, { width: 1024, artist: 'crowded' });
-  expect(seen.shown.length, 'some genres show').toBeGreaterThan(1);
-  expect(seen.shown.length, 'the genres that do not fit are dropped').toBeLessThan(seen.total);
-  expect(seen.dots).toEqual(['gallery-bar__artist-genres::before']);
-  for (const gap of seen.gaps) expect(Math.abs(gap - 6)).toBeLessThanOrEqual(0.5);
-  expect(seen.cut, 'genres end before the buttons and are never cut').toEqual([]);
-});
+// Line two holds the count, one fat dot and only the highest-ranked genre, however many the artist has.
+for (const artist of ['ranked', 'crowded']) {
+  test(`desktop artist line two shows one fat dot and only the top genre (${artist})`, async ({ page }) => {
+    const seen = await desktopSummary(page, { width: 1280, artist });
+    expect(seen.total, 'the header renders one genre').toBe(1);
+    expect(seen.shown).toEqual([DESKTOP_ARTISTS[artist].artist_musicbrainz.genres[0].toLowerCase()]);
+    expect(seen.dots, 'exactly one fat dot, before the genre').toEqual(['gallery-bar__artist-genres::before']);
+    expect(seen.lead, 'the dot and its spacing sit between the count and the genre').toBeGreaterThan(12);
+    expect(seen.cut, 'the genre ends before the buttons and is never cut').toEqual([]);
+  });
+}
 
 for (const artist of ['oversized', 'none']) {
   test(`a desktop artist line with no shown genre (${artist}) has no stray dot or gap`, async ({ page }) => {

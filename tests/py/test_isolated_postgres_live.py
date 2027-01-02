@@ -520,6 +520,9 @@ def watcher_repair_inventory(monkeypatch, tmp_path):
             # the gallery build itself seeds without it.
             if startup_baseline:
                 _finish_live_startup(config)
+                # As after a first build: the albums it queued for separation (0464), by the background pass.
+                from music_app.services.album_separation_drain import drain
+                drain(config, connect=isolatedPostgres._connect)
 
         yield SimpleNamespace(setup_url=setup_url, runtime_url=runtime_url, config=config, roots=roots, adapter=adapter, entry=entry, seed=seed)
     finally:
@@ -2689,7 +2692,7 @@ def test_live_library_loose_tracks_come_without_the_gallery(
 
 def test_live_superseded_scan_never_republishes_an_album_removed_after_its_walk(watcher_repair_inventory):
     # An untouched New Arrivals album whose files were deleted is removed outright (no missing row is
-    # left; d1c6423d9, owner rule: elsewhere it waits as "Album not found"), so a full scan that read it
+    # left; d1c6423d9, owner rule: elsewhere it waits as "Files missing"), so a full scan that read it
     # before the deletion must still drop it.
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
 
@@ -3021,9 +3024,11 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     # 15,000 albums, and never more than 3.
     assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
     # A batch is 250 albums of 250 artists, by key. The albums go round the artists, so by batch n each artist
-    # has ceil(250 n / artists) albums and that many gallery entries a header; its relation entries do not grow
-    # with its albums, but from its second album on a batch reads, deletes and rewrites them. The multiples of
-    # the first batch are provisional: they are set from the hosted record of this test at 15,000 albums.
+    # has ceil(250 n / artists) albums and that many gallery entries a header. The multiple of the first batch is
+    # provisional: it is set from the hosted record of this test at 15,000 albums. An artist's relation entries
+    # do not grow with its albums: one in each of four sections. A batch of new artists finds none to read, so
+    # the first batch is no measure of the others: from its second album on an artist's entries are found,
+    # deleted and rewritten, 20 or 21 rows an artist, all by key. One read of every entry would add 6,000.
     #
     # The gallery entries have one accepted read beyond the keyed ones. library.patch_gallery_membership reads
     # its affected artists' entries on a cached generic plan; chosen while the table was nearly empty, that
@@ -3045,7 +3050,7 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     assert all(rows <= headers * scope_entries + 3 * gallery[0] * most
                for rows, scope_entries, most in zip(gallery, replayed, albums_an_artist)), (headers, gallery)
     for read in relation_entries:
-        assert max(read) <= 7 * read[0], read  # 5.0 and 5.9 times by key, 8.9 and 10.9 times with every entry read
+        assert max(read) <= 6 * 4 * scoped.REPLAY_BATCH_ALBUMS, read  # 5,250 and 5,000 by key
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
     steps = [update["step"] for _, update in batches]
     assert steps == sorted(steps) and batches[-1][1] == {
@@ -7375,6 +7380,7 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
 
             production_params = {
                 "query_like": "%joseph%",
+                "query_latin_like": "%joseph%",
                 "category_count": 0,
                 "visible_categories": [],
                 "include_missing": True,
@@ -8016,198 +8022,6 @@ def test_live_root_linkage_migration_fails_atomically_then_succeeds_after_remedi
     finally:
         if not cleanup_complete:
             _drop_application_schemas(setup_url)
-
-
-def test_live_startup_relation_projection_collapses_inventory_whitespace_and_stays_atomic(
-    monkeypatch,
-    tmp_path,
-):
-    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    from music_app.services import relation_projection_postgres as projection
-
-    cleanup_complete = False
-    music_dir = (tmp_path / "Music").resolve()
-    try:
-        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
-        config = {
-            "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,
-            "MUSIC_DIR": str(music_dir),
-        }
-        from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
-        from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
-
-        PostgresLibraryRootSettingsStore(config).save_settings(
-            {
-                "main_library_roots": [
-                    {"id": "startup-music", "path": str(music_dir), "layout_mode": "artist"}
-                ],
-                "hoarding_library_roots": [],
-                "new_arrivals_roots": [],
-            }
-        )
-
-        morse_path = str(
-            music_dir / "Families" / "Progressive" / "Morse" / "Album" / "01.mp3"
-        )
-        paul_path = str(
-            music_dir / "Families" / "Progressive" / "Paul" / "Album" / "01.mp3"
-        )
-        file_cache = {
-            morse_path: {
-                "path": morse_path,
-                "mtime": 1.0,
-                "size": 100,
-                "album": "Morse Album",
-                "album_artist": "Morse  Portnoy George",
-                "artist": "Morse  Portnoy George",
-                "title": "Morse Track",
-                "track_number": 1,
-                "disc_number": 1,
-                "duration_seconds": 60,
-                "year": 2026,
-                "edition": "",
-                "album_rating": 0,
-            },
-            paul_path: {
-                "path": paul_path,
-                "mtime": 1.0,
-                "size": 100,
-                "album": "Paul Album",
-                "album_artist": "Paul  Gilbert",
-                "artist": "Paul  Gilbert",
-                "title": "Paul Track",
-                "track_number": 1,
-                "disc_number": 1,
-                "duration_seconds": 60,
-                "year": 2026,
-                "edition": "",
-                "album_rating": 0,
-            },
-        }
-        PostgresScanCacheAdapter(
-            config,
-            connect=isolatedPostgres._connect,
-        ).save_snapshot(
-            file_cache,
-            "startup-relation-normalization",
-            1.0,
-        )
-        with isolatedPostgres._connect(setup_url) as connection:
-            library_id = int(
-                connection.execute(
-                    "select id from library.libraries where name = 'Local Library'"
-                ).fetchone()["id"]
-            )
-            published_artists = connection.execute(
-                """
-                select artist_key, name
-                from library.local_artists
-                where library_id = %s
-                order by artist_key
-                """,
-                (library_id,),
-            ).fetchall()
-        assert [(row["artist_key"], row["name"]) for row in published_artists] == [
-            ("morse portnoy george", "Morse  Portnoy George"),
-            ("paul gilbert", "Paul  Gilbert"),
-        ]
-        result = projection.ensure_relation_projection_ready(
-            config,
-            connect=isolatedPostgres._connect,
-        )
-
-        assert result["ready"] is True
-        with isolatedPostgres._connect(setup_url) as connection:
-            original_links = connection.execute(
-                """
-                select selected.artist_key, related.artist_key as family_artist_key
-                from library.local_artist_family_links as links
-                join library.local_artists as selected on selected.id = links.artist_id
-                join library.local_artists as related on related.id = links.related_artist_id
-                where links.source_family = 'folder_derived_runtime'
-                order by selected.artist_key, related.artist_key
-                """
-            ).fetchall()
-            status = connection.execute(
-                """
-                select metadata #>> '{scan_cache,relation_projection,status}' as status
-                from library.libraries where id = %s
-                """,
-                (library_id,),
-            ).fetchone()["status"]
-        assert [
-            (row["artist_key"], row["family_artist_key"])
-            for row in original_links
-        ] == [
-            ("morse portnoy george", "paul gilbert"),
-            ("paul gilbert", "morse portnoy george"),
-        ]
-        assert status == "ready"
-
-        monkeypatch.setattr(
-            projection,
-            "build_relation_views_from_postgres_rows",
-            lambda *_args: {
-                "artists": ["Morse  Portnoy George", "Missing Artist"],
-                "artists_sidebar": [],
-                "family_to_artists": {},
-                "folder_related": {"Morse  Portnoy George": {"Missing Artist"}},
-                "sidebar_families": [],
-                "alias_to_canonical": {},
-                "canonical_to_aliases": {},
-            },
-        )
-        with isolatedPostgres._connect(setup_url) as connection:
-            connection.execute(
-                """
-                update library.libraries
-                   set metadata = jsonb_set(
-                     metadata,
-                     '{scan_cache,relation_projection,status}',
-                     '"failed"'::jsonb,
-                     true
-                   )
-                 where id = %s
-                """,
-                (library_id,),
-            )
-
-        # Since 35cfab68a startup serves an initialized library's stored relations; the explicit full
-        # initializer owns the rebuild, which must fail atomically.
-        from music_app.services.scoped_relation_projection import initialize_scoped_relation_projection
-
-        with pytest.raises(RuntimeError, match="unresolved_family_count=1"):
-            initialize_scoped_relation_projection(
-                config,
-                connect=isolatedPostgres._connect,
-            )
-
-        with isolatedPostgres._connect(setup_url) as connection:
-            retained_links = connection.execute(
-                """
-                select selected.artist_key, related.artist_key as family_artist_key
-                from library.local_artist_family_links as links
-                join library.local_artists as selected on selected.id = links.artist_id
-                join library.local_artists as related on related.id = links.related_artist_id
-                where links.source_family = 'folder_derived_runtime'
-                order by selected.artist_key, related.artist_key
-                """
-            ).fetchall()
-            failed_status = connection.execute(
-                """
-                select metadata #>> '{scan_cache,relation_projection,status}' as status
-                from library.libraries where id = %s
-                """,
-                (library_id,),
-            ).fetchone()["status"]
-        assert retained_links == original_links
-        assert failed_status == "failed"
-
-        isolatedPostgres.reset_application_tables(setup_url)
-        cleanup_complete = True
-    finally:
-        if not cleanup_complete:
-            isolatedPostgres.reset_application_tables(setup_url)
 
 
 def test_live_startup_relation_projection_accepts_malformed_legacy_stale_metadata(
@@ -9763,37 +9577,385 @@ def _find_artist_projections(value):
 
 
 def test_live_album_details_and_artist_header_show_each_album_s_musicbrainz_artist(watcher_repair_inventory):
-    """Owner decision 2026-11-08: each album takes the MusicBrainz artist it certainly matches."""
+    """Each album takes the MusicBrainz artist it certainly matches."""
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     fixture = watcher_repair_inventory
-    fixture.seed(fixture.entry("Owner/Hope/01.flac", album="Hope"), fixture.entry("Owner/Sol/01.flac", album="Sol"))
-    polish, spanish = "75d43a2e-ba60-427c-b2c7-bb666053d2f1", "b42d111d-5932-4c00-8562-8bbf7203f850"
+    # D2 S2: the proven albums now form their own groups; the undecided one keeps "Owner".
+    fixture.seed(fixture.entry("Owner/North Album/01.flac", album="North Album"), fixture.entry("Owner/South Album/01.flac", album="South Album"),
+                 fixture.entry("Owner/Open/01.flac", album="Open"))
+    northern, southern = "00000000-0000-4000-8000-000000000a01", "00000000-0000-4000-8000-000000000a02"
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         albums = {row["title"]: row for row in connection.execute(
-            "select library_id, album_key, artist_id, title from library.local_albums where title in ('Hope', 'Sol')")}
-        for mbid, disambiguation in ((polish, "Polish progressive rock band"), (spanish, "Spanish fusion band")):
+            "select library_id, album_key, artist_id, title from library.local_albums where title in ('North Album', 'South Album')")}
+        for mbid, disambiguation in ((northern, "northern band"), (southern, "southern band")):
             connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, disambiguation, refreshed_at)"
-                               " values (%s, 'Amarok', %s, now())", (mbid, disambiguation))
-        for title, mbid in (("Hope", polish), ("Sol", spanish)):
+                               " values (%s, 'Twin Name', %s, now())", (mbid, disambiguation))
+        for title, mbid in (("North Album", northern), ("South Album", southern)):
             connection.execute(
                 "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, tag_differs, matcher_version)"
-                " values (%s, %s, %s, %s, 4)", (albums[title]["library_id"], albums[title]["album_key"], mbid, title == "Sol"))
+                " values (%s, %s, %s, %s, 4)", (albums[title]["library_id"], albums[title]["album_key"], mbid, title == "South Album"))
         connection.execute(
             "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, state, decision_source,"
             " evidence_summary) values (%s, %s, 'per_album', 'automatic', 'Your albums belong to 2 MusicBrainz artists.')",
-            (albums["Hope"]["library_id"], albums["Hope"]["artist_id"]))
+            (albums["North Album"]["library_id"], albums["North Album"]["artist_id"]))
     repository = PostgresLibraryBrowseRepository(fixture.config)
 
-    detail = repository.build_album_detail_payload(albums["Sol"]["album_key"])
+    detail = repository.build_album_detail_payload(albums["South Album"]["album_key"])
     payload = repository.build_selected_artist_payload(query_params={"artist": "Owner"})
 
     assert detail["musicbrainz_artist"] == {
-        "artist_mbid": spanish, "musicbrainz_url": f"https://musicbrainz.org/artist/{spanish}",
-        "canonical_name": "Amarok", "disambiguation": "Spanish fusion band", "tag_differs": True, "split": True}
+        "artist_mbid": southern, "musicbrainz_url": f"https://musicbrainz.org/artist/{southern}",
+        "canonical_name": "Twin Name", "tag_differs": True,
+        "group_label": "Owner (southern band)"}
     identities = [projection["identities"] for projection in _find_artist_projections(payload) if "identities" in projection]
     assert identities and all(
-        {(item["artist_mbid"], item["album_count"]) for item in found} == {(polish, 1), (spanish, 1)} for found in identities)
+        {(item["artist_mbid"], item["album_count"]) for item in found} == {(northern, 1), (southern, 1)} for found in identities)
+
+
+# D2 item 3: same-name artists split per album by their MusicBrainz artist (approved b3-3).
+_SPLIT_POLAND, _SPLIT_SPAIN, _SPLIT_AVLEN = (
+    "6b1f0c2e-1111-4000-8000-0000000000a1", "6b1f0c2e-2222-4000-8000-0000000000a2",
+    "0383dadf-2a4e-4d10-a46a-e9e041da8eb3")
+
+
+def _drain(fixture):
+    """The keyed journal drain the writers queue: it publishes the marked albums' split labels (0424)."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+
+    drain_journaled_relations(fixture.config, connect=isolatedPostgres._connect)
+
+
+def _seed_same_name_split(fixture):
+    """"Owner" (per_album): Hunt proven Polish, Sol proven Spanish, Open undecided.
+    "Avlen" (matched, one identity): Amber Cry carries a certain identity and is never split."""
+    avlen = {**fixture.entry("Avlen/Amber Cry/01.flac", artist="Avlen", album="Amber Cry"), "album_artist": "Avlen"}
+    fixture.seed(fixture.entry("Owner/Hunt/01.flac", album="Hunt"), fixture.entry("Owner/Sol/01.flac", album="Sol"),
+                 fixture.entry("Owner/Open/01.flac", album="Open"), avlen)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        albums = {row["title"]: row for row in connection.execute(
+            "select library_id, album_key, artist_id, title from library.local_albums")}
+        for mbid, name, country in ((_SPLIT_POLAND, "Varnok", ("PL", "Poland")),
+                                    (_SPLIT_SPAIN, "Varnok", ("ES", "Spain")),
+                                    (_SPLIT_AVLEN, "Avlen", ("BR", "Brazil"))):
+            connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                               " values (%s, %s, now())", (mbid, name))
+            connection.execute("insert into integration.musicbrainz_artist_countries (artist_mbid, country_code,"
+                               " country_name, provenance, observed_at) values (%s, %s, %s, 'test', now())",
+                               (mbid, *country))
+        for title, mbid in (("Hunt", _SPLIT_POLAND), ("Sol", _SPLIT_SPAIN), ("Amber Cry", _SPLIT_AVLEN)):
+            connection.execute(
+                "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
+                " values (%s, %s, %s, 5)", (albums[title]["library_id"], albums[title]["album_key"], mbid))
+        for title, state, mbid in (("Hunt", "per_album", None), ("Amber Cry", "matched", _SPLIT_AVLEN)):
+            connection.execute(
+                "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+                " decision_source, evidence_summary) values (%s, %s, %s, %s, 'automatic', 'test')",
+                (albums[title]["library_id"], albums[title]["artist_id"], mbid, state))
+    _drain(fixture)
+    return albums
+
+
+def _selected_album_names(payload):
+    return sorted(album["name"] for group in payload["primary_artist_groups"] for album in group["albums"])
+
+
+def test_live_the_tree_and_gallery_show_one_row_per_proven_same_name_artist(watcher_repair_inventory):
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    _seed_same_name_split(fixture)
+    repository = PostgresLibraryBrowseRepository(fixture.config)
+    expected = {"Avlen": 1, "Owner": 1, "Owner (Poland)": 1, "Owner (Spain)": 1}
+
+    def counts(sidebar):
+        return {item["artist"]: item["count"] for item in sidebar}
+
+    # Every tree: the first screen before the gallery is published, then the published tree's readers.
+    assert counts(repository.build_first_start_preview_payload()["artists_sidebar"]) == expected
+    ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+    assert counts(repository.build_root_sidebar_payload()["artists_sidebar"]) == expected
+    assert counts(repository.build_projected_root_sidebar_payload()["artists_sidebar"]) == expected
+    assert counts(repository.build_artist_tree_window_payload()["artists"]) == expected
+    page = repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "50"})
+    assert {group["artist"]: sorted(album["name"] for album in group["albums"]) for group in page["artist_groups"]} == {
+        "Avlen": ["Amber Cry"], "Owner": ["Open"], "Owner (Poland)": ["Hunt"], "Owner (Spain)": ["Sol"]}
+    split_group = next(group for group in page["artist_groups"] if group["artist"] == "Owner (Poland)")
+    assert (split_group["artist_musicbrainz"]["artist_mbid"], split_group["artist_musicbrainz"]["country"]) == (
+        _SPLIT_POLAND, "Poland")
+
+
+def _narrow_split_groups(fixture, library_id):
+    from music_app.services.library_browse_postgres import _split_album_groups_cte_sql
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute(
+            "with bootstrap_context as (select %s::bigint as library_id), " + _split_album_groups_cte_sql()
+            + " select album_id, artist_id, group_label, artist_mbid::text from split_album_groups"
+            " order by album_id", (library_id,)).fetchall()
+
+
+def _relabel_split(fixture, labels):
+    """Replace the seeded identities' country, type and disambiguation: {mbid: (code, name, kind, disambiguation)}."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for mbid, (code, name, kind, disambiguation) in labels.items():
+            connection.execute("update integration.musicbrainz_artists set artist_kind = %s, disambiguation = %s"
+                               " where mbid = %s", (kind, disambiguation, mbid))
+            connection.execute("update integration.musicbrainz_artist_countries set country_code = %s, country_name = %s"
+                               " where artist_mbid = %s", (code, name, mbid))
+
+
+def test_live_the_narrow_split_groups_hold_exactly_the_0192_views_proven_albums(watcher_repair_inventory):
+    """The browse queries read their own narrow copy of the view (the view costs ~60 ms per
+    query on a full library); it must hold exactly the view's proven albums and identities."""
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    library_id = albums["Hunt"]["library_id"]
+    narrow = _narrow_split_groups(fixture, library_id)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        view = connection.execute(
+            "select local_album_id as album_id, local_artist_id as artist_id, artist_mbid::text"
+            " from library.local_album_artist_groups where library_id = %s and starts_with(group_key, 'musicbrainz:')"
+            " order by local_album_id", (library_id,)).fetchall()
+    assert [(row["album_id"], row["artist_id"], row["artist_mbid"]) for row in narrow] == [
+        tuple(row.values()) for row in view]
+    assert sorted(row["group_label"] for row in narrow) == ["Owner (Poland)", "Owner (Spain)"]
+
+
+def test_live_split_labels_name_the_full_country_from_its_code_and_keep_a_code_with_no_name(watcher_repair_inventory):
+    """A country code shows as the country's name; display only, no data change."""
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    _relabel_split(fixture, {_SPLIT_POLAND: ("PL", None, "Group", None), _SPLIT_SPAIN: ("ES", None, "Group", None)})
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, albums["Hunt"]["library_id"])) == [
+        "Owner (Poland)", "Owner (Spain)"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        stored = connection.execute("select country_code, country_name from integration.musicbrainz_artist_countries"
+                                    " where artist_mbid = %s", (_SPLIT_SPAIN,)).fetchone()
+    assert (stored["country_code"], stored["country_name"]) == ("ES", None), "the stored data is unchanged"
+    # Negative: a code with no English name shows as the code.
+    _relabel_split(fixture, {_SPLIT_SPAIN: ("QZ", None, "Group", None)})
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, albums["Hunt"]["library_id"])) == [
+        "Owner (Poland)", "Owner (QZ)"]
+
+
+def test_live_split_labels_in_one_country_name_the_type_and_the_disambiguation_only_for_one_type(
+    watcher_repair_inventory,
+):
+    """A same-name person and band are labelled by type when it differs;
+    MusicBrainz's disambiguation only when the type is the same too."""
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    library_id = albums["Hunt"]["library_id"]
+    _relabel_split(fixture, {_SPLIT_POLAND: ("US", None, "Person", "the singer"),
+                             _SPLIT_SPAIN: ("US", None, "Group", "the band")})
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
+        "Owner (Band)", "Owner (Person)"]
+    # Negative: the same country and the same type fall back to the disambiguation.
+    _relabel_split(fixture, {_SPLIT_POLAND: ("US", None, "Group", "the 1969 band"),
+                             _SPLIT_SPAIN: ("US", None, "Group", "the 1990 band")})
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
+        "Owner (the 1969 band)", "Owner (the 1990 band)"]
+
+
+def test_live_split_labels_show_a_country_where_known_and_step_down_only_where_labels_collide(watcher_repair_inventory):
+    """The identity with a country keeps it; the one
+    without falls back to its type, then its disambiguation, stepping down only on a collision."""
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    library_id = albums["Hunt"]["library_id"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from integration.musicbrainz_artist_countries where artist_mbid = %s", (_SPLIT_POLAND,))
+    _relabel_split(fixture, {_SPLIT_POLAND: ("PL", None, "Group", "progressive rock band from Poland"),
+                             _SPLIT_SPAIN: ("ES", None, "Group", "Spanish fusion band")})
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
+        "Owner (Band)", "Owner (Spain)"]
+    # Negative: two bands with no country would both read "(Band)", so both step down to their
+    # disambiguation; a type that tells them apart is kept.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from integration.musicbrainz_artist_countries where artist_mbid = %s", (_SPLIT_SPAIN,))
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
+        "Owner (Spanish fusion band)", "Owner (progressive rock band from Poland)"]
+    _relabel_split(fixture, {_SPLIT_SPAIN: ("ES", None, "Person", "Spanish fusion band")})
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
+        "Owner (Band)", "Owner (Person)"]
+
+
+def test_live_split_labels_show_the_musicbrainz_area_where_no_country_is_known(watcher_repair_inventory):
+    """0257: a same-name band is labelled by the country name, else the area MusicBrainz gives,
+    then the type."""
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    library_id = albums["Hunt"]["library_id"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from integration.musicbrainz_artist_countries where artist_mbid = %s", (_SPLIT_POLAND,))
+        connection.execute("update integration.musicbrainz_artists set area_name = 'Crale', artist_kind = 'Group'"
+                           " where mbid = %s", (_SPLIT_POLAND,))
+        connection.execute("update integration.musicbrainz_artists set area_name = 'Madrid', artist_kind = 'Group'"
+                           " where mbid = %s", (_SPLIT_SPAIN,))
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
+        "Owner (Crale)", "Owner (Spain)"], "a known country wins over its own area"
+    # Negative: no country and no area falls back to the type, as before.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update integration.musicbrainz_artists set area_name = null where mbid = %s", (_SPLIT_POLAND,))
+    assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
+        "Owner (Band)", "Owner (Spain)"]
+
+
+def test_live_the_plain_row_holds_only_undecided_albums_and_is_gone_when_every_album_is_matched(
+    watcher_repair_inventory,
+):
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    repository = PostgresLibraryBrowseRepository(fixture.config)
+    sidebar = {item["artist"]: item["count"] for item in repository.build_root_sidebar_payload()["artists_sidebar"]}
+    assert (sidebar.get("Owner"), sidebar.get("Owner (Poland)"), sidebar.get("Owner (Spain)")) == (1, 1, 1)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:  # The undecided album is matched too.
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
+            " values (%s, %s, %s, 5)", (albums["Open"]["library_id"], albums["Open"]["album_key"], _SPLIT_POLAND))
+    _drain(fixture)
+    sidebar = {item["artist"]: item["count"] for item in repository.build_root_sidebar_payload()["artists_sidebar"]}
+    assert "Owner" not in sidebar
+    assert (sidebar.get("Owner (Poland)"), sidebar.get("Owner (Spain)")) == (2, 1)
+
+
+def test_live_selecting_a_split_row_shows_only_that_artist_and_the_plain_name_keeps_the_undecided(
+    watcher_repair_inventory,
+):
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    _seed_same_name_split(fixture)
+    repository = PostgresLibraryBrowseRepository(fixture.config)
+
+    for tier in ({}, {"payload_tier": "gallery_summary"}):
+        poland = repository.build_selected_artist_payload(query_params={"artist": "Owner (Poland)", **tier})
+        plain = repository.build_selected_artist_payload(query_params={"artist": "Owner", **tier})
+        avlen = repository.build_selected_artist_payload(query_params={"artist": "Avlen", **tier})
+        assert (poland["selected_artist"], _selected_album_names(poland)) == ("Owner (Poland)", ["Hunt"]), tier
+        assert (plain["selected_artist"], _selected_album_names(plain)) == ("Owner", ["Open"]), tier
+        # A matched artist is never split, even with a certain identity on its album.
+        assert (avlen["selected_artist"], _selected_album_names(avlen)) == ("Avlen", ["Amber Cry"]), tier
+    assert poland["primary_artist_groups"][0]["artist_musicbrainz"]["artist_mbid"] == _SPLIT_POLAND
+    assert "identities" in plain["primary_artist_groups"][0]["artist_musicbrainz"]
+
+
+def test_live_the_artist_statements_return_the_same_rows_reading_only_their_own_split_groups(
+    watcher_repair_inventory, monkeypatch,
+):
+    """A split artist, a matched one and both together: each artist statement returns what it returned while it
+    read every split artist's groups of the library."""
+    from music_app.services import library_browse_postgres as browse
+
+    fixture = watcher_repair_inventory
+    _seed_same_name_split(fixture)
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    state = {"visible_library_categories": ["main_library", "new_arrivals", "hoard"]}
+
+    def read():
+        return {(loader, tuple(options), tuple(artists)): [dict(row) for row in getattr(repository, loader)(list(artists), state, **options)]
+                for artists in (["Owner"], ["Avlen"], ["Owner", "Avlen"])
+                for loader, options in (("_load_selected_artist_rows", {}), ("_load_selected_artist_preview_rows", {}),
+                                        ("_load_selected_artist_preview_rows", {"keep_split_groups": True}),
+                                        ("_load_artist_preview_rows", {}), ("_load_artist_preview_rows", {"family_only": True}))}
+
+    narrowed = read()
+    monkeypatch.setattr(browse, "_TARGET_ARTISTS_SPLIT_FILTER", "")
+    assert "target_artists.id from target_artists" not in browse._selected_artist_preview_sql()
+    assert read() == narrowed
+    labels = {row["artist_name"] for row in narrowed[("_load_selected_artist_preview_rows", ("keep_split_groups",), ("Owner", "Avlen"))]}
+    assert {"Owner (Poland)", "Owner (Spain)", "Avlen"} <= labels, "the split rows are among those compared"
+
+
+def test_live_the_artist_statements_return_the_same_rows_reading_the_artist_facts_once_per_artist(
+    watcher_repair_inventory, monkeypatch,
+):
+    """An artist with a certain Discogs identity and one settled as a collaboration, alone and together with a split
+    artist: each artist statement returns what it returned while every album row read those facts by key."""
+    from music_app.services import library_browse_postgres as browse
+
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    state = {"visible_library_categories": ["main_library", "new_arrivals", "hoard"]}
+    once_per_artist = browse._artist_musicbrainz_projection_joins_sql
+
+    def read():
+        return {(loader, tuple(options), tuple(artists)): [dict(row) for row in getattr(repository, loader)(list(artists), state, **options)]
+                for artists in (["Owner"], ["Avlen"], ["Owner", "Avlen"])
+                for loader, options in (("_load_selected_artist_rows", {}), ("_load_selected_artist_preview_rows", {}),
+                                        ("_load_selected_artist_preview_rows", {"keep_split_groups": True}),
+                                        ("_load_artist_preview_rows", {}), ("_load_artist_preview_rows", {"family_only": True}))}
+
+    def read_both_ways():
+        monkeypatch.setattr(browse, "_artist_musicbrainz_projection_joins_sql", once_per_artist)
+        assert "left join target_artist_facts" in browse._selected_artist_preview_sql()
+        once = read()
+        monkeypatch.setattr(browse, "_artist_musicbrainz_projection_joins_sql",
+                            lambda **names: once_per_artist(**{**names, "target_artist_facts": False}))
+        assert "left join target_artist_facts" not in browse._selected_artist_preview_sql()
+        assert read() == once
+        return [row for rows in once.values() for row in rows]
+
+    avlen, owner = albums["Amber Cry"], albums["Hunt"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into integration.discogs_artists (id, name, country, refreshed_at)"
+                           " values (53, 'Avlen', 'BR', now()), (54, 'Owner', 'PL', now())")
+        connection.execute(
+            "insert into library.local_artist_discogs_identities (library_id, local_artist_id, state, discogs_artist_id,"
+            " source, genres, observed_at) values (%s, %s, 'found', 53, 'discogs_fallback', '{Rock}', now()),"
+            " (%s, %s, 'found', 54, 'discogs_fallback', '{Folk}', now())",
+            (avlen["library_id"], avlen["artist_id"], owner["library_id"], owner["artist_id"]))
+        connection.commit()
+    rows = read_both_ways()
+    assert {row["artist_discogs_identity_id"] for row in rows} == {53, 54}
+    assert {(row["artist_discogs_country"], tuple(row["artist_discogs_genres"])) for row in rows} == {
+        ("BR", ("Rock",)), ("PL", ("Folk",))}
+    assert all(row["artist_collaboration"] is None for row in rows)
+
+    credit = [{"artist_mbid": _SPLIT_AVLEN, "name": "Avlen", "artist_name": "Avlen", "join_phrase": " & "},
+              {"artist_mbid": _SPLIT_SPAIN, "name": "Varnok", "artist_name": "Varnok", "join_phrase": ""}]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'collaboration',"
+                           " artist_mbid = null, confidence = 0 where local_artist_id = %s", (avlen["artist_id"],))
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_collaborations (library_id, local_artist_id, credit,"
+            " album_evidence, status, matched_at) values (%s, %s, %s::jsonb, '[]'::jsonb, 'auto', now())",
+            (avlen["library_id"], avlen["artist_id"], json.dumps(credit)))
+        connection.commit()
+    rows = read_both_ways()
+    assert [row["artist_collaboration"] for row in rows if row["artist_collaboration"]], "a collaboration is compared"
+    assert all(row["artist_collaboration"] == credit for row in rows if row["artist_collaboration"])
+
+
+def test_live_album_details_and_search_carry_the_split_group(watcher_repair_inventory):
+    from music_app.services.artist_labels import attach_artist_labels
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository, _root_sidebar_view_state
+
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    repository = PostgresLibraryBrowseRepository(fixture.config)
+
+    hunt = repository.build_album_detail_payload(albums["Hunt"]["album_key"])
+    angels = repository.build_album_detail_payload(albums["Amber Cry"]["album_key"])
+    open_album = repository.build_album_detail_payload(albums["Open"]["album_key"])
+    assert hunt["musicbrainz_artist"]["group_label"] == "Owner (Poland)"
+    assert hunt["album_artist"] == "Owner", "the tag stays the tag"
+    assert "group_label" not in angels["musicbrainz_artist"]
+    assert "musicbrainz_artist" not in open_album
+
+    rows = repository._load_search_rows("Owner", _root_sidebar_view_state({}))
+    assert {row["album_title"]: row["artist_name"] for row in rows if row["search_partition"] == "active"} == {
+        "Hunt": "Owner (Poland)", "Sol": "Owner (Spain)", "Open": "Owner"}
+    # The tree, the gallery and album details show one label: the group's qualifier, for the named artists only.
+    for named in ({"artists": [{"artist": "Owner (Poland)"}, {"artist": "Owner (Spain)"}, {"artist": "Owner"}]},
+                  {"album": hunt, "artists": [{"artist": "Owner (Spain)"}]}):
+        assert attach_artist_labels(fixture.config, named)["artist_labels"] == {
+            "split_artists": {"Owner (Poland)": "Poland", "Owner (Spain)": "Spain"}}
 
 
 def test_live_every_publication_seeds_missing_ratings_and_never_overwrites_the_app(
@@ -9857,9 +10019,10 @@ def test_live_watcher_publication_imports_a_rating_tagged_outside_the_app(
         ).fetchone()["tag"] == 6
 
 
-def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_tag(
+def test_live_an_app_rating_that_differs_from_the_file_tag_wins_and_is_no_problem(
     watcher_repair_inventory,
 ):
+    """The app rating is the one shown; a differing file rating tag stays in the data for information only."""
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository,
         invalidate_postgres_utility_projection_cache,
@@ -9870,7 +10033,7 @@ def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_t
         fixture, {"Differs": (5, 5), "Agrees": (5, 5), "Cleared": (5, 5), "Untagged": (5, 5)},
     )
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        # A good cover leaves the rating mismatch as the only problem to discover.
+        # A good cover leaves a rating mismatch as the only problem there could be.
         connection.execute(
             "update library.local_albums set cover_path = 'cover.jpg', metadata = metadata"
             " || '{\"local_cover_width\": 1200, \"local_cover_height\": 1200}'::jsonb"
@@ -9889,21 +10052,14 @@ def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_t
     repository = PostgresLibraryBrowseRepository(fixture.config)
 
     items = repository.build_problematic_files_payload()["items"]
-    reasons = {item["name"]: item["problem_reasons"] for item in items}
-
-    assert reasons["Differs"] == ["File rating mismatch"]
-    assert not {"Agrees", "Cleared", "Untagged"} & set(reasons)
-    differs = next(item for item in items if item["name"] == "Differs")
-    detail = repository.build_problematic_file_detail_payload(differs["key"])
-    assert "File rating mismatch" in detail["problem_reasons"]
-    # FTC-UTIL-PROBLEMS-019: the open entry lists every file whose rating tag differs, with that file rating.
-    rating_rows = [row for row in detail["track_problem_rows"] if "File rating mismatch" in row["reasons"]]
-    assert len(rating_rows) == 4
-    assert all({"field": "album_rating", "label": "Rating", "value": 5} in row["current_values"] for row in rating_rows)
     page = repository.build_problematic_files_page(limit=50)
-    assert "File rating mismatch" in next(
-        item for item in page["items"] if item["name"] == "Differs"
-    )["problem_reasons"]
+
+    assert not {"Differs", "Agrees", "Cleared", "Untagged"} & {item["name"] for item in items}
+    assert not {"Differs", "Agrees", "Cleared", "Untagged"} & {item["name"] for item in page["items"]}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select metadata -> 'tag_album_rating' as tag from library.local_albums where album_key = 'owner::differs'"
+        ).fetchone()["tag"] == 5, "the file's rating tag left the data"
 
 
 def test_live_tag_save_moves_duplicate_badges_at_once_and_keeps_untouched_albums_cached(
@@ -10095,6 +10251,9 @@ def test_live_relation_snapshot_decodes_stay_on_start_up_and_saves_never_rebuild
     entries = [
         fixture.entry("Owner/Album One/01.flac", artist="Owner", album="Album One"),
         fixture.entry("Guest/Album Two/01.flac", artist="Guest", album="Album Two"),
+        # Guest keeps an album after the save below moves Album Two, so its artist row stays (0431 retires an
+        # artist left with nothing) for the later move.
+        fixture.entry("Guest/Album Three/01.flac", artist="Guest", album="Album Three"),
     ]
     fixture.seed(*entries)
     decodes = []
@@ -10737,6 +10896,92 @@ def test_live_decoded_lengths_are_stored_per_track_file_and_dropped_when_the_fil
             connection.execute("delete from library.local_track_files where id = %s", (track_file_id,))
             assert connection.execute(
                 "select count(*) as rows from library.local_track_decoded_lengths"
+            ).fetchone() == {"rows": 0}
+
+        isolatedPostgres.reset_application_tables(setup_url)
+        cleanup_complete = True
+    finally:
+        if not cleanup_complete:
+            isolatedPostgres.reset_application_tables(setup_url)
+
+
+def test_live_a_one_file_albums_levels_are_stored_per_track_file_and_measured_again_when_the_file_changes(
+        monkeypatch, tmp_path):
+    """A one-file album is decoded once into its loudness, kept per file while its size and time are unchanged."""
+    import os as _os
+
+    from music_app.services.one_file_gaps import ANALYZER_VERSION, Levels
+    from music_app.services.one_file_levels_postgres import PostgresOneFileLevels, file_identity
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    media = tmp_path / "private" / "Mara Dune - Saltwind.flac"
+    media.parent.mkdir(parents=True)
+    media.write_bytes(b"one-file-levels-fixture")
+    outside = tmp_path / "private" / "outside-the-library.flac"
+    outside.write_bytes(b"outside")
+    cleanup_complete = False
+    try:
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+        with isolatedPostgres._connect(setup_url) as connection:
+            library_id = int(connection.execute(
+                "select id from library.libraries where name = 'Local Library'"
+            ).fetchone()["id"])
+            track_id = int(connection.execute(
+                "insert into library.local_tracks (library_id, track_key, title)"
+                " values (%s, 'one-file-levels-live', 'Saltwind') returning id",
+                (library_id,),
+            ).fetchone()["id"])
+            track_file_id = int(connection.execute(
+                "insert into library.local_track_files (track_id, private_path, file_size_bytes, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb) returning id",
+                (track_id, str(media.resolve()), media.stat().st_size),
+            ).fetchone()["id"])
+            grants = connection.execute(
+                """
+                select has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'SELECT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'INSERT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'UPDATE')
+                         as app_writes,
+                       has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'DELETE')
+                         as app_deletes
+                """
+            ).fetchone()
+            assert grants == {"app_writes": True, "app_deletes": False}
+
+        store = PostgresOneFileLevels({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=isolatedPostgres._connect)
+        levels = Levels(bytes([0, 120, 200, 7] * 50))
+        assert store.get(media) is None
+        assert store.put(media, levels, file_identity(media)) is True
+        assert store.get(media) == levels
+
+        store.put(outside, levels, file_identity(outside))
+        assert store.get(outside) is None, "a file outside the library stores nothing"
+
+        stat = media.stat()
+        _os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        assert store.get(media) is None, "a changed file is measured again"
+        changed = Levels(bytes([9, 10]))
+        measured = file_identity(media)
+        _os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+        assert store.put(media, changed, measured) is False, "a file changed during its decode stores nothing"
+        assert store.get(media) is None
+        assert store.put(media, changed, file_identity(media)) is True
+        assert store.get(media) == changed
+
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_track_file_levels set analyzer_version = 'older'")
+        assert store.get(media) is None, "levels measured another way are measured again"
+        store.put(media, changed, file_identity(media))
+
+        with isolatedPostgres._connect(setup_url) as connection:
+            assert connection.execute(
+                "select count(*) as rows, min(analyzer_version) as version, min(frame_count) as frames"
+                " from library.local_track_file_levels where track_file_id = %s",
+                (track_file_id,),
+            ).fetchone() == {"rows": 1, "version": ANALYZER_VERSION, "frames": 2}
+            connection.execute("delete from library.local_track_files where id = %s", (track_file_id,))
+            assert connection.execute(
+                "select count(*) as rows from library.local_track_file_levels"
             ).fetchone() == {"rows": 0}
 
         isolatedPostgres.reset_application_tables(setup_url)

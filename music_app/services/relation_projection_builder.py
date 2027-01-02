@@ -9,6 +9,8 @@ import json
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
+from music_app.services import foreground_requests
+
 
 _COOPERATIVE_YIELD_INTERVAL = 256
 
@@ -17,27 +19,12 @@ def _yield_periodically(
     cooperate: Callable[[], None] | None,
     index: int,
 ) -> None:
+    foreground_requests.give_way()
     if cooperate is not None and index % _COOPERATIVE_YIELD_INTERVAL == 0:
         cooperate()
 
 
 _VA_NAMES = {"va", "v.a.", "various artists", "various artist", "various"}
-_UTILITY_FOLDERS = {
-    "тексты песен",
-    "картинки",
-    "информация",
-    "lyrics",
-    "images",
-    "pictures",
-    "artwork",
-    "covers",
-    "cover art",
-    "info",
-    "information",
-    "booklets",
-    "scans",
-    "photos",
-}
 _ARTIST_PUNCT_TRANSLATION = str.maketrans(
     {
         "\u2018": "'",
@@ -65,8 +52,9 @@ _EXPLICIT_COLLABORATION_RE = re.compile(
 
 @dataclass(frozen=True)
 class PostgresTrackLocationFact:
+    """The artist/album container of an album's files: where aliases are joined."""
+
     library_root_id: str
-    root_path: str
     relative_parts: tuple[str, ...]
 
 
@@ -74,11 +62,8 @@ class PostgresTrackLocationFact:
 class PostgresRelationAlbumFact:
     album_id: int
     album_artist: str
-    is_compilation: bool
     artists: tuple[str, ...]
     locations: tuple[PostgresTrackLocationFact, ...]
-    family_artists: tuple[str, ...] = ()
-    family_excluded: bool = False
 
 
 def _row_mapping(row: object) -> Mapping[str, object]:
@@ -91,21 +76,6 @@ def _row_mapping(row: object) -> Mapping[str, object]:
 
 def _text(row: Mapping[str, object], key: str) -> str:
     return str(row.get(key) or "").strip()
-
-
-def _postgres_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value == 1
-    return str(value or "").strip().casefold() in {
-        "1",
-        "t",
-        "true",
-        "y",
-        "yes",
-        "on",
-    }
 
 
 @lru_cache(maxsize=128)
@@ -172,7 +142,7 @@ def root_relative_parts(
     return (root_id, parts) if parts else None
 
 
-def serialized_family_key(
+def serialized_container_key(
     root_id: str,
     relative_parts: tuple[str, ...],
 ) -> str:
@@ -252,6 +222,12 @@ def _possessive_project_match(alias_key: str, solo_key: str) -> bool:
     return bool(owner) and (owner.endswith("'s") or owner.endswith("s'"))
 
 
+def could_be_alias_of(alias: str, solo: str) -> bool:
+    """Whether a folder neighbour named ``solo`` has a say in what ``alias`` is an alias of, by either policy."""
+    alias_key, solo_key = _normalize_key(alias), _normalize_key(solo)
+    return _prefix_match(alias_key, solo_key) or _possessive_project_match(alias_key, solo_key)
+
+
 def _contains_single_base(
     alias_key: str, solo_keys: set[str], *, legacy_possessive: bool = False,
 ) -> str | None:
@@ -328,7 +304,6 @@ def _merge_artist_alias(
 def _album_facts(
     rows: list[object],
     *,
-    include_family_data: bool = True,
     cooperate: Callable[[], None] | None = None,
 ) -> tuple[PostgresRelationAlbumFact, ...]:
     buckets: dict[int, dict[str, object]] = {}
@@ -346,38 +321,18 @@ def _album_facts(
         if album_id not in buckets:
             buckets[album_id] = {
                 "album_artist": album_artist,
-                "is_compilation": include_family_data
-                and _postgres_bool(row.get("album_is_compilation")),
                 "artists": set(),
-                "family_artists": set() if include_family_data else None,
                 "locations": set(),
                 "location_sources": set(),
-                "family_excluded": False,
             }
         bucket = buckets[album_id]
         member_artist = _text(row, "member_artist_name")
         for artist in (owner_artist, member_artist):
             if artist:
                 bucket["artists"].add(artist)
-        if include_family_data and owner_artist:
-            bucket["family_artists"].add(owner_artist)
-        if include_family_data and member_artist:
-            if (
-                _text(row, "featured_kind").casefold() != "featured_track_artist"
-                or _postgres_bool(
-                    row.get("member_artist_is_album_wide_track_artist")
-                )
-            ):
-                bucket["family_artists"].add(member_artist)
-        if (
-            include_family_data
-            and _text(row, "root_kind") == "main_library"
-            and _text(row, "relation_evidence_kind").casefold() == "soundtrack_root"
-        ):
-            bucket["family_excluded"] = True
-        # Intake folder neighbors are not evidence of artist relationships.
-        # Keep their artists above, but exclude their locations from both
-        # folder-assisted aliases and family edges.
+        # Intake folder neighbors are not evidence that two names are one artist.
+        # Keep their artists above, but exclude their locations from
+        # folder-assisted aliases.
         location_parts = None
         if _text(row, "root_kind") == "main_library":
             # Album-member joins repeat each file. Validate each distinct source
@@ -391,14 +346,8 @@ def _album_facts(
         if location_parts is not None:
             root_id, relative_parts = location_parts
             # Aliases use only the validated artist/album container.
-            if not include_family_data:
-                relative_parts = relative_parts[:2]
             bucket["locations"].add(
-                PostgresTrackLocationFact(
-                    library_root_id=root_id,
-                    root_path=_text(row, "root_path") if include_family_data else "",
-                    relative_parts=relative_parts,
-                )
+                PostgresTrackLocationFact(library_root_id=root_id, relative_parts=relative_parts[:2])
             )
 
     facts = []
@@ -407,19 +356,11 @@ def _album_facts(
         artists = tuple(sorted(bucket["artists"], key=str.casefold))
         if not artists and album_artist:
             artists = (album_artist,)
-        family_artists = bucket["family_artists"]
-        if include_family_data and not family_artists and album_artist:
-            family_artists.add(album_artist)
         facts.append(
             PostgresRelationAlbumFact(
                 album_id=album_id,
                 album_artist=album_artist,
-                is_compilation=bool(bucket["is_compilation"]),
                 artists=artists,
-                family_artists=(
-                    tuple(sorted(family_artists, key=str.casefold))
-                    if include_family_data else ()
-                ),
                 locations=tuple(
                     sorted(
                         bucket["locations"],
@@ -430,7 +371,6 @@ def _album_facts(
                         ),
                     )
                 ),
-                family_excluded=bool(bucket["family_excluded"]),
             )
         )
     return tuple(facts)
@@ -438,7 +378,7 @@ def _album_facts(
 
 def _is_shared_display_credit(album: PostgresRelationAlbumFact) -> bool:
     """ID-009 (owner): an album credited "A / B" to its own artists A and B is shown under A and B.
-    Its display credit is never an artist of its own: no tree row, alias or family member."""
+    Its display credit is never an artist of its own: no tree row and no alias."""
     return (not _is_va_name(album.album_artist) and album.album_artist not in album.artists
             and len(set(album.artists)) >= 2)
 
@@ -495,11 +435,13 @@ def _build_alias_views(
 
     signature_groups: dict[str, list[str]] = defaultdict(list)
     for canonical in list(canonical_to_aliases):
+        foreground_requests.give_way()
         if canonical and not _is_va_name(canonical):
             signature = _low_value_artist_key(canonical)
             if signature:
                 signature_groups[signature].append(canonical)
     for names in signature_groups.values():
+        foreground_requests.give_way()
         unique = sorted(set(names), key=str.casefold)
         if len(unique) >= 2:
             canonical = _display_choice(unique, artist_counts)
@@ -507,6 +449,7 @@ def _build_alias_views(
                 _merge_artist_alias(canonical, alternate, alias_to_canonical, canonical_to_aliases)
 
     for artists in container_to_artists.values():
+        foreground_requests.give_way()
         if len(artists) < 2:
             continue
         local_signatures: dict[str, list[str]] = defaultdict(list)
@@ -569,6 +512,7 @@ def _build_alias_views(
             key=str.casefold,
         )
         for index, left in enumerate(solo_artists):
+            foreground_requests.give_way()
             for right in solo_artists[index + 1 :]:
                 if _are_probable_artist_typos(left, right):
                     canonical = _display_choice([left, right], artist_counts)
@@ -581,131 +525,24 @@ def _build_alias_views(
 
     artists_sidebar = []
     for canonical in sorted(canonical_to_aliases, key=str.casefold):
+        foreground_requests.give_way()
         count = sum(artist_counts.get(alias, 0) for alias in canonical_to_aliases[canonical])
         artists_sidebar.append({"artist": canonical, "count": int(count)})
     return {
         "alias_to_canonical": alias_to_canonical,
         "canonical_to_aliases": {
-            canonical: sorted(aliases, key=str.casefold)
+            canonical: sorted(aliases, key=lambda alias: (alias.casefold(), alias))
             for canonical, aliases in canonical_to_aliases.items()
         },
         "artists_sidebar": artists_sidebar,
     }
 
 
-def _is_ignored_folder(name: str) -> bool:
-    normalized = " ".join(name.strip().lower().split())
-    return (
-        normalized in _UTILITY_FOLDERS
-        or bool(re.match(r"^\d{4}\s*(?:[-_.]|$)", name.strip()))
-    )
-
-
-def _build_family_views(
-    albums: tuple[PostgresRelationAlbumFact, ...],
-    alias_to_canonical: Mapping[str, str],
-    *,
-    cooperate: Callable[[], None] | None = None,
-) -> dict[str, object]:
-    dir_artists: dict[tuple[str, tuple[str, ...]], set[str]] = defaultdict(set)
-    container_children: dict[
-        tuple[str, tuple[str, ...]],
-        set[tuple[str, tuple[str, ...]]],
-    ] = defaultdict(set)
-    for album_index, album in enumerate(albums):
-        _yield_periodically(cooperate, album_index)
-        if album.family_excluded or _is_va_name(album.album_artist):
-            continue
-        if album.is_compilation and _is_shared_display_credit(album):
-            continue
-        family_source_artists = (
-            (album.album_artist,)
-            if album.is_compilation
-            else album.family_artists
-        )
-        members = {
-            alias_to_canonical.get(artist, artist)
-            for artist in family_source_artists
-            if artist and not _is_va_name(artist)
-        }
-        members.discard("")
-        if not members:
-            continue
-        for location in album.locations:
-            track_parent = location.relative_parts[:-1]
-            for depth in range(len(track_parent), -1, -1):
-                current = (location.library_root_id, track_parent[:depth])
-                dir_artists[current].update(members)
-                if depth:
-                    parent = (location.library_root_id, track_parent[: depth - 1])
-                    container_children[parent].add(current)
-
-    family_to_artists: dict[str, set[str]] = {}
-    family_labels: dict[str, str] = {}
-    folder_related: dict[str, set[str]] = defaultdict(set)
-    for root_id, parts in sorted(
-        dir_artists,
-        key=lambda value: (
-            value[0],
-            len(value[1]),
-            tuple(part.casefold() for part in value[1]),
-            value[1],
-        ),
-    ):
-        if len(parts) <= 1:
-            continue
-        children = container_children.get((root_id, parts), set())
-        if not any(
-            child_parts
-            and not _is_ignored_folder(child_parts[-1])
-            and dir_artists.get((child_root, child_parts))
-            for child_root, child_parts in children
-        ):
-            continue
-        members = set(dir_artists[(root_id, parts)])
-        if len(members) < 2:
-            continue
-        family = serialized_family_key(root_id, parts)
-        family_to_artists[family] = members
-        family_labels[family] = "/".join(parts)
-        for artist in members:
-            folder_related[artist].update(members - {artist})
-
-    sidebar_families = [
-        {
-            "family": family,
-            "label": family_labels[family],
-            "artists": sorted(members, key=str.casefold),
-            "count": len(members),
-        }
-        for family, members in sorted(
-            family_to_artists.items(),
-            key=lambda item: (family_labels[item[0]].casefold(), item[0]),
-        )
-    ]
-    return {
-        "family_to_artists": family_to_artists,
-        "folder_related": {
-            artist: set(sorted(related, key=str.casefold))
-            for artist, related in folder_related.items()
-        },
-        "sidebar_families": sidebar_families,
-    }
-
-
 def build_postgres_relation_alias_views(
-    rows: list[object],
-    *,
-    alias_policy: str = CURRENT_ALIAS_POLICY,
-    cooperate: Callable[[], None] | None = None,
+    rows: list[object], *, alias_policy: str = CURRENT_ALIAS_POLICY,
 ) -> dict[str, object]:
-    """Build aliases under the selected policy without unrelated family projections."""
-    if cooperate is None:
-        return _build_alias_views(_album_facts(rows, include_family_data=False), alias_policy=alias_policy)
-    return _build_alias_views(
-        _album_facts(rows, include_family_data=False, cooperate=cooperate),
-        alias_policy=alias_policy, cooperate=cooperate,
-    )
+    """The aliases, for a read that has no published projection yet."""
+    return _build_alias_views(_album_facts(rows), alias_policy=alias_policy)
 
 
 def build_postgres_relation_views(
@@ -736,23 +573,11 @@ def _relation_views_from_rows(
     alias_policy: str,
     cooperate: Callable[[], None] | None,
 ) -> dict[str, object]:
-    if cooperate is None:
-        albums = _album_facts(rows)
-        alias_views = _build_alias_views(albums, alias_policy=alias_policy)
-        family_views = _build_family_views(albums, alias_views["alias_to_canonical"])
-    else:
-        albums = _album_facts(rows, cooperate=cooperate)
-        alias_views = _build_alias_views(albums, alias_policy=alias_policy, cooperate=cooperate)
-        family_views = _build_family_views(
-            albums,
-            alias_views["alias_to_canonical"],
-            cooperate=cooperate,
-        )
+    alias_views = _build_alias_views(_album_facts(rows, cooperate=cooperate), alias_policy=alias_policy, cooperate=cooperate)
     artists_sidebar = alias_views["artists_sidebar"]
     return {
         "artists": [entry["artist"] for entry in artists_sidebar],
         "artists_sidebar": artists_sidebar,
-        **family_views,
         "alias_to_canonical": alias_views["alias_to_canonical"],
         "canonical_to_aliases": alias_views["canonical_to_aliases"],
     }

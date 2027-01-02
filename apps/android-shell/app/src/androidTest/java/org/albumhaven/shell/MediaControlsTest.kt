@@ -311,15 +311,6 @@ class MediaControlsTest {
         if (app != null) assertEquals("the page's time moved $what", shownAt, phone.player(app).shownSeconds)
     }
 
-    /** [waitUntil], with a timeout message read only when it times out. */
-    private fun waitUntil(what: () -> String, timeoutMs: Long, condition: () -> Boolean) {
-        try {
-            waitUntil("", timeoutMs, condition)
-        } catch (timedOut: AssertionError) {
-            throw AssertionError("Timed out waiting for ${what()}", timedOut)
-        }
-    }
-
     /**
      * The app's card on the Recents screen and the card's Close action, or null until the card has
      * one. A card is a node labelled with the app, or one whose descendants are, that offers Close.

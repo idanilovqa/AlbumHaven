@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
+import time
 import urllib.parse
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, wait
@@ -11,6 +13,7 @@ from threading import Event
 # Provider calls log per query, candidate and probe: application log only,
 # never a log-history write (one database connection each).
 from music_app.services.app_logging import log_app_message_event as log_provider_event
+from music_app.services.cover_known_album import KnownAlbum
 from music_app.services.cover_provider_candidates import CoverCandidate, dedupe_cover_candidates
 from music_app.services.cover_provider_deadline import (
     AutomaticCoverDeadlineExceeded,
@@ -36,7 +39,21 @@ ExtractOgImage = Callable[[str], str | None]
 ExtractMetaContent = Callable[..., str]
 ProbeCandidates = Callable[..., list[CoverCandidate]]
 DedupeCandidates = Callable[[list[CoverCandidate]], list[CoverCandidate]]
-FetchMusicBrainzContext = Callable[..., dict[str, list[str]]]
+FetchMusicBrainzContext = Callable[..., dict[str, object]]
+
+# How long Bandcamp is left alone after it asked for a browser, and when that ends.
+_REST_SECONDS = 900.0
+_RESTS_UNTIL = [0.0]
+# The pages opened of the albums that only their listed name makes the album's; and both the most albums of one account
+# that are opened and the longest list that is gone through by songs.
+_NAMED_ALBUMS_OPENED, _ALBUMS_OPENED = 3, 18
+_RELEASE_KIND = re.compile(r" (?:ep|lp|single)$")
+_YEAR_BESIDE = re.compile(r"^\W*(?:19|20)\d\d\W+(?=\w)|\s*[(\[](?:19|20)\d\d[)\]]\s*$")
+# Account address -> the albums of its ``/music`` page (address -> title and listed artist) and whether the page links a
+# roster of artists.
+AccountAlbums = dict[str, tuple[dict[str, tuple[str, str]], bool]]
+_MAX_ACCOUNTS_KEPT = 256
+_ROSTER_LINK = re.compile(r'href="(?:https?://[^"/]+)?/artists/?"', re.IGNORECASE)
 
 
 def bandcamp_candidate_url(image_url: str) -> str | None:
@@ -81,9 +98,16 @@ def search_bandcamp_cover(
     fetch_musicbrainz_bandcamp_context: FetchMusicBrainzContext,
     should_cancel: Callable[[], bool] | None = None,
     canonical_album_title: Normalize | None = None,
+    known: KnownAlbum | None = None,
+    bare_album: str | None = None,
+    bare_match_score: MatchScore | None = None,
+    account_albums: AccountAlbums | None = None,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
 ) -> CoverCandidate | None:
+    """``bare_album``: the title without its edition; an album page under it counts, scored by
+    ``bare_match_score``, when no page has the full title.
+    ``account_albums`` keeps the album list of each account page read, for the other albums of one run."""
     for query_mode, matches in _build_bandcamp_matches(
         artist,
         album,
@@ -100,6 +124,10 @@ def search_bandcamp_cover(
         fetch_musicbrainz_bandcamp_context=fetch_musicbrainz_bandcamp_context,
         should_cancel=should_cancel,
         canonical_album_title=canonical_album_title,
+        known=known,
+        bare_album=bare_album,
+        bare_match_score=bare_match_score,
+        account_albums=account_albums,
         log_event=log_event,
         logger=logger,
     ):
@@ -135,6 +163,9 @@ def search_bandcamp_cover_candidates(
     fetch_musicbrainz_bandcamp_context: FetchMusicBrainzContext,
     should_cancel: Callable[[], bool] | None = None,
     canonical_album_title: Normalize | None = None,
+    known: KnownAlbum | None = None,
+    bare_album: str | None = None,
+    bare_match_score: MatchScore | None = None,
     dedupe_candidates: DedupeCandidates = dedupe_cover_candidates,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
@@ -156,6 +187,9 @@ def search_bandcamp_cover_candidates(
         fetch_musicbrainz_bandcamp_context=fetch_musicbrainz_bandcamp_context,
         should_cancel=should_cancel,
         canonical_album_title=canonical_album_title,
+        known=known,
+        bare_album=bare_album,
+        bare_match_score=bare_match_score,
         log_debug=True,
         log_event=log_event,
         logger=logger,
@@ -255,6 +289,10 @@ def _build_bandcamp_matches(
     fetch_musicbrainz_bandcamp_context: FetchMusicBrainzContext,
     should_cancel: Callable[[], bool] | None = None,
     canonical_album_title: Normalize | None = None,
+    known: KnownAlbum | None = None,
+    bare_album: str | None = None,
+    bare_match_score: MatchScore | None = None,
+    account_albums: AccountAlbums | None = None,
     log_debug: bool = False,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
@@ -275,6 +313,10 @@ def _build_bandcamp_matches(
         fetch_musicbrainz_bandcamp_context=fetch_musicbrainz_bandcamp_context,
         should_cancel=should_cancel,
         canonical_album_title=canonical_album_title,
+        known=known,
+        bare_album=bare_album,
+        bare_match_score=bare_match_score,
+        account_albums=account_albums,
         log_event=log_event,
         logger=logger,
     )
@@ -310,21 +352,41 @@ def _build_bandcamp_label_catalog_matches(
     fetch_musicbrainz_bandcamp_context: FetchMusicBrainzContext,
     should_cancel: Callable[[], bool] | None = None,
     canonical_album_title: Normalize | None = None,
+    known: KnownAlbum | None = None,
+    bare_album: str | None = None,
+    bare_match_score: MatchScore | None = None,
+    account_albums: AccountAlbums | None = None,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
 ) -> list[tuple[str, list[tuple[float, str, dict]]]]:
     local_stop_event = Event()
     automatic = automatic_cover_budget_active()
     probed_catalog_accounts: set[str] = set()
+    account_albums = {} if account_albums is None else account_albums
+    # What the automatic lookup has found so far: time that ends, or a later page that fails, does not lose it.
+    found: list[tuple[str, list[tuple[float, str, dict]]]] = []
 
     def stopped() -> bool:
         return local_stop_event.is_set() or (callable(should_cancel) and should_cancel())
+
+    def read(url: str, context: str) -> str | None:
+        """A page of Bandcamp. Once it asks for a browser instead of answering it is left alone for a while."""
+        if time.monotonic() < _RESTS_UNTIL[0]:
+            html = None
+        else:
+            html = http_get_text(url, user_agent, service="bandcamp", context=context)
+            if not html or not bandcamp_client_challenge_detected(html):
+                return html or None
+            _RESTS_UNTIL[0] = time.monotonic() + _REST_SECONDS
+        if automatic:
+            raise AutomaticCoverSearchFailed()
+        return None
 
     slug_variants = _bandcamp_album_slug_variants(album, edition, normalize=normalize)
     # The automatic lookup uses only Bandcamp addresses MusicBrainz links (owner,
     # 2026-12-02): addresses guessed from names were nearly always wrong (about 4%
     # of guessed album pages existed) and the misses got the app rate limited.
-    # Albums are then found through the links on the linked account's own page.
+    # Albums are then found by their titles in the linked account's own list.
     direct_artist_accounts = [] if automatic else _build_bandcamp_guessed_account_urls(
         artist,
         [],
@@ -332,35 +394,83 @@ def _build_bandcamp_label_catalog_matches(
         normalize=normalize,
     )
 
-    def album_matches(
-        base_url: str,
-        album_urls: list[str],
-        *,
-        roster: list[str] | None = None,
-        roster_match: bool = False,
-        variant: str,
-    ) -> list[tuple[float, str, dict]]:
-        matches: list[tuple[float, str, dict]] = []
-        for album_url in album_urls:
-            if stopped():
-                break
-            album_html = http_get_text(
-                album_url,
-                user_agent,
-                service="bandcamp",
-                context=f"account-album:{album_url}",
-            )
-            if not album_html or bandcamp_client_challenge_detected(album_html):
-                continue
-            if not _bandcamp_album_url_matches_title(album_url, album, edition, normalize=normalize):
+    def artist_is_the_albums(listed_artist: str) -> bool:
+        return music_identity_matching.automatic_artist_identity_match_allowed(artist, listed_artist) \
+            and similarity(artist, listed_artist) >= 0.7
+
+    def title_is_the_albums(title: str, listed_artist: str) -> bool:
+        # The list has no years, without which ``match_score`` takes no album named like its artist; nor does it take an
+        # "EP" for the album. The page that is opened then has to prove it.
+        listed, wanted = (_RELEASE_KIND.sub("", _canonical_album(
+            name, normalize=normalize, canonical_album_title=canonical_album_title)) for name in (title, album))
+        return listed == wanted and (not listed_artist or artist_is_the_albums(listed_artist)) or match_score(
+            target_artist=artist, target_album=album, target_edition=edition, target_year=year,
+            candidate_artist=listed_artist or artist, candidate_album=title, candidate_year=None, enforce_year=False) > 0
+
+    full_titles = {normalize(album), normalize(f"{album} {edition or ''}")} - {""}
+
+    def can_be(album_url: str, title: str, wanted: str, wanted_edition: str | None, score: MatchScore) -> bool:
+        if title and not _bandcamp_slugify(wanted, normalize=normalize):
+            # A title without Latin letters or digits leaves no trace in the address: the listed title decides.
+            return score(
+                target_artist=artist, target_album=wanted, target_edition=wanted_edition, target_year=year,
+                candidate_artist=artist, candidate_album=title, candidate_year=None, enforce_year=False,
+            ) > 0
+        return normalize(title) == normalize(wanted) or _bandcamp_album_url_matches_title(
+            album_url, wanted, wanted_edition, normalize=normalize,
+        )
+
+    def title_fit(album_url: str, title: str = "") -> int | None:
+        """How the address and the listed title fit: 0 the album itself, 1 its title within the address or, from
+        ``fitting_albums``, its listed name, 2 the bare title, None another album."""
+        address = urllib.parse.urlsplit(album_url).path.rstrip("/").rsplit("/", 1)[-1]
+        if normalize(title) in full_titles or address in slug_variants:
+            return 0
+        if can_be(album_url, title, album, edition, match_score):
+            return 1
+        return 2 if bare_album and can_be(album_url, title, bare_album, None, bare_match_score) else None
+
+    def fitting_albums(base_url: str, albums: dict[str, tuple[str, str]]) -> list[tuple[str, int]]:
+        """The listed albums that can be the wanted one, best fit first; no other page is opened.
+        ``albums``: address -> the title and the artist its list shows ("" where it shows none)."""
+        fits: dict[str, int] = {}
+        named_only = 0
+        for album_url, (title, listed_artist) in albums.items():
+            named = bool(title) and title_is_the_albums(title, listed_artist)
+            other_artist = bool(listed_artist) and not named and not artist_is_the_albums(listed_artist)
+            fit = None if other_artist else title_fit(album_url, title)
+            if named and fit is None and (named_only := named_only + 1) <= _NAMED_ALBUMS_OPENED:
+                fit = 1  # Words beside the title, or a title the address does not show: the page opened has to prove it.
+            if fit is None:
                 _emit(
                     log_event,
                     logger,
                     "Bandcamp account album rejected",
                     account_url=base_url,
                     album_url=album_url,
-                    reason="album_slug_mismatch",
+                    reason="listed_artist_mismatch" if other_artist else "album_slug_mismatch",
                 )
+            else:
+                fits[album_url] = fit
+        return sorted(fits.items(), key=lambda item: item[1])
+
+    def album_matches(
+        base_url: str,
+        albums: list[tuple[str, int]],
+        *,
+        roster: list[str] | None = None,
+        roster_match: bool = False,
+        variant: str,
+        by_songs: bool = False,
+    ) -> list[tuple[float, str, dict]]:
+        """``by_songs``: these pages are named otherwise, so only their songs can prove one, and the first one ends it."""
+        matches: list[tuple[float, str, dict]] = []
+        only_bare_matches = True
+        for album_url, fit in albums:
+            if stopped() or (matches and fit == 2):
+                break
+            album_html = read(album_url, f"account-album:{album_url}")
+            if not album_html:
                 continue
             candidate_album, candidate_artist, candidate_year = _extract_bandcamp_album_page_metadata(
                 album_html,
@@ -368,26 +478,27 @@ def _build_bandcamp_label_catalog_matches(
                 extract_meta_content=extract_meta_content,
             )
             direct_slug_match = any(album_url.rstrip("/").endswith(f"/album/{slug}") for slug in slug_variants)
-            score = match_score(
-                target_artist=artist,
-                target_album=album,
-                target_edition=edition,
-                target_year=year,
-                candidate_artist=candidate_artist,
-                candidate_album=candidate_album,
-                candidate_year=candidate_year,
-                enforce_year=False,
-            )
-            candidate_similarity = similarity(artist, candidate_artist)
-            active_roster = roster or []
-            automatic_artist_match_allowed = (
-                music_identity_matching.automatic_artist_identity_match_allowed(
-                    artist,
-                    candidate_artist,
+
+            def page_score(score_match: MatchScore, title: str, title_edition: str | None) -> float:
+                return score_match(
+                    target_artist=artist,
+                    target_album=title,
+                    target_edition=title_edition,
+                    target_year=year,
+                    candidate_artist=candidate_artist,
+                    candidate_album=candidate_album,
+                    candidate_year=candidate_year,
+                    enforce_year=False,
                 )
-            )
-            if active_roster and not roster_match and candidate_artist and (
-                not automatic_artist_match_allowed or candidate_similarity < 0.7
+
+            score = page_score(match_score, album, edition) if fit < 2 else 0.0
+            full_title = score > 0 or not bare_album
+            if not full_title:
+                score = page_score(bare_match_score, bare_album, None)
+            candidate_similarity = similarity(artist, candidate_artist)
+            same_songs = known.has_songs_of(album, _page_songs(album_html)) if known is not None else None
+            if roster and not roster_match and not same_songs and candidate_artist and not artist_is_the_albums(
+                candidate_artist,
             ):
                 _emit(
                     log_event,
@@ -418,6 +529,14 @@ def _build_bandcamp_label_catalog_matches(
                     or plural_artist_variant
                 ):
                     score = max(score, 1.05 if candidate_similarity >= 0.6 or not candidate_artist else 0.95)
+            if same_songs:
+                # The songs are the album's, whatever the page calls it: a title is often translated or left out there.
+                score = max(score, 1.0)
+                full_title = True
+            elif same_songs is False and automatic:
+                score = 0.0
+            if by_songs and not same_songs:
+                continue
             if score <= 0:
                 _emit(
                     log_event,
@@ -429,7 +548,7 @@ def _build_bandcamp_label_catalog_matches(
                     candidate_artist=candidate_artist,
                     candidate_year=candidate_year,
                     score=round(float(score), 4),
-                    reason="match_score_non_positive",
+                    reason="other_songs" if same_songs is False else "match_score_non_positive",
                 )
                 continue
             if not image_url:
@@ -457,7 +576,7 @@ def _build_bandcamp_label_catalog_matches(
                 candidate_year=candidate_year,
                 score=round(float(score), 4),
             )
-            matches.append((
+            match = (
                 score,
                 image_url,
                 {
@@ -468,7 +587,20 @@ def _build_bandcamp_label_catalog_matches(
                     "variant": variant,
                     "account_url": base_url,
                 },
-            ))
+            )
+            if full_title and only_bare_matches:
+                matches[:] = [match]  # A page of the wanted edition replaces those of the plain album.
+                only_bare_matches = False
+            else:
+                matches.append(match)
+            if automatic and all(kept is not matches for _mode, kept in found):
+                found.append((_account_query_mode(base_url), matches))
+            if automatic and (full_title or fit == 2):
+                exact_title = normalize(candidate_album) in (full_titles if full_title else {normalize(bare_album)})
+                if exact_title and (not year or not candidate_year or abs(year - candidate_year) <= 1):
+                    break
+            if by_songs:
+                break
         matches.sort(key=lambda entry: entry[0], reverse=True)
         return matches
 
@@ -493,13 +625,15 @@ def _build_bandcamp_label_catalog_matches(
             if stopped():
                 break
             base_url, direct_album_urls = account_details(account_url)
-            matches = album_matches(base_url, direct_album_urls, variant=variant)
+            albums = fitting_albums(base_url, dict.fromkeys(direct_album_urls, ("", "")))
+            matches = album_matches(base_url, albums, variant=variant)
             if matches:
-                return [(f"label-catalog:{urllib.parse.urlsplit(base_url).netloc}", matches)]
+                return [(_account_query_mode(base_url), matches)]
         return []
 
     def probe_account_catalogs(account_urls: list[str]) -> list[tuple[str, list[tuple[float, str, dict]]]]:
         probed_matches: list[tuple[str, list[tuple[float, str, dict]]]] = []
+        own_accounts = {account_details(url)[0] for url in context["artist_account_urls"]}
         for account_url in account_urls[:8]:
             if stopped():
                 break
@@ -507,26 +641,24 @@ def _build_bandcamp_label_catalog_matches(
             if base_url in probed_catalog_accounts:
                 continue
             probed_catalog_accounts.add(base_url)
-            homepage_html = http_get_text(f"{base_url}/", user_agent, service="bandcamp", context=f"account-home:{base_url}")
-            homepage_available = bool(homepage_html and not bandcamp_client_challenge_detected(homepage_html))
+            if base_url not in account_albums:
+                list_html = read(f"{base_url}/music", f"account-home:{base_url}") or ""
+                if len(account_albums) >= _MAX_ACCOUNTS_KEPT:
+                    account_albums.pop(next(iter(account_albums)), None)
+                account_albums[base_url] = (
+                    _account_albums(list_html, base_url),
+                    _ROSTER_LINK.search(list_html) is not None,
+                )
+            listed_albums, links_roster = account_albums[base_url]
+            albums = fitting_albums(base_url, listed_albums)[:_ALBUMS_OPENED]
+            # Only a label's page has a roster, and it matters only once an album of the wanted title is there.
             artist_page_html = (
-                http_get_text(f"{base_url}/artists", user_agent, service="bandcamp", context=f"account-artists:{base_url}") or ""
-                if homepage_available
+                read(f"{base_url}/artists", f"account-artists:{base_url}") or ""
+                if albums and (links_roster or base_url not in own_accounts)
                 else ""
             )
             roster = _extract_bandcamp_artist_names(artist_page_html) if artist_page_html else []
             roster_match = _bandcamp_artist_roster_matches(artist, roster, similarity=similarity) if roster else False
-            visible_album_links: list[str] = []
-            if homepage_available:
-                for discovered_url in _extract_bandcamp_album_links_from_account_html(homepage_html, base_url):
-                    if discovered_url not in visible_album_links:
-                        visible_album_links.append(discovered_url)
-            deduped_urls: list[str] = []
-            seen_urls: set[str] = set()
-            for url in visible_album_links:
-                if url not in seen_urls:
-                    seen_urls.add(url)
-                    deduped_urls.append(url)
             _emit(
                 log_event,
                 logger,
@@ -534,19 +666,20 @@ def _build_bandcamp_label_catalog_matches(
                 account_url=base_url,
                 roster_count=len(roster),
                 roster_match=roster_match,
-                visible_album_count=len(visible_album_links),
-                homepage_available=homepage_available,
+                listed_album_count=len(listed_albums),
+                fitting_album_count=len(albums),
                 slug_variants=slug_variants,
             )
-            matches = album_matches(
-                base_url,
-                deduped_urls[:18],
-                roster=roster,
-                roster_match=roster_match,
-                variant="label-catalog",
-            )
+            matches = album_matches(base_url, albums, roster=roster, roster_match=roster_match, variant="label-catalog")
+            if not matches and known is not None and known.songs_tell and len(listed_albums) <= _ALBUMS_OPENED:
+                # Listed under another title: the songs tell.
+                opened = {album_url for album_url, _fit in albums}
+                matches = album_matches(base_url, [
+                    (album_url, 1) for album_url, (_title, listed_artist) in listed_albums.items()
+                    if album_url not in opened and (not listed_artist or artist_is_the_albums(listed_artist))
+                ], variant="label-catalog", by_songs=True)
             if matches:
-                probed_matches.append((f"label-catalog:{urllib.parse.urlsplit(base_url).netloc}", matches))
+                probed_matches.append((_account_query_mode(base_url), matches))
                 break
         return probed_matches
 
@@ -570,7 +703,7 @@ def _build_bandcamp_label_catalog_matches(
     direct_future = None if automatic else _BANDCAMP_DISCOVERY_EXECUTOR.submit(
         probe_known_accounts
     )
-    context: dict[str, list[str]] = {
+    context: dict[str, object] = {
         "artists": [],
         "labels": [],
         "artist_account_urls": [],
@@ -615,6 +748,9 @@ def _build_bandcamp_label_catalog_matches(
                         key: list(context_result.get(key) or [])
                         for key in context
                     }
+                    if context_result.get("unanswered"):
+                        # Finding nothing then proves nothing, so an automatic search asks again later.
+                        discovery_failure = AutomaticCoverSearchFailed()
                 linked_accounts = [
                     *context["artist_account_urls"],
                     *context["label_account_urls"],
@@ -654,8 +790,8 @@ def _build_bandcamp_label_catalog_matches(
                         unfinished_future.cancel()
                     return discovery_matches
 
-    if stopped():
-        return []
+    if stopped() or found:
+        return [(query_mode, sorted(matches, key=lambda entry: entry[0], reverse=True)) for query_mode, matches in found]
     context_artists = context["artists"]
     context_labels = context["labels"]
     linked_accounts = [*context["artist_account_urls"], *context["label_account_urls"]]
@@ -840,10 +976,49 @@ def _extract_bandcamp_artist_names(html: str) -> list[str]:
     return names
 
 
-def _extract_bandcamp_album_links_from_account_html(html: str, base_url: str) -> list[str]:
-    links: list[str] = []
-    seen: set[str] = set()
-    for match in re.finditer(r'href="([^"]*?/album/[^"]+)"', html or "", flags=re.IGNORECASE):
+def _text_of(html: str) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+def _listed_albums(html: str, base_url: str) -> list[tuple[str, str, str]]:
+    """The albums on an account's ``/music`` page: title without a year beside it, artist where the account shows several,
+    and address. An account with one album has that album's own page there."""
+    found: list[tuple[str, str, str]] = []
+    for item in re.findall(r'<li\b[^>]*\bclass="[^"]*\bmusic-grid-item\b.*?</li>', html, flags=re.IGNORECASE | re.DOTALL):
+        address = re.search(r'href="([^"]+)"', item)
+        title = re.search(r'<p\b[^>]*\bclass="title"[^>]*>(.*?)</p>', item, flags=re.IGNORECASE | re.DOTALL)
+        if address and title:
+            words, *artist = re.split(r'<span\b[^>]*\bclass="artist-override"[^>]*>', title[1], maxsplit=1, flags=re.IGNORECASE)
+            found.append((_text_of(words), _text_of("".join(artist)), unescape(address[1])))
+    # The rest of a long list, which the page adds as one scrolls.
+    if later := re.search(r'data-client-items="([^"]*)"', html):
+        try:
+            items = json.loads(unescape(later[1]))
+        except ValueError:
+            items = []
+        found += [(str(item.get("title") or ""), str(item.get("artist") or ""), str(item.get("page_url") or ""))
+                  for item in items if isinstance(item, dict)]
+    if not found and (page := _album_data(html)):
+        found.append((str(page.get("name") or ""), "", str(page.get("@id") or "")))
+    albums: dict[str, tuple[str, str, str]] = {}
+    for title, artist, address in found:
+        split = urllib.parse.urlsplit(urllib.parse.urljoin(f"{base_url}/", address))
+        if title and split.path.startswith("/album/") and str(split.hostname or "").endswith(".bandcamp.com"):
+            url = urllib.parse.urlunsplit(("https", split.netloc, split.path, "", ""))
+            albums.setdefault(url, (_YEAR_BESIDE.sub("", title), artist, url))
+    return list(albums.values())
+
+
+def _account_query_mode(base_url: str) -> str:
+    return f"label-catalog:{urllib.parse.urlsplit(base_url).netloc}"
+
+
+def _extract_bandcamp_albums_from_account_html(html: str, base_url: str) -> dict[str, str]:
+    """Each album address an account's page links, with the title shown in the link ("" when it shows none)."""
+    albums: dict[str, str] = {}
+    for match in re.finditer(
+        r'href="([^"]*?/album/[^"]+)"(?:[^>]*>((?:(?!href=).)*?)</a>)?', html or "", flags=re.IGNORECASE | re.DOTALL,
+    ):
         candidate = unescape(match.group(1) or "").strip()
         if not candidate:
             continue
@@ -851,10 +1026,47 @@ def _extract_bandcamp_album_links_from_account_html(html: str, base_url: str) ->
             candidate = f"{base_url}{candidate}"
         split = urllib.parse.urlsplit(candidate)
         normalized = urllib.parse.urlunsplit((split.scheme or "https", split.netloc, split.path, "", ""))
-        if normalized not in seen:
-            seen.add(normalized)
-            links.append(normalized)
-    return links
+        # On a label's page the album's artist follows the title in the same link.
+        title = re.split(r'<br|<span[^>]+class="artist-override', match.group(2) or "", maxsplit=1, flags=re.IGNORECASE)[0]
+        title = " ".join(unescape(re.sub(r"<[^>]+>", " ", title)).split())
+        albums[normalized] = albums.get(normalized) or title
+    return albums
+
+
+def _account_albums(html: str, base_url: str) -> dict[str, tuple[str, str]]:
+    """An account's ``/music`` page as the run keeps it: address -> the title and the artist shown with it. The albums
+    of its list, then every other album address the page links, with the title its link shows."""
+    albums = {url: (title, artist) for title, artist, url in _listed_albums(html, base_url)}
+    for url, title in _extract_bandcamp_albums_from_account_html(html, base_url).items():
+        if url not in albums and url.replace("http://", "https://", 1) not in albums:
+            albums[url] = (title, "")
+    return albums
+
+
+def _album_data(html: str) -> dict[str, object]:
+    """What an album's page says of itself for programs."""
+    for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, flags=re.IGNORECASE | re.DOTALL):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("@type") == "MusicAlbum":
+            return data
+    return {}
+
+
+def _page_songs(html: str) -> list[dict[str, object]]:
+    """The songs of an album's page as a release's tracks: ``title`` and ``length`` in milliseconds."""
+    listed = _album_data(html).get("track")
+    songs = []
+    for place, entry in enumerate(listed.get("itemListElement") or [] if isinstance(listed, dict) else [], 1):
+        song = entry.get("item") if isinstance(entry, dict) else None
+        if not isinstance(song, dict) or not song.get("name"):
+            continue
+        length = re.fullmatch(r"P(?:\d+D)?T?(\d+)H(\d+)M(\d+)S", str(song.get("duration") or ""))
+        hours, minutes, seconds = map(int, length.groups()) if length else (0, 0, 0)
+        songs.append({"title": str(song["name"]), "position": place, "length": ((hours * 60 + minutes) * 60 + seconds) * 1000 or None})
+    return songs
 
 
 def _bandcamp_artist_roster_matches(

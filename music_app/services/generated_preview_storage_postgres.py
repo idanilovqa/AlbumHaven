@@ -429,8 +429,13 @@ def _begin_operation_sql() -> str:
     """
 
 
+def _other_place(current_path: str, target_path: str) -> str:
+    """Whether a preview is to move: one path written with \\ and with / is one place."""
+    return f"replace({current_path}, E'\\\\', '/') <> replace({target_path}, E'\\\\', '/')"
+
+
 def _stage_inventory_sql() -> str:
-    return """
+    return f"""
         with storage_state as (
           select *
           from app.generated_preview_storage
@@ -460,7 +465,7 @@ def _stage_inventory_sql() -> str:
                 else inventory.album_preview_path
               end as target_path
           ) paths
-          where paths.source_path <> paths.target_path
+          where {_other_place("paths.source_path", "paths.target_path")}
           on conflict (operation_id, inventory_id) do nothing
           returning expected_bytes
         ), counted as (
@@ -477,7 +482,7 @@ def _stage_inventory_sql() -> str:
 
 
 def _record_inventory_sql() -> str:
-    return """
+    return f"""
         with storage_state as (
           select *
           from app.generated_preview_storage
@@ -533,8 +538,7 @@ def _record_inventory_sql() -> str:
             and item.status = 'completed'
             and desired.requested_mode is not null
             and desired.operation_state in ('queued', 'running', 'cancel_requested')
-            and replace(desired.current_path, E'\\\\', '/') <>
-                replace(desired.requested_target_path, E'\\\\', '/')
+            and {_other_place("desired.current_path", "desired.requested_target_path")}
           for update of item
         ), reopened as (
           update app.generated_preview_relocation_items item
@@ -568,8 +572,7 @@ def _record_inventory_sql() -> str:
           from desired
           where desired.requested_mode is not null
             and desired.operation_state in ('queued', 'running', 'cancel_requested')
-            and replace(desired.current_path, E'\\\\', '/') <>
-                replace(desired.requested_target_path, E'\\\\', '/')
+            and {_other_place("desired.current_path", "desired.requested_target_path")}
           on conflict (operation_id, inventory_id) do nothing
           returning expected_bytes
         ), counted as (
@@ -603,8 +606,7 @@ def _record_inventory_sql() -> str:
           where storage.storage_key = 1
             and desired.requested_mode is null
             and desired.operation_state not in ('queued', 'running', 'cancel_requested')
-            and replace(desired.current_path, E'\\\\', '/') <>
-                replace(desired.active_target_path, E'\\\\', '/')
+            and {_other_place("desired.current_path", "desired.active_target_path")}
           returning storage.storage_key
         )
         select inventory.*,
@@ -629,15 +631,20 @@ def _claim_batch_sql() -> str:
         ), claimed as (
           select id
           from app.generated_preview_relocation_items
-          where operation_id = %(operation_id)s::uuid and status = 'pending'
-          order by id
+          -- The pending items of this move, as one range of the claim index: with plain equalities, the statistics of
+          -- another move could make this read every item instead.
+          where (operation_id, status, id) >= (%(operation_id)s::uuid, 'pending', 0)
+            and (operation_id, status, id) <= (%(operation_id)s::uuid, 'pending', 9223372036854775807)
+          -- By id, as move and status are fixed; named whole, so the index gives the order and nothing is sorted.
+          order by operation_id, status, id
           for update skip locked
           limit %(limit)s
         )
         update app.generated_preview_relocation_items item
         set status = 'running', started_at = now(), attempt_count = attempt_count + 1
-        from claimed
-        where item.id = claimed.id
+        -- By the list of their ids: a join could read every item to find them.
+        where item.id = any(array(select id from claimed))
+          and item.status = 'pending'
         returning item.*;
     """
 
@@ -653,15 +660,20 @@ def _recover_interrupted_items_sql() -> str:
 
 def _complete_item_sql() -> str:
     return """
-        with finished as (
+        with item as materialized (
+          -- By its own key first: named with its move and status in one condition, it could be looked up through the
+          -- move, which reads every item of it.
+          select id, operation_id
+          from app.generated_preview_relocation_items
+          where id = %(item_id)s
+        ), finished as (
           update app.generated_preview_relocation_items
           set status = %(status)s,
               actual_bytes = %(byte_count)s,
               actual_sha256 = %(sha256)s,
               last_error = %(last_error)s,
               finished_at = now()
-          where id = %(item_id)s
-            and operation_id = %(operation_id)s::uuid
+          where id = (select id from item where operation_id = %(operation_id)s::uuid)
             and status = 'running'
           returning *
         ), inventory_moved as (
@@ -672,7 +684,9 @@ def _complete_item_sql() -> str:
               sha256 = case when %(status)s = 'completed' then finished.actual_sha256 else inventory.sha256 end,
               updated_at = now()
           from finished
-          where inventory.id = finished.inventory_id
+          -- One row, named by value: a join on it reads the inventory in key order up to the preview when the
+          -- items' statistics are those of an earlier, smaller move.
+          where inventory.id = (select inventory_id from finished)
             and %(status)s <> 'failed'
           returning inventory.id
         ), counted as (

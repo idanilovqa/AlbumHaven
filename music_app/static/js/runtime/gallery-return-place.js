@@ -125,8 +125,12 @@ function findReturnSection(found) {
   return holding.find(section => section.group.artist === found.group.artist) || holding[0] || null;
 }
 
+const isAtLoadedEnd = scroll => scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 2;
+
+// Whether the album was last put at its place with the gallery at the end of what was loaded: read at that step, as
+// a page arriving in the frame after it moves the end away and leaves the gallery where it stood.
 async function alignReturnAlbum(attempt, place, found) {
-  if (typeof virtualGrid === 'undefined' || !virtualGrid) return;
+  if (typeof virtualGrid === 'undefined' || !virtualGrid) return false;
   const scroll = document.getElementById('albums-scroll');
   // The artist tree's own jump first: it cancels the reset to the top a render leaves for the next
   // frame, which would start loading the pages above, one after another. Then the album's anchor.
@@ -135,7 +139,7 @@ async function alignReturnAlbum(attempt, place, found) {
   if (!section) {
     // An anchor the grid has not laid out would land on whatever is at that offset instead.
     await waitWhileReturning(attempt, () => !(section = findReturnSection(found)));
-    if (!section || !attempt.active) return;
+    if (!section || !attempt.active) return false;
     virtualGrid.scrollToArtist?.(section.group.artist);
   }
   const anchor = {
@@ -151,14 +155,17 @@ async function alignReturnAlbum(attempt, place, found) {
   // The first step lands by the grid's model; the row it mounts then corrects it.
   let previousTop = null;
   let stable = 0;
+  let stoppedAtEnd = false;
   for (let frame = 0; frame < RETURN_ALIGN_FRAMES && stable < RETURN_STABLE_FRAMES; frame += 1) {
-    if (!attempt.active) return;
+    if (!attempt.active) return false;
     virtualGrid.restoreOwnedScrollAnchor(anchor);
     virtualGrid.render();
+    stoppedAtEnd = isAtLoadedEnd(scroll);
     stable = previousTop === scroll.scrollTop ? stable + 1 : 0;
     previousTop = scroll.scrollTop;
     await waitForReturnFrame();
   }
+  return stoppedAtEnd;
 }
 
 // All artists; offline, also when the copy standing in for this address has none of its albums: the
@@ -185,7 +192,14 @@ async function returnToGalleryPlace(attempt, place) {
     if (isReturnViewLoading()) return;
     found = findReturnAlbum(place.album, place.artist);
   }
-  if (!found && place.album && canLoadReturnArtist(place.artist)) {
+  const series = resolveViewSeries(state.view || {});
+  if (!found && series && place.album?.id && state.view.gallery_page?.has_more) {
+    // A series opens with its first page: it is read once more, through the album it was left at.
+    await fetchAndRender(buildApiUrl(state.view, { seriesThroughAlbum: place.album.id }), false, { preserveScroll: false });
+    if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
+    found = findReturnAlbum(place.album, place.artist);
+  }
+  if (!found && !series && place.album && canLoadReturnArtist(place.artist)) {
     // One window around its artist, as the artist tree's own jump asks for.
     await fetchAndRender(
       buildApiUrl(state.view, { galleryAnchorArtist: place.artist, omitSidebar: true }),
@@ -218,12 +232,29 @@ async function returnToGalleryPlace(attempt, place) {
     if (scroll && attempt.active) scroll.scrollTop = place.top;
   }
   if (!found || !attempt.active) return;
-  await alignReturnAlbum(attempt, place, found);
+  let stoppedAtEnd = await alignReturnAlbum(attempt, place, found);
   if (attempt.active && isReturnViewLoading()) {
     if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
     found = findReturnAlbum(place.album, place.artist);
-    if (found) await alignReturnAlbum(attempt, place, found);
+    if (found) stoppedAtEnd = await alignReturnAlbum(attempt, place, found);
   }
+  // What is loaded can end before the place: a series read through its album ends at that album, with the rows that
+  // stood below it on screen still to come. The anchor then stops at the end of what is loaded, and a page arriving
+  // after the alignment has settled keeps the gallery there, short of its place. So while the album was aligned at
+  // that end, the next page is awaited (one already on its way too, or in by now) and the album aligned again.
+  const scroll = document.getElementById('albums-scroll');
+  for (let page = 0; found && stoppedAtEnd && page < RETURN_PAGE_LIMIT; page += 1) {
+    if (!attempt.active || !isPagedRootGallery()) break;
+    if (isAtLoadedEnd(scroll)) {
+      if (!state.view.gallery_page?.has_more) break;
+      const onItsWay = isRootGalleryPageRequestLoading();
+      if (!await loadNextRootGalleryPage() && !onItsWay) break;
+      if (!await waitWhileReturning(attempt, isRootGalleryPageRequestLoading)) return;
+    }
+    found = findReturnAlbum(place.album, place.artist);
+    if (found) stoppedAtEnd = await alignReturnAlbum(attempt, place, found);
+  }
+  if (!attempt.active) return;
   // The anchor's own scrolling is not the user's, so it starts no paging by itself.
   if (attempt.active && isPagedRootGallery()) void loadNextRootGalleryPage();
 }

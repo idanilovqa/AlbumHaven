@@ -9,7 +9,8 @@ from music_app.services import scan_cache_persistence as persistence
 
 
 PATH = "/synthetic/ordered-structural/01.flac"
-ORDERED_FIELDS = ("selected_covers", "selected_covers_revision", "selected_covers_last_request")
+# The last one says whose the selection is: another album's mark must not turn the user's own into the app's.
+ORDERED_FIELDS = ("selected_covers", "selected_covers_revision", "selected_covers_last_request", "selected_covers_by")
 PRIMARY_METADATA_FIELDS = (
     "cover_revision", "selected_local_cover_source_path", "cover_selection_repair_previous", "cover_selection_origin",
     "cover_selection_provenance", "local_cover_width", "local_cover_height",
@@ -263,7 +264,7 @@ def test_structural_guard_binds_exact_changed_paths_and_destination_identity():
     for fragment in (
         "owner.owner_key = 'local-bootstrap-owner'", "lib.name = 'local library'", "lib.library_kind = 'local'",
         "tracks.library_id = scope.library_id", "files.track_id = tracks.id",
-        "files.private_path = any(%(changed_paths)s::text[])", "files.scan_cache_stale is false",
+        "files.private_path = any(array(select unnest(%(changed_paths)s::text[])))", "files.scan_cache_stale is false",
         "scope.library_id = album.library_id", "tracks.album_id = album.id",
         "tracks.library_id = album.library_id", "order by album.id for update of album",
         "jsonb_typeof(album.metadata) = 'object'", "album.metadata ? 'selected_covers'",

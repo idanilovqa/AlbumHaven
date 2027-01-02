@@ -1,6 +1,4 @@
-import { expect } from '@playwright/test';
-
-import { readRuntimeView } from './realAppBenchmarkHelpers.js';
+import { expect } from './clockExpect.js';
 
 export function normalizeAlbum(album) {
   const hydratedTrackCount = Array.isArray(album?.tracks) ? album.tracks.length : 0;
@@ -28,8 +26,32 @@ export function effectiveArtistGroups(view) {
   ];
 }
 
+// Runs in the page. An artist's whole view is several megabytes, and handing it over took 5 s of a 10 s wait on a
+// busy machine, so only what the inventory reads leaves the page. A track is counted, never read: 0 stands for it.
+export function readRendererView() {
+  const view = typeof state !== 'undefined' ? state.view : null;
+  if (!view || typeof view !== 'object') return null;
+  const readGroups = (groups) => (Array.isArray(groups) ? groups : []).map((group) => ({
+    artist: group?.artist,
+    albums: (group?.albums || []).map((album) => ({
+      name: album?.name,
+      preview_only: album?.preview_only,
+      track_count: album?.track_count,
+      track_count_preview: album?.track_count_preview,
+      tracks: Array.isArray(album?.tracks) ? album.tracks.map(() => 0) : undefined,
+      year: album?.year,
+    })),
+  }));
+  return {
+    album_count: view.album_count,
+    artist_groups: readGroups(view.artist_groups),
+    family_artist_groups: readGroups(view.family_artist_groups),
+    primary_artist_groups: readGroups(view.primary_artist_groups),
+  };
+}
+
 export async function readArtistRendererInventory(page, galleryActions, artist) {
-  const view = await readRuntimeView(page);
+  const view = await (await page.waitForFunction(readRendererView)).jsonValue();
   const effectiveGroups = effectiveArtistGroups(view);
   const logical = effectiveGroups.flatMap((group) => (
     (group?.albums || []).map((album) => ({
@@ -108,7 +130,7 @@ export async function waitForPositiveLogicalAlbumTrackCounts({
   }, {
     message: `Expected every logical ${artist} gallery album to keep a positive track count `
       + `and ${expectedAlbum.album} (${expectedAlbum.year}) to appear exactly once with `
-      + `${expectedAlbum.trackCount} tracks. Last inventory: ${JSON.stringify(lastInventory)}`,
+      + `${expectedAlbum.trackCount} tracks.`,
     timeout: Number(timeout),
     intervals: [50, 100, 250],
   }).toEqual({

@@ -25,6 +25,8 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, NoReturn
 
+from music_app.services import missing_relationships, musicbrainz_problem_labels
+from music_app.services.album_local_membership import physical_album_folder_sql
 from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
@@ -51,12 +53,33 @@ _LOGGER = logging.getLogger(__name__)
 # card also names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
 # 11: a CUE sheet entry stores the sheet's path, whose folder the list shows and opens for path readers only (owner,
 # 2026-12-11: "you need to put path to the cue sheet, so user can open it").
-BUILDER_VERSION = "11"
+# 12: an album's item holds the library owner's MusicBrainz labels, and an album flagged with no other problem is an item of
+# its own (migration 0393); a page no longer lays them over its items.
+# 13: an incomplete copy of a fuller album (incomplete_copy_of) has no Incomplete track order.
+# 14: duplicate copies whose files carry different album ratings list "Different ratings", and one album whose
+# tracks sit in folders that are not one album folder lists "Album in multiple folders".
+# 15: every item, the MusicBrainz labels of 12 included, is written under the filter reason counts (0368), so an index
+# filled at 11 or 14 names each item's reasons in the filter once it is filled again.
+# 16: "MBID: No matching edition" is "MBID: Edition missing on MusicBrainz", listed once for either reason or both.
+# 17: no "File rating mismatch": the app rating wins over a file's rating tag.
+# 18: sibling disc folders are discs, not copies (duplicate results 7): their albums lose "Duplicate files".
+# Also 18: an empty or damaged file lists "Broken Files", one label for both.
+# 19: an item of an album without a certain match says how it stands with a web page its owner gives ("musicbrainz_link"),
+# and there is no "Discogs: Remote info update needed": what Discogs lacks has labels of its own.
+# 20: an album no source has a lineup for, each having been asked, lists "MBID: Lineup unknown" (0626).
+# 21: 18 and 19 together, for an index that was built with only one of them. 22: 20 and 21 together.
+# 23: no "Cover may be wrong": a cover the check is only not sure about lists nothing; "Cover looks wrong" stays.
+# 24: an album that lists "Cover looks wrong" names the suggested cover ("cover_suggestion").
+BUILDER_VERSION = "24"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
-# stored Artist Family (owner, 2026-12-07).
-DUPLICATE_RESULTS_VERSION = "4"
+# stored Artist Family. 5: copies at their disc and track number, and incomplete copies linked
+# to their fuller album (copy_folder_links); its backfill first classifies every folder and link.
+# 6: a copy linked to its album (a stray or incomplete copy) keeps its own duplicate mark; results stored by
+# version 5 could lack it. 7: a file in a disc folder ("CD3 - Instrumental Tracks") is at that folder's disc, so a
+# disc of other versions of the first disc's songs is no copy of it.
+DUPLICATE_RESULTS_VERSION = "7"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -140,7 +163,7 @@ _LIBRARY_SQL = """
 # were last indexed. Also each scoped album's current identities.
 # Lateral subqueries with OFFSET 0 keep every read a lookup per track, identity or album. As
 # plain joins the planner hash-joined every active file once an album was a large share of it.
-_SCOPE_SQL = """
+_SCOPE_TEMPLATE = """
     with own as materialized (
       -- The marked albums' files, read once: their identities and their track artists (cross-artist arm).
       select distinct library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
@@ -163,7 +186,7 @@ _SCOPE_SQL = """
       union
       select split_part(old, chr(31), 1), split_part(old, chr(31), 2),
              nullif(split_part(old, chr(31), 3), '')::integer
-      from unnest(%(old_identities)s::text[]) old
+      {old_identities}
     ), scoped as (
       select unnest(%(album_ids)s::bigint[]) as id
       union
@@ -246,7 +269,7 @@ _SCOPE_SQL = """
           offset 0
         ) files
         where tracks.album_id = scoped.id
-      ), '{}'::text[]) as identities
+      ), '{}'::text[]) as identities{labels}
     from scoped
     left join lateral (
       select albums.album_key
@@ -255,6 +278,17 @@ _SCOPE_SQL = """
       offset 0
     ) albums on true
 """
+# The scope of the albums ``%(album_ids)s`` names, with the duplicate identities they had before (a copy they no
+# longer match is rewritten too): given as ``%(old_identities)s``, or, for an index batch, read from their stored
+# items in the same statement. Only the batch reads the library owner's MusicBrainz labels (0393) with it: a save
+# has no use for them and would wait for them.
+_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{labels}", "").replace(
+    "{old_identities}", "from unnest(%(old_identities)s::text[]) old")
+_STORED_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{labels}", """,
+      """ + musicbrainz_problem_labels.album_labels_column(library_id="%(library_id)s", album_id="scoped.id") + """
+        as musicbrainz_labels""").replace("{old_identities}", """from library.problematic_index_items items
+      cross join lateral unnest(items.duplicate_identities) old
+      where items.library_id = %(library_id)s and items.album_id = any(%(album_ids)s::bigint[]) and old <> ''""")
 
 _DUPLICATE_RESULT_SQL = """
     insert into library.album_duplicate_results (library_id, album_id, album_key, result, linked_album_ids)
@@ -339,13 +373,82 @@ def _duplicate_result_rows(repository: Any, connection: Any, library_id: int,
     ]
 
 
+# Whether a folder holds several albums is said of each album in it, so a change of one can change the others' items:
+# the albums whose stored item says otherwise than the rows just read.
+_NEIGHBOURS_TO_TELL_SQL = """
+    select seen.album_id
+    from unnest(%(album_ids)s::bigint[], %(mixed)s::boolean[]) seen(album_id, mixed)
+    where seen.mixed <> coalesce((
+      select bool_or(items.item -> 'problem_reasons' ? %(reason)s) from library.problematic_index_items items
+      where items.library_id = %(library_id)s and items.album_id = seen.album_id), false)
+    order by 1
+"""
+
+# One album of each folder whose loose songs changed, to be evaluated with them: its neighbours follow
+# (_neighbours_to_tell). A song without an album tag makes the folder a collection, so there only an album still
+# listed as one of several is asked for; every album of such a folder is, so a few are looked at.
+_ALBUM_OF_LOOSE_FOLDERS_SQL = f"""
+    select distinct chosen.album_id
+    from unnest(%(root_ids)s::bigint[], %(folders)s::text[]) marked(root_id, folder)
+    cross join lateral (
+      select array_agg(distinct songs.album_id) filter (where songs.album_id is not null) as album_ids,
+        bool_or(files.untagged) as collection
+      from (
+        select files.track_id, coalesce(btrim(files.scan_file_album), '') = '' as untagged
+        from library.local_track_files files
+        where files.library_root_id = marked.root_id
+          and {physical_album_folder_sql("files.private_path")} = marked.folder
+          and files.scan_cache_stale is false
+        offset 0
+      ) files
+      cross join lateral (
+        select tracks.album_id from library.local_tracks tracks where tracks.id = files.track_id offset 0
+      ) songs
+    ) held
+    cross join lateral (
+      select wanted.album_id from unnest(held.album_ids[1:10]) wanted(album_id)
+      where not held.collection or exists (
+        select 1 from library.problematic_index_items items
+        where items.library_id = %(library_id)s and items.album_id = wanted.album_id
+          and items.item -> 'problem_reasons' ? %(reason)s)
+      limit 1
+    ) chosen
+"""
+
+
+def _neighbours_to_tell(connection: Any, library_id: int, rows: list[object], scoped_ids: list[int]) -> list[int]:
+    """The albums beside the evaluated ones in their folders whose stored item no longer says what ``rows``, which
+    hold the files of those too, say of the folder. No statement where no other album is in a folder."""
+    browse = _browse()
+    scoped = set(scoped_ids)
+    mixed: dict[int, bool] = {}
+    for row in rows:
+        if (album_id := _value(row, "album_id")) is None or int(album_id) in scoped:
+            continue
+        file = browse._row_mapping(row)
+        mixed[int(album_id)] = mixed.get(int(album_id), False) or (
+            file.get("file_mixed_album_folder") is True
+            and file.get("local_album_membership_problem") != browse._OUTSIDE_COPY_REASON)
+    return _album_ids_by_key(connection, _NEIGHBOURS_TO_TELL_SQL, {
+        "library_id": library_id, "album_ids": list(mixed), "mixed": list(mixed.values()),
+        "reason": browse._MIXED_REASON}) if mixed else []
+
+
+def _album_ids_by_key(connection: Any, sql: str, params: Mapping[str, object]) -> list[int]:
+    """Read through the indexes also right after a bulk change, when the tables have no statistics yet."""
+    return [int(_value(row, "album_id")) for row in read_without_sequential_scans(
+        connection, lambda: connection.execute(sql, params).fetchall())]
+
+
 def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: list[int],
                 include_loose: bool, *, duplicates: bool = True,
-                loose_folders: list[tuple[int, str]] | None = None,
+                loose_folders: list[tuple[int, str]] | None = None, tell_neighbours: bool = False,
                 ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[int]]:
-    """Fresh items and duplicate results of ``album_ids`` (plus duplicate peers), and the
+    """Fresh items and duplicate results of ``album_ids`` (plus duplicate peers), never of another album that
+    shares a folder with them (its labels and copies are not read here, so its row stays as it is), and the
     loose-track items of ``loose_folders`` (root id, folder), or of every loose group with
     ``include_loose``. Loose groups are read under every root: a read applies root activity.
+    With ``tell_neighbours`` an album whose folder now holds several albums, or no longer does, is evaluated too.
 
     Returns the item rows, the duplicate result rows (none without ``duplicates``) and
     every album id whose old rows they replace. A pair a save formed or broke is in scope
@@ -361,18 +464,9 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         album_ids = sorted({int(_value(row, "album_id")) for row in connection.execute(
             _LINKED_ALBUMS_SQL, {"library_id": library_id, "album_ids": album_ids},
         ).fetchall()})
-    old_identities = [
-        identity
-        for row in connection.execute(
-            """select unnest(duplicate_identities) as identity from library.problematic_index_items
-               where library_id = %(library_id)s and album_id = any(%(album_ids)s::bigint[])""",
-            {"library_id": library_id, "album_ids": album_ids},
-        ).fetchall()
-        if (identity := _value(row, "identity"))
-    ] if album_ids else []
     scope = connection.execute(
-        _SCOPE_SQL,
-        {"library_id": library_id, "album_ids": album_ids, "old_identities": old_identities},
+        _STORED_SCOPE_SQL,
+        {"library_id": library_id, "album_ids": album_ids, **musicbrainz_problem_labels.LABEL_PARAMETERS},
     ).fetchall() if album_ids else []
     scoped_ids = sorted({int(_value(row, "album_id")) for row in scope})
     identities_by_album = {int(_value(row, "album_id")): list(_value(row, "identities") or []) for row in scope}
@@ -393,6 +487,9 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         )
         if _value(row, "track_id") is not None
     ]
+    if tell_neighbours and (neighbours := _neighbours_to_tell(connection, library_id, rows, scoped_ids)):
+        return _index_rows(repository, connection, library_id, sorted({*album_ids, *neighbours}), include_loose,
+                           duplicates=duplicates, loose_folders=loose_folders)
     if include_loose:
         loose_folders = [(int(_value(row, "root_id")), str(_value(row, "folder"))) for row in connection.execute(
             "select root_id, folder from library.problematic_loose_groups where library_id = %s", (library_id,),
@@ -408,7 +505,7 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         repository._load_missing_album_rows(connection=connection, album_keys=album_keys)
         if album_keys else []
     )
-    if not rows and not missing_rows:
+    if not rows and not missing_rows and not existing_ids:
         return [], duplicate_rows, scoped_ids
     payload = repository._build_problematic_files_payload_from_rows(
         connection=connection,
@@ -416,18 +513,19 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         missing_rows=missing_rows,
         include_initial_detail=False,
         cache_albums=True,
+        album_ids=scoped_ids,
     )
     album_id_by_key: dict[str, int] = {}
     album_id_by_path: dict[str, int] = {}
     for row in [*rows, *missing_rows]:
-        if (album_id := _value(row, "album_id")) is None:
+        if (album_id := _value(row, "album_id")) is None or int(album_id) not in identities_by_album:
             continue
         if key := _value(row, "album_key"):
             album_id_by_key[str(key)] = int(album_id)
         if path := _value(row, "file_private_path"):
             album_id_by_path[str(path)] = int(album_id)
     albums = payload.get(browse._PROBLEMATIC_PAGE_ALBUMS_KEY) or {}
-    index_rows = []
+    entries: list[tuple[int | None, dict[str, object]]] = []
     for item in payload.get("items") or []:
         key = str(item.get("key") or "")
         album = albums.get(key) or {}
@@ -448,6 +546,12 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
                 for row in browse._problematic_track_problem_rows(album, include_repair_metadata=False)
                 if row.get("path") and row.get("reasons")
             }}
+        entries.append((album_id, item))
+    # The library owner's MusicBrainz labels, read for the evaluated albums in one statement (0393).
+    labels = musicbrainz_problem_labels.labels_by_album(browse._row_mapping(row) for row in scope if _value(row, "album_key"))
+    index_rows = []
+    for album_id, item in musicbrainz_problem_labels.labelled_items(entries, labels):
+        key = str(item.get("key") or "")
         sort_name, sort_artist, sort_year, sort_key = browse._problematic_summary_sort_key(item)
         index_rows.append({
             "library_id": library_id,
@@ -575,6 +679,15 @@ def _enabled(config: Mapping[str, object]) -> bool:
     return enabled.strip().casefold() not in {"0", "false", "no"}
 
 
+def duplicate_results_kept_current(config: Mapping[str, object]) -> bool:
+    """Whether a pass of this app brings changed albums' stored duplicate results up to date: a reader may wait for it."""
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    with _QUEUED_LOCK:
+        parked = _PARKED_BACKFILLS.get(database_url)
+    return _enabled(config) and not config.get("SHARED_LIBRARY_BROWSE_ONLY") \
+        and database_url not in _UNAVAILABLE_DATABASES and (parked is None or parked[0] != BUILDER_VERSION)
+
+
 def _available(repository: Any) -> bool:
     return (
         _enabled(repository._config)
@@ -660,7 +773,8 @@ def _drain(repository: Any, connection: Any, library_id: int, marks: list[object
             return 0
         connection.execute("set local work_mem = '16MB'")
         connection.execute("set local jit = off")
-        index_rows, duplicate_rows, replaced = _index_rows(repository, connection, library_id, album_ids, include_loose)
+        index_rows, duplicate_rows, replaced = _index_rows(
+            repository, connection, library_id, album_ids, include_loose, tell_neighbours=True)
         _write(connection, library_id, index_rows, duplicate_rows, sorted({*replaced, *album_ids}),
                replace_loose=include_loose)
     return connection.execute(
@@ -681,7 +795,8 @@ def _drain(repository: Any, connection: Any, library_id: int, marks: list[object
 
 
 # The marked items that are not albums, in key order: loose groups (0294; a folder) and CUE sources (0376; a
-# source identity), each a lookup by key.
+# source identity), each a lookup by key. 0635 marks a membership MusicBrainz lacks among the CUE sources, with a
+# source kind of its own.
 _MARKED_GROUPS_SQL = """
     select item_key, root_id, folder, source_kind, source_identity, marked_xid from (
       (select item_key, root_id, folder, null::text as source_kind, null::text as source_identity,
@@ -774,27 +889,35 @@ def _cue_sheet_rows(connection: Any, library_id: int, sources: list[object] | No
         "kinds": [str(_value(row, "source_kind")) for row in sources],
         "identities": [str(_value(row, "source_identity")) for row in sources],
     }).fetchall()
-    rows = []
-    for row in listed:
-        item = _cue_sheet_item(str(_value(row, "item_key")), str(_value(row, "source_kind")),
-                               str(_value(row, "source_identity")), _value(row, "source_bytes"),
-                               CUE_AUDIO_WITHOUT_ALBUM, str(_value(row, "root_path")))
-        sort_name, sort_artist, sort_year, sort_key = _browse()._problematic_summary_sort_key(item)
-        rows.append({
-            "library_id": library_id, "item_key": item["key"], "album_id": None,
-            "root_id": int(_value(row, "root_id")),
-            "sort_name": sort_name, "sort_artist": sort_artist, "sort_year": sort_year, "sort_key": sort_key,
-            "search_text": search_text(item), "duplicate_identities": [],
-            "item": json.dumps(item),
-        })
-    return rows
+    return [_entry_row(library_id, _cue_sheet_item(
+        str(_value(row, "item_key")), str(_value(row, "source_kind")), str(_value(row, "source_identity")),
+        _value(row, "source_bytes"), CUE_AUDIO_WITHOUT_ALBUM, str(_value(row, "root_path")),
+    ), root_id=int(_value(row, "root_id"))) for row in listed]
+
+
+def _entry_row(library_id: int, item: dict[str, object], *, root_id: int | None) -> dict[str, object]:
+    """The index row of an entry that is no album."""
+    sort_name, sort_artist, sort_year, sort_key = _browse()._problematic_summary_sort_key(item)
+    return {
+        "library_id": library_id, "item_key": item["key"], "album_id": None, "root_id": root_id,
+        "sort_name": sort_name, "sort_artist": sort_artist, "sort_year": sort_year, "sort_key": sort_key,
+        "search_text": search_text(item), "duplicate_identities": [], "item": json.dumps(item),
+    }
+
+
+def _relationship_rows(connection: Any, library_id: int, marks: list[object] | None = None) -> list[dict[str, object]]:
+    """The index rows of the memberships MusicBrainz lacks: of the marked ones (0635), or of all (the backfill)."""
+    identities = None if marks is None else [str(_value(row, "source_identity")) for row in marks]
+    return [_entry_row(library_id, item, root_id=None)
+            for item in missing_relationships.relationship_items(connection, library_id, identities)]
 
 
 def _drain_groups(repository: Any, connection: Any, library_id: int, groups: list[object], *,
                   try_lock: bool = False) -> int:
     """Evaluate the marked loose groups and CUE sources ``groups`` and clear exactly their marks, never waiting
     for one a writer holds; how many it cleared. A group whose last loose file went loses its item and keeps its
-    row; a CUE source no longer listed loses its item."""
+    row; a CUE source no longer listed loses its item. Loose songs also decide whether a folder holds several albums:
+    an album of each folder is evaluated with them."""
     loose = [row for row in groups if _value(row, "source_identity") is None]
     cue = [row for row in groups if _value(row, "source_identity") is not None]
     folders = [(int(_value(row, "root_id")), str(_value(row, "folder"))) for row in loose]
@@ -805,11 +928,19 @@ def _drain_groups(repository: Any, connection: Any, library_id: int, groups: lis
             return 0
         connection.execute("set local work_mem = '16MB'")
         connection.execute("set local jit = off")
-        index_rows = _index_rows(
-            repository, connection, library_id, [], False, duplicates=False, loose_folders=folders,
-        )[0] if loose else []
-        index_rows = [*index_rows, *_cue_sheet_rows(connection, library_id, cue)]
-        _write(connection, library_id, index_rows, [], [], replace_loose=False, item_keys=keys)
+        album_ids = _album_ids_by_key(connection, _ALBUM_OF_LOOSE_FOLDERS_SQL, {
+            "library_id": library_id, "root_ids": [root_id for root_id, _folder in folders],
+            "folders": [folder for _root_id, folder in folders], "reason": _browse()._MIXED_REASON,
+        }) if loose else []
+        index_rows, duplicate_rows, replaced = _index_rows(
+            repository, connection, library_id, album_ids, False, duplicates=bool(album_ids), loose_folders=folders,
+            tell_neighbours=True,
+        ) if loose else ([], [], [])
+        pairs = [row for row in cue if _value(row, "source_kind") == missing_relationships.SOURCE_KIND]
+        sheets = [row for row in cue if _value(row, "source_kind") != missing_relationships.SOURCE_KIND]
+        index_rows = [*index_rows, *_cue_sheet_rows(connection, library_id, sheets),
+                      *_relationship_rows(connection, library_id, pairs)]
+        _write(connection, library_id, index_rows, duplicate_rows, replaced, replace_loose=False, item_keys=keys)
     cleared = connection.execute(
         """with free as (
              select marked.item_key from library.problematic_loose_groups marked
@@ -856,7 +987,10 @@ def _backfill(repository: Any, connection: Any, library_id: int,
             int(album_id) for row in repository._load_missing_album_rows(connection=connection)
             if (album_id := _value(row, "album_id")) is not None
         })
-        album_ids = sorted({*candidate_ids, *missing_ids})
+        # Albums listed by a MusicBrainz label alone (0393).
+        labelled_ids = [int(_value(row, "album_id")) for row in connection.execute(
+            musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL, {"library_id": library_id}).fetchall()]
+        album_ids = sorted({*candidate_ids, *missing_ids, *labelled_ids})
         _PROGRESS[repository._database_url] = {"done": 0, "total": len(album_ids)}
         index_rows: list[dict[str, object]] = []
         for start in range(0, max(len(album_ids), 1), BACKFILL_BATCH):
@@ -871,6 +1005,7 @@ def _backfill(repository: Any, connection: Any, library_id: int,
             if report:
                 report(_INDEX_PHASE, done, len(album_ids))
         index_rows.extend(_cue_sheet_rows(connection, library_id))
+        index_rows.extend(_relationship_rows(connection, library_id))
         connection.execute("delete from library.problematic_index_items where library_id = %s", (library_id,))
         connection.cursor().executemany(_UPSERT_SQL, list({row["item_key"]: row for row in index_rows}.values()))
         connection.execute(
@@ -937,6 +1072,12 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
              status = 'building', updated_at = now()""",
         (library_id, DUPLICATE_RESULTS_VERSION),
     )
+    # The copy links the results read, once per version (the state row is the marker), each batch committed
+    # with its progress; a save meanwhile relinks its own albums through the relation pass.
+    from music_app.services.copy_folder_links import refresh_all_copy_folders_and_links
+
+    refresh_all_copy_folders_and_links(connection, library_id, report)
+    connection.commit()
     with connection.transaction():
         connection.execute("set transaction isolation level repeatable read")
         connection.execute("set local work_mem = '16MB'")
@@ -958,18 +1099,87 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
             ))
             if report:
                 report("Duplicate results", start + len(batch), len(album_keys))
+        # An album whose stored result this version changes is marked, by key, for its Problematic Files item:
+        # the item reads its duplicates when it is evaluated, never from this table afterwards.
+        previous = {int(_value(row, "album_id")): _value(row, "result") for row in connection.execute(
+            "select album_id, result from library.album_duplicate_results where library_id = %s", (library_id,),
+        ).fetchall()}
+        current = {int(row["album_id"]): json.loads(str(row["result"])) for row in rows}
+        changed = sorted(album_id for album_id in previous.keys() | current.keys()
+                         if previous.get(album_id) != current.get(album_id))
         connection.execute("delete from library.album_duplicate_results where library_id = %s", (library_id,))
         if rows:
             connection.cursor().executemany(_DUPLICATE_RESULT_SQL, rows)
+        if changed:
+            connection.cursor().executemany("select library.mark_problematic_album_dirty(%s, %s)",
+                                            [(library_id, album_id) for album_id in changed])
         connection.execute(
             """update library.album_duplicate_results_state set status = 'ready', updated_at = now()
                where library_id = %s and version = %s""",
             (library_id, DUPLICATE_RESULTS_VERSION),
         )
     _LOGGER.info("Duplicate results backfill completed %s", json.dumps({
-        "albums": len(album_keys), "stored_results": len(rows),
+        "albums": len(album_keys), "stored_results": len(rows), "changed_results": len(changed),
         "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
     }))
+
+
+# Once per library: an album whose stored duplicate result has copies but whose item lacks "Duplicate files" (as a
+# duplicate-results version before the backfill marked changed albums left it) is marked for evaluation. Keyed
+# batches over the stored results by album id; the row is the cursor, progress and completion marker.
+_DUPLICATE_ITEM_REPAIR_START_SQL = """
+    insert into library.problematic_duplicate_item_repair (library_id, total, started_at)
+    select %(library_id)s, count(*), now() from library.album_duplicate_results results
+    where results.library_id = %(library_id)s and (results.result ->> 'has_duplicate_files')::boolean
+    on conflict (library_id) do nothing
+"""
+_DUPLICATE_ITEM_REPAIR_BATCH_SQL = """
+    with batch as (
+      select results.album_id from library.album_duplicate_results results
+      where results.library_id = %(library_id)s and results.album_id > %(after)s
+        and (results.result ->> 'has_duplicate_files')::boolean
+      order by results.album_id limit %(limit)s
+    ), missing as (
+      select batch.album_id from batch
+      where not exists (
+        select 1 from library.problematic_index_items items
+        where items.library_id = %(library_id)s and items.album_id = batch.album_id
+          and coalesce(items.item -> 'problem_reasons', '[]'::jsonb) ? 'Duplicate files')
+    ), marked as (
+      select library.mark_problematic_album_dirty(%(library_id)s, missing.album_id) from missing
+    )
+    update library.problematic_duplicate_item_repair repair
+    set checked = repair.checked + (select count(*) from batch),
+        marked = repair.marked + (select count(*) from marked),
+        after_album_id = coalesce((select max(album_id) from batch), repair.after_album_id),
+        completed_at = case when (select count(*) from batch) < %(limit)s then now() end
+    where repair.library_id = %(library_id)s
+    returning repair.checked, repair.total, repair.after_album_id, repair.completed_at is not null as completed
+"""
+
+
+def _repair_duplicate_items(connection: Any, library_id: int,
+                            report: Callable[[str, int, int], None] | None = None) -> None:
+    """The one-time repair above, each batch committed on its own (the maintenance connection autocommits), so an
+    interrupted pass resumes at its cursor. A completed row skips it in one keyed read."""
+    row = connection.execute(
+        "select completed_at, after_album_id from library.problematic_duplicate_item_repair where library_id = %s",
+        (library_id,),
+    ).fetchone()
+    if row is None:
+        connection.execute(_DUPLICATE_ITEM_REPAIR_START_SQL, {"library_id": library_id})
+    elif _value(row, "completed_at") is not None:
+        return
+    after = int(_value(row, "after_album_id") or 0) if row is not None else 0
+    while True:
+        progress = connection.execute(_DUPLICATE_ITEM_REPAIR_BATCH_SQL, {
+            "library_id": library_id, "after": after, "limit": BACKFILL_BATCH,
+        }).fetchone()
+        if report:
+            report("Duplicate items", int(_value(progress, "checked")), int(_value(progress, "total")))
+        if _value(progress, "completed"):
+            return
+        after = int(_value(progress, "after_album_id"))
 
 
 def _reason_counts_ready(connection: Any, library_id: int) -> bool:
@@ -1071,6 +1281,7 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
         except Exception as error:
             _raise_backfill_failure(error)
     _DUPLICATES_READY.add(repository._database_url)
+    _repair_duplicate_items(connection, library_id, report)
     if not _reason_counts_ready(connection, library_id):
         try:
             _backfill_reason_counts(repository, connection, library_id, report)
@@ -1463,7 +1674,7 @@ def library_scan_running(database_url: str) -> bool:
         return database_url in _SCANNING
 
 
-def _scan_running_anywhere(repository: Any) -> bool:
+def scan_running_anywhere(repository: Any) -> bool:
     """``library_scan_running``, also for a scan the background worker runs (worker mode): its job row."""
     if library_scan_running(repository._database_url):
         return True
@@ -1526,7 +1737,7 @@ def duplicate_results_readable(repository: Any, *, evaluate: bool = True) -> boo
         _DUPLICATES_READY.add(database_url)
     if not evaluate:
         return True
-    if library_scan_running(database_url):
+    if scan_running_anywhere(repository):
         _queue_waiting_marks(repository)
     else:
         refresh(repository)
@@ -1639,7 +1850,8 @@ _PAGE_FILTER = """
           and (cardinality(%(reasons)s::text[]) = 0 or exists (
             select 1 from jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
             -- The filter's name for a reason: 0368's function, which the reason counts use too.
-            where library.problematic_filter_reason(reason) = any(%(reasons)s::text[])))"""
+            where library.problematic_filter_reason(reason) = any(%(reasons)s::text[])))""" \
+    + musicbrainz_problem_labels.PAGE_OWNER_FILTER
 # The index's revision: moved by every evaluation and backfill (``_write``, ``_backfill``); one keyed read.
 _REVISION_OF = """
     select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
@@ -1718,7 +1930,11 @@ _READ_PAGE_SQL = f"""
            -- And the index revision, in this statement's snapshot: an evaluation committing after it moves the
            -- revision /status then reports (FTC-UTIL-PROBLEMS-014).
            case when %(with_reason_types)s then ({_REVISION_OF.format(library="select library_id from library_scope")})
-             end as index_revision
+             end as index_revision,
+           -- The library owner's first page counts the albums needing a MusicBrainz correction (0393).
+           case when %(with_reason_types)s and %(musicbrainz_owner)s then {
+             musicbrainz_problem_labels.CORRECTION_ALBUM_COUNT_SQL.format(library="select library_id from library_scope")}
+             end as musicbrainz_correction_album_count
     -- An empty page still answers one row, which carries the unlisted marks.
     from (select) as answer
     left join page on true
@@ -1727,15 +1943,29 @@ _READ_PAGE_SQL = f"""
 
 
 def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None,
-              needle: str = "", reasons: tuple[str, ...] = ()) -> list[dict[str, object]] | None:
+              needle: str = "", reasons: tuple[str, ...] = (), musicbrainz_owner: bool = False,
+              ) -> list[dict[str, object]] | None:
     """Up to ``limit + 1`` items (every item when None) after ``after`` matching ``needle`` and, when
-    ``reasons`` are given, having one of those filter reasons.
+    ``reasons`` are given, having one of those filter reasons. The MusicBrainz labels are the library
+    owner's alone (``musicbrainz_owner``).
 
     None when no ready index exists yet. Items under an inactive root are not served (a read applies
     root activity, case 55).
     """
-    read = _read(repository, limit=limit, after=after, needle=needle, reasons=reasons, with_reason_types=False)
+    read = _read(repository, limit=limit, after=after, needle=needle, reasons=reasons, with_reason_types=False,
+                 musicbrainz_owner=musicbrainz_owner)
     return None if read is None else read[0]
+
+
+def filter_reason_album_count(connection: Any, reason: str) -> int:
+    """How many albums the list shows under one filter reason: one keyed read of 0368's counts (root key 0: album items).
+    0 until their backfill has written its completion marker."""
+    row = connection.execute(f"""
+        select counts.item_count as albums from library.problematic_index_reason_counts counts
+        join library.problematic_index_reason_counts_state counted on counted.library_id = counts.library_id
+        where counts.library_id = ({_LIBRARY_SQL}) and counts.root_key = 0 and counts.filter_reason = %(reason)s
+    """, {"reason": reason}).fetchone()
+    return int(row["albums"]) if row else 0
 
 
 def revision(repository: Any) -> str | None:
@@ -1758,24 +1988,26 @@ def revision(repository: Any) -> str | None:
         raise
     if row is None:
         return None
-    if _value(row, "marked") and not _scan_running_anywhere(repository):
+    if _value(row, "marked") and not scan_running_anywhere(repository):
         queue_maintenance(repository)
     return str(_value(row, "revision"))
 
 
 def read_first_page(repository: Any, *, limit: int, phase_ms: dict[str, float] | None = None,
+                    musicbrainz_owner: bool = False, answer: dict[str, object] | None = None,
                     ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     """The first ``limit + 1`` items, every filter reason of the list (the filter menu offers only those,
     and no client holds the whole list) and the index revision it was read at; None until a ready index exists.
     ``phase_ms`` receives the time the index refresh (with any inline evaluation of marked albums) and the page
-    read took."""
+    read took; for the library owner, ``answer`` receives ``musicbrainz_correction_album_count``."""
     return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True,
-                 phase_ms=phase_ms)
+                 phase_ms=phase_ms, musicbrainz_owner=musicbrainz_owner, answer=answer)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
           reasons: tuple[str, ...], with_reason_types: bool,
-          phase_ms: dict[str, float] | None = None,
+          phase_ms: dict[str, float] | None = None, musicbrainz_owner: bool = False,
+          answer: dict[str, object] | None = None,
           ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     started = time.perf_counter()
     ready = refresh(repository)
@@ -1786,20 +2018,27 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
     started = time.perf_counter()
     try:
         return _read_ready(repository, limit=limit, after=after, needle=needle, reasons=reasons,
-                           with_reason_types=with_reason_types)
+                           with_reason_types=with_reason_types, musicbrainz_owner=musicbrainz_owner,
+                           answer=answer)
     finally:
         if phase_ms is not None:
             phase_ms["read"] = round((time.perf_counter() - started) * 1000, 2)
 
 
 def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
-                reasons: tuple[str, ...], with_reason_types: bool,
+                reasons: tuple[str, ...], with_reason_types: bool, musicbrainz_owner: bool = False,
+                answer: dict[str, object] | None = None,
                 ) -> tuple[list[dict[str, object]], list[str], str | None]:
+    asked = musicbrainz_problem_labels.owner_reasons(reasons, musicbrainz_owner)
+    if reasons and not asked:
+        # Only the library owner can ask for a MusicBrainz label.
+        return [], [], None
     with repository._browse_connection_context() as connection:
         rows = connection.execute(
             _READ_PAGE_SQL,
             {"after": list(after) if after is not None else None, "needle": needle,
-             "reasons": list(reasons), "with_reason_types": with_reason_types,
+             "reasons": musicbrainz_problem_labels.stored_names(asked),
+             "with_reason_types": with_reason_types, "musicbrainz_owner": musicbrainz_owner,
              "limit": None if limit is None else limit + 1},
         ).fetchall()
         # A loose group's per-track reasons serve Loose Tracks alone; the list never sends them.
@@ -1808,8 +2047,9 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
         for row in rows:
             if (item := _value(row, "item")) is None:
                 continue
-            items.append({key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
-                          if key != "track_problem_reasons"})
+            items.append(musicbrainz_problem_labels.owner_view(musicbrainz_problem_labels.current_names({
+                key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
+                if key != "track_problem_reasons"}), musicbrainz_owner))
             if (album_id := _value(row, "marked_album_id")) is not None:
                 marked[str(items[-1].get("key") or "")] = int(album_id)
         # The client keeps a settled save's own answer in place of a pending item (FTC-UTIL-PROBLEMS-017).
@@ -1819,7 +2059,10 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
             # The reason counts' one-time backfill has not completed: the page names no reasons (the client
             # offers its filter once the list is complete) and the background pass counts them.
             queue_maintenance(repository)
-        reason_types = sorted(str(reason) for reason in counted or [] if reason)
+        reason_types = musicbrainz_problem_labels.owner_reasons(
+            _browse()._problematic_filter_reason_types([{"problem_reasons": counted or []}]), musicbrainz_owner)
+        if answer is not None and rows and (count := _value(rows[0], "musicbrainz_correction_album_count")) is not None:
+            answer["musicbrainz_correction_album_count"] = int(count)
         read_at = _value(rows[0], "index_revision") if rows else None
         marks = list(_value(rows[0], "marked_unlisted_album_ids") or []) if rows else []
         # As many as a read evaluates inline (refresh); more (a library scan's) are the background pass's.
@@ -1901,10 +2144,14 @@ def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str
     if not album_ids:
         return items
     rebuilt_by_key = _rebuilt_items(repository, connection, list(album_ids.values()))
+    # A rebuilt item keeps its stored MusicBrainz labels, and an item listed by its labels alone stays as stored,
+    # until the pass that holds the mark evaluates the album.
     return [
-        rebuilt_by_key[key] if key in album_ids and key in rebuilt_by_key else item
+        musicbrainz_problem_labels.carry_labels(item, rebuilt_by_key[key])
+        if key in album_ids and key in rebuilt_by_key else item
         for item in items
         if (key := str(item.get("key") or "")) not in album_ids or key in rebuilt_by_key
+        or item.get("entity_kind") == musicbrainz_problem_labels.ALBUM_ENTITY_KIND
     ]
 
 
@@ -1923,6 +2170,7 @@ def _rebuilt_items(repository: Any, connection: Any, album_ids: list[int]) -> di
         ),
         missing_rows=[],
         include_initial_detail=False,
+        album_ids=album_ids,
     )
     return {str(item.get("key") or ""): item for item in rebuilt.get("items") or []}
 
@@ -1972,23 +2220,42 @@ def separate_release_album_identities(connection: Any, item_key: str, release_ke
     ).fetchall()
 
 
-def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool | None:
-    """Whether the index lists ``item_key`` as a missing album; None when it cannot say."""
+def listed_as_missing(repository: Any, item_key: str, connection: Any,
+                      answer: dict[str, object] | None = None) -> bool | None:
+    """Whether the index lists ``item_key`` as a missing album; None when it cannot say.
+
+    ``answer`` receives ``musicbrainz_unlabelled`` when the album's item is current and carries no MusicBrainz
+    label: the index is ready and the album is not marked for its next pass.
+    A label is stored by that pass, after the change that raised it, so a marked album may have one to come."""
     if not _available(repository):
         return None
     try:
         row = connection.execute(
-            f"""select item -> 'problem_reasons' ? 'Album not found' as missing
-                from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item_key = %s""",
-            (item_key,),
+            f"""select item -> 'problem_reasons' ?| %(missing_reasons)s::text[] as missing,
+                  album_id is not null and not {musicbrainz_problem_labels.ITEM_LABELLED_SQL}
+                  and exists (select 1 from library.problematic_index_state state
+                              where state.library_id = items.library_id
+                                and state.builder_version = %(builder_version)s and state.status = 'ready')
+                  and not exists (select 1 from library.problematic_index_dirty_albums marks
+                                  where marks.library_id = items.library_id
+                                    and marks.album_id = items.album_id) as musicbrainz_unlabelled
+                from library.problematic_index_items items
+                where library_id = ({_LIBRARY_SQL}) and item_key = %(item_key)s""",
+            {"item_key": item_key, "builder_version": BUILDER_VERSION,
+             "missing_reasons": musicbrainz_problem_labels.stored_names(
+                 [musicbrainz_problem_labels.FILES_MISSING_REASON]),
+             **musicbrainz_problem_labels.ITEM_LABELLED_PARAMETERS},
         ).fetchone()
     except Exception as error:
         if _is_undefined_table(error):
             _UNAVAILABLE_DATABASES.add(repository._database_url)
             return None
         raise
-    return None if row is None else bool(_value(row, "missing"))
+    if row is None:
+        return None
+    if answer is not None and _value(row, "musicbrainz_unlabelled"):
+        answer["musicbrainz_unlabelled"] = True
+    return bool(_value(row, "missing"))
 
 
 def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, dict[str, object]] | None:
@@ -2021,7 +2288,8 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
             {"paths": sorted(wanted)},
         ).fetchall())
         items = _with_pending_ignores(repository, connection, [
-            json.loads(item) if isinstance(item, str) else dict(item) for row in rows if (item := _value(row, "item"))
+            musicbrainz_problem_labels.current_names(json.loads(item) if isinstance(item, str) else dict(item))
+            for row in rows if (item := _value(row, "item"))
         ])
     listed: dict[str, dict[str, object]] = {}
     for item in items:

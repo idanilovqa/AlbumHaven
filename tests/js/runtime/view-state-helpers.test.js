@@ -67,6 +67,7 @@ function loadHelpers(origin = 'http://localhost:5000') {
 
 test('view requests carry the device source filter so the server leaves out artists without albums in it', () => {
   const context = loadHelpers();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/gallery-album-types.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);
   const request = view => new URL(context.buildApiUrl(view), 'http://localhost').searchParams;
   const all = ['main_library', 'hoard', 'new_arrivals'];
@@ -418,6 +419,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     playlist_id: '',
     query: 'ambient',
     selected_artist: 'Eno',
+    selected_series: '',
     all_artists_active: true,
     gallery_scope: 'all',
     visible_library_categories: [],
@@ -450,6 +452,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     playlist_id: '',
     query: '',
     selected_artist: 'Mono',
+    selected_series: '',
     all_artists_active: false,
     gallery_scope: 'all',
     visible_library_categories: [],
@@ -483,6 +486,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     playlist_id: '',
     query: 'ambient',
     selected_artist: '',
+    selected_series: '',
     all_artists_active: false,
     gallery_scope: 'all',
     visible_library_categories: [],
@@ -512,6 +516,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     playlist_id: '',
     query: 'ambient',
     selected_artist: 'Eno',
+    selected_series: '',
     all_artists_active: true,
     gallery_scope: 'all',
     visible_library_categories: [],
@@ -541,6 +546,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     playlist_id: '',
     query: 'dub',
     selected_artist: 'Basic Channel',
+    selected_series: '',
     all_artists_active: false,
     gallery_scope: 'all',
     visible_library_categories: [],
@@ -580,6 +586,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     playlist_id: '',
     query: '',
     selected_artist: '',
+    selected_series: '',
     all_artists_active: false,
     gallery_scope: 'all',
     visible_library_categories: [],
@@ -790,7 +797,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_processed: 0,
     scan_total: 0,
     relations_in_progress: true,
-    relations_phase: 'Preparing Artist Family build',
+    relations_phase: 'Preparing artist names',
     relations_processed: 0,
     relations_total: 5328,
     relations_source: 'local',
@@ -801,7 +808,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
       detail: 'Discovering music files before progress is available...',
     },
     {
-      title: 'Preparing Artist Family build',
+      title: 'Preparing artist names',
       detail: '0 of 5328 artists (local)',
     },
   ]);
@@ -820,7 +827,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_album_folders_processed: 2,
     scan_album_folders_total: 5,
     relations_in_progress: true,
-    relations_phase: 'Linking artist families',
+    relations_phase: 'Linking artist names',
     relations_processed: 2,
     relations_total: 5,
     relations_source: 'cache',
@@ -840,7 +847,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
       detail: 'ETA 32s | elapsed 16s | 2 of 5 albums',
     },
     {
-      title: 'Linking artist families',
+      title: 'Linking artist names',
       detail: '2 of 5 artists (cache)',
     },
     {
@@ -910,7 +917,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_processed: 0,
     scan_total: 0,
     relations_in_progress: true,
-    relations_phase: 'Preparing Artist Family build',
+    relations_phase: 'Preparing artist names',
     relations_processed: 0,
     relations_total: 5328,
     relations_source: 'local',
@@ -918,7 +925,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
   assert.deepEqual(parts, [
     'Preparing library scan',
     'Discovering music files before progress is available',
-    'Preparing Artist Family build: 0 / 5328 (local)',
+    'Preparing artist names: 0 / 5328 (local)',
   ]);
 }
 
@@ -935,7 +942,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_album_folders_processed: 2,
     scan_album_folders_total: 5,
     relations_in_progress: true,
-    relations_phase: 'Linking artist families',
+    relations_phase: 'Linking artist names',
     relations_processed: 2,
     relations_total: 5,
     relations_source: 'cache',
@@ -954,7 +961,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     'Elapsed: 16s',
     'Album folders: 2 / 5',
     'Current file: C:/Music/Stereolab/Track 01.flac',
-    'Linking artist families: 2 / 5 (cache)',
+    'Linking artist names: 2 / 5 (cache)',
     'Updating cover art: 1 / 3 cover searches completed',
     'Downloaded covers: 1',
     'Current album folder: C:/Music/Stereolab/Dots and Loops',

@@ -679,7 +679,17 @@ def _non_album_candidates_sql(
     # A keyed load (case 64: the Loose Tracks drain; a search's cached ids) is a batch like a folder batch:
     # each of its files reaches its rows by primary key, so its reads follow the batch, never the library.
     batch_materialized = "materialized " if batch else ""
+    # The keyed tracks' probe already returned these columns, so their files are not looked up a second time.
     active_track_files = """
+          select
+            eligible_track_file_ids.track_file_id as id,
+            eligible_track_file_ids.track_id,
+            eligible_track_file_ids.private_path,
+            eligible_track_file_ids.library_root_id
+          from eligible_track_file_ids
+          where %(private_path_count)s = 0
+            or eligible_track_file_ids.private_path = any(%(private_paths)s::text[])
+        """ if keyed_tracks else """
           select
             batch_file.id,
             batch_file.track_id,
@@ -818,10 +828,11 @@ def _non_album_candidates_sql(
           -- The keyed tracks' own files, one probe of local_track_files_track_id_idx per track. The unkeyed
           -- branches reach their files through the library's indexes, so a keyed drain read every track,
           -- artist and file of the library; the main select's candidate predicate decides which are loose.
-          select keyed_files.id as track_file_id
+          select keyed_files.id as track_file_id, keyed_files.track_id, keyed_files.private_path,
+            keyed_files.library_root_id
           from unnest(%(track_ids)s::bigint[]) as keyed(track_id)
           cross join lateral (
-            select files.id
+            select files.id, files.track_id, files.private_path, files.library_root_id
             from library.local_track_files files
             where files.track_id = keyed.track_id and files.scan_cache_stale is false
             -- Fence, not redundant: offset 0 keeps each track one index probe whatever the statistics.
@@ -986,6 +997,7 @@ def _non_album_candidates_sql(
           {albums}.metadata -> 'cover_revision' as album_cover_revision,
           active_track_files.id as track_file_id,
           active_track_files.private_path,
+          {files}.file_volume_id || ':' || {files}.file_object_id as file_number,
           {files}.relative_path,
           {files}.file_size_bytes,
           {files}.modified_at,

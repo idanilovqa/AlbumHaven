@@ -6,6 +6,12 @@ const looseTracksPageKeySource = (() => {
   return source.slice(source.indexOf('const LOOSE_TRACKS_INTERVIEWS_KEY'), source.indexOf('function getVisibleNonAlbumTracks'));
 })();
 
+// The Series view rule is owned by the view-state module; run that exact function.
+const viewSeriesSource = (() => {
+  const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/view-state-helpers.js'), 'utf8');
+  const start = source.indexOf('function resolveViewSeries');
+  return source.slice(start, source.indexOf('\n}', start) + 2);
+})();
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -158,6 +164,7 @@ function loadHelper({ isMobile = false, artistTreeFolded = false, savedArtistTre
       ui: {
         artistsDrawerOpen: false,
         artistTreeFolded,
+        libraryNavigationMode: 'artists',
         shellLayoutPreferences: {
           contextualPaneWidthPx: 320,
           infoDrawerWidthPx: 360,
@@ -205,9 +212,15 @@ function loadHelper({ isMobile = false, artistTreeFolded = false, savedArtistTre
     },
     persistShellLayoutPreferencesCallCount: 0,
   };
+  // saved-lists.js and view-state-helpers.js own these.
+  context.SAVED_LIST_KINDS ??= { playlists: {}, 'album-tops': {} };
+  context.resolveViewAlbumTop ??= () => '';
+  context.handleSavedListClick ??= () => false;
+  context.renderSavedListNavigation ??= () => {};
   vm.createContext(context);
   // The Interviews key and its helpers are owned by the Loose Tracks module; run that exact snippet.
   vm.runInContext(looseTracksPageKeySource, context);
+  vm.runInContext(viewSeriesSource, context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return {
     context,
@@ -428,6 +441,62 @@ test('desktop library mode rail hides after 30 seconds idle, then reveals at the
     [...pendingTimers.values()].some(callback => callback.delay === 30000),
     'tree scrolling must reset the desktop idle timer',
   );
+});
+
+test('a redraw while the view buttons are hidden keeps the side bar at its narrow width', () => {
+  // Owner 2026-12-29: scrolling loaded more albums, the side bar grew back to 320px and the albums shrank.
+  const { context, drawerRail, pendingTimers, rootStyles } = loadHelper({ isMobile: false });
+  context.syncArtistsDrawerVisibility();
+  [...pendingTimers.values()].find(callback => callback.delay === 30000)();
+  context.syncArtistsDrawerVisibility();
+  context.syncArtistTreeFoldVisibility();
+  assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true);
+  assert.equal(rootStyles.get('--compact-rail-width'), '261px');
+});
+
+test('a view response that lands while the view rail slides back leaves the panel unfolded, with the rail\'s own buttons', () => {
+  const {
+    context, documentElement, drawerRail, expandedTree, compactNavigation, navigationButton, pendingTimers,
+  } = loadHelper({ isMobile: false });
+  const expectUnfoldedAtRest = (when) => {
+    // "is-expanding" hides the view rail's buttons and draws the folded panel's, which fold the panel, in their place.
+    for (const name of ['is-transitioning', 'is-expanding', 'is-collapsing', 'is-folded']) {
+      assert.equal(drawerRail.classList.contains(name), false, `${when}: ${name}`);
+    }
+    assert.equal(compactNavigation.hidden, true, `${when}: the folded panel's buttons stay hidden`);
+    assert.equal(navigationButton.hidden, true, when);
+    assert.equal(expandedTree.hidden, false, when);
+  };
+  const settle = () => {
+    documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
+    documentElement.dispatchEvent({ type: 'transitionend', target: documentElement, propertyName: '--compact-rail-width' });
+  };
+  context.syncArtistsDrawerVisibility();
+  drawerRail.dispatchEvent({ type: 'pointerenter', target: drawerRail });
+  [...pendingTimers.values()].find(callback => callback.delay === 30000)();
+  context.syncArtistsDrawerVisibility();
+  expectUnfoldedAtRest('while the rail hides');
+  settle();
+
+  context.document.dispatchEvent({ type: 'pointermove', clientX: 1, clientY: 700 });
+  assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), false);
+  context.syncArtistsDrawerVisibility();
+  expectUnfoldedAtRest('while the rail comes back');
+  settle();
+  expectUnfoldedAtRest('once the rail is back');
+});
+
+test('a view response that lands while the panel folds or unfolds keeps the motion, and its end clears it', () => {
+  const { context, documentElement, drawerRail } = loadHelper({ isMobile: false });
+  context.syncArtistsDrawerVisibility();
+  for (const name of ['is-collapsing', 'is-expanding']) {
+    context.toggleArtistTreeFold();
+    context.syncArtistsDrawerVisibility();
+    assert.equal(drawerRail.classList.contains(name), true, name);
+    documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
+    documentElement.dispatchEvent({ type: 'transitionend', target: documentElement, propertyName: '--compact-rail-width' });
+    assert.equal(drawerRail.classList.contains(name), false, `${name} after the motion`);
+  }
 });
 
 test('a modal over the gallery keeps the left edge from expanding the side panel', () => {
@@ -703,6 +772,24 @@ test('drawer hamburger selects the mode of the tree already displayed', () => {
   }
 
   assert.deepEqual(modes, ['artists', 'custom-collections']);
+});
+
+test('on a phone, a tree entry that opens a view closes the drawer; a folding group heading keeps it open', () => {
+  const linkSelector = '#sidebar-list a[data-navigation-tree-item]:not([aria-disabled="true"])';
+  for (const [entry, closes] of [['an artist, All artists, a series or a collection link', true], ['a group heading', false]]) {
+    const { context, drawerRail } = loadHelper({ isMobile: true });
+    context.state.ui.artistsDrawerOpen = true;
+    drawerRail.contains = () => true;
+    let prevented = false;
+    const handled = context.handleArtistsDrawerClick({
+      target: { closest: selector => (closes && selector === linkSelector ? {} : null) },
+      preventDefault() { prevented = true; },
+    });
+    // The entry's own handler still opens its view.
+    assert.equal(handled, false, entry);
+    assert.equal(prevented, false, entry);
+    assert.equal(context.state.ui.artistsDrawerOpen, !closes, entry);
+  }
 });
 
 // Owner 2026-11-18: the side bar follows the main panel, from one owner (syncLibraryNavigationToMainPanel).
@@ -1136,6 +1223,67 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   assert.equal(documentElement.getAttribute('data-shell-motion'), null);
 }
 
+test('collapsing the side bar shows the tree of the page on screen, not one only browsed', () => {
+  // A tree the user opened without picking an item must not stay highlighted in the collapsed rail.
+  const cases = [
+    { name: 'Series browsed over an artist gallery', browsing: 'series', view: { selected_artist: 'Artist A' }, expected: ['artists'] },
+    { name: 'Custom Collections browsed over the gallery', browsing: 'custom-collections', view: { all_artists_active: true }, expected: ['artists'] },
+    { name: 'a series on screen keeps its tree', browsing: 'series', view: { series: 'series-1', selected_series: 'series-1' }, expected: [] },
+  ];
+  for (const { name, browsing, view, expected } of cases) {
+    const { context } = loadHelper({ isMobile: false });
+    context.scheduleBrowserAnimationFrame = (callback) => callback();
+    const modes = [];
+    context.setLibraryNavigationMode = async (mode) => { modes.push(mode); };
+    context.state.view = { ...context.state.view, ...view };
+    context.state.ui.libraryNavigationMode = browsing;
+    context.state.ui.artistTreeFolded = false;
+    context.syncArtistTreeFoldVisibility();
+
+    assert.equal(context.toggleArtistTreeFold({ instant: true }), true, name);
+    assert.deepEqual(modes, expected, name);
+
+    modes.length = 0;
+    context.toggleArtistTreeFold({ instant: true });
+    assert.deepEqual(modes, [], `${name}: expanding keeps the tree as it is`);
+  }
+});
+
+test('an animated collapse moves the rail highlight at its start and swaps the tree only once the panel is hidden', () => {
+  const { context, pendingTimers } = loadHelper({ isMobile: false });
+  const calls = [];
+  context.setLibraryNavigationMode = async (mode) => { calls.push(`tree:${mode}`); };
+  context.markLibraryNavigationModeButtons = (mode) => { calls.push(`highlight:${mode}`); };
+  context.state.view = { ...context.state.view, selected_artist: 'Artist A' };
+  context.state.ui.libraryNavigationMode = 'series';
+  context.state.ui.artistTreeFolded = false;
+  context.syncArtistTreeFoldVisibility();
+
+  assert.equal(context.toggleArtistTreeFold(), true);
+
+  assert.deepEqual(calls, ['highlight:artists'], 'while the panel folds, only the highlight has moved, once');
+  assert.equal(context.state.ui.libraryNavigationMode, 'series', 'the panel still holds the tree it showed');
+  for (const callback of [...pendingTimers.values()]) callback();
+  assert.deepEqual(calls, ['highlight:artists', 'tree:artists'], 'the tree is put back after the panel is out of sight');
+});
+
+test('expanding again before a collapse has settled keeps the browsed tree and its highlight', () => {
+  const { context, pendingTimers } = loadHelper({ isMobile: false });
+  const calls = [];
+  context.setLibraryNavigationMode = async (mode) => { calls.push(`tree:${mode}`); };
+  context.markLibraryNavigationModeButtons = (mode) => { calls.push(`highlight:${mode}`); };
+  context.state.view = { ...context.state.view, selected_artist: 'Artist A' };
+  context.state.ui.libraryNavigationMode = 'series';
+  context.state.ui.artistTreeFolded = false;
+  context.syncArtistTreeFoldVisibility();
+
+  context.toggleArtistTreeFold();
+  context.toggleArtistTreeFold();
+  for (const callback of [...pendingTimers.values()]) callback();
+
+  assert.deepEqual(calls, ['highlight:artists', 'highlight:series']);
+});
+
 test('desktop Collapse button shares the "Artists" heading centre line', () => {
   // Owner 2026-11-16: "the back fold button in navigation tree is not aligned with Artists".
   const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'app-chrome.css'), 'utf8');
@@ -1220,6 +1368,50 @@ test('the desktop side bar waits for an open modal to close before its idle coll
   notifyOverlayChange();
   idleTimers()[0]();
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true, 'it collapses once nothing is open');
+});
+
+test('the gallery is held behind big overlays until the last is closed, and its scroll bar is measured once', () => {
+  const { context } = loadHelper({ isMobile: false });
+  const overlays = Object.fromEntries(['track-modal', 'image-lightbox', 'app-form-modal', 'non-album-modal', 'app-confirm-modal'].map(id => [id, { hidden: true, classList: createClassList() }]));
+  let measured = 0;
+  const gallery = { classList: createClassList(), clientWidth: 990, get offsetWidth() { measured += 1; return 1000; } };
+  const getElementById = context.document.getElementById;
+  context.document.getElementById = id => (id === 'albums-scroll' ? gallery : overlays[id] || getElementById(id));
+  let changed = null;
+  context.MutationObserver = class {
+    constructor(callback) { changed = callback; }
+    observe() {}
+  };
+  const show = (id, open) => { overlays[id].hidden = !open; changed(); };
+  const held = () => gallery.classList.contains('is-behind-overlay');
+  context.syncArtistsDrawerVisibility();
+  assert.equal(held(), false);
+
+  show('track-modal', true);
+  assert.equal(held(), true);
+  assert.equal(gallery.classList.contains('has-scroll-bar'), true);
+  show('image-lightbox', true);
+  show('image-lightbox', false);
+  assert.equal(held(), true, 'Album Details is still open');
+  assert.equal(measured, 1, 'an overlay over another one measures nothing');
+  show('app-confirm-modal', true);
+  show('track-modal', false);
+  assert.equal(held(), true, 'Album Details closed under a confirmation that is still up');
+  show('app-confirm-modal', false);
+  assert.equal(held(), false);
+  assert.equal(measured, 1, 'closing measures nothing');
+
+  show('non-album-modal', true);
+  assert.equal(held(), true, 'the Loose Tracks page');
+  show('non-album-modal', false);
+
+  overlays['app-form-modal'].classList.add('app-form-anchored');
+  show('app-form-modal', true);
+  assert.equal(held(), false, 'a form anchored to its control leaves the gallery free');
+  overlays['app-form-modal'].classList.remove('app-form-anchored');
+  show('app-form-modal', false);
+  show('app-form-modal', true);
+  assert.equal(held(), true, 'the same form as a window');
 });
 
 test('every search-results marker uses the selection accent, falling back to the player colour', () => {
@@ -1606,6 +1798,160 @@ test('a catalog load asks for no artwork; the shown tree draws its rows first, t
   assert.equal(context.state.ui.artistsDrawerOpen, false);
 }
 
+// Series is the third library navigation mode, run as the artist and loose-track trees are: one mode value drives both rails, the heading, the fold label and the tree.
+function modeButton(mode, { id = '', fold = false } = {}) {
+  const button = createElement();
+  button.id = id;
+  button.setAttribute('data-library-navigation-mode', mode);
+  if (fold) button.setAttribute('data-toggle-artist-tree-fold', '1');
+  button.closest = (selector) => (selector === '[data-library-navigation-mode]'
+    || (fold && selector === '[data-toggle-artist-tree-fold="1"]') ? button : null);
+  return button;
+}
+
+function loadSeriesMode({ isMobile = false, artistTreeFolded = false, view = { selected_artist: 'Mavra', selected_series: '' } } = {}) {
+  const helper = loadHelper({ isMobile, artistTreeFolded });
+  const { context } = helper;
+  const expanded = ['artists', 'series', 'custom-collections'].map((mode) => modeButton(mode));
+  const compact = [modeButton('artists', { id: 'artist-tree-navigation-button', fold: true }),
+    modeButton('series', { fold: true }), modeButton('custom-collections', { fold: true })];
+  context.document.querySelectorAll = (selector) => (selector === '[data-library-navigation-mode]' ? [...expanded, ...compact] : []);
+  const calls = { fetchAndRender: [], renderSidebar: 0, fetch: [], pushState: 0 };
+  context.state.ui.libraryNavigationMode = 'artists';
+  context.state.view = { ...view, visible_library_categories: ['main_library', 'hoard'] };
+  context.state.status = { inventory_mutation_revision: 7 };
+  context.fetchAndRender = (...args) => calls.fetchAndRender.push(args);
+  context.renderSidebar = () => { calls.renderSidebar += 1; };
+  context.history = { pushState: () => { calls.pushState += 1; }, replaceState: () => { calls.pushState += 1; } };
+  context.URLSearchParams = URLSearchParams;
+  context.fetch = async (url) => {
+    calls.fetch.push(url);
+    return { ok: true, json: async () => ({ series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }) };
+  };
+  const pressed = (buttons) => buttons.map((button) => [button.getAttribute('aria-pressed'), button.classList.contains('is-active')]);
+  return { ...helper, calls, expanded, compact, pressed };
+}
+
+const ONLY_SERIES = [['false', false], ['true', true], ['false', false]];
+const ONLY_ARTISTS = [['true', true], ['false', false], ['false', false]];
+
+test('Series is a mode of both rails: its buttons alone are pressed, and the heading and fold label say Series', () => {
+  const { context, expanded, compact, pressed, navigationHeading, foldButton } = loadSeriesMode();
+  context.syncLibraryNavigationModePresentation('series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
+  assert.deepEqual(pressed(compact), ONLY_SERIES, 'the folded Artist Tree button is not selected while Series shows');
+  assert.equal(navigationHeading.textContent, 'Series');
+  assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Series Tree');
+  context.syncLibraryNavigationModePresentation('artists');
+  assert.deepEqual(pressed(expanded), ONLY_ARTISTS);
+  assert.deepEqual(pressed(compact), ONLY_ARTISTS);
+  assert.equal(navigationHeading.textContent, 'Artists');
+  assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Artist Tree');
+});
+
+test('the expanded rail\'s Series button switches only the tree, and reads it once per library revision', async () => {
+  const { context, calls, expanded, pressed, artistList } = loadSeriesMode();
+  const click = (button) => context.handleLibraryNavigationClick({ target: button, detail: 1, preventDefault() {} });
+  assert.equal(click(expanded[1]), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(artistList.dataset.navigationTree, 'series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
+  assert.deepEqual(calls.fetch, ['/series-tree?category=main_library&category=hoard']);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.seriesTree)),
+    [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }]);
+  // The gallery stays: no navigation, no history entry, the view untouched.
+  assert.deepEqual(calls.fetchAndRender, []);
+  assert.equal(calls.pushState, 0);
+  assert.equal(context.state.view.selected_artist, 'Mavra');
+  assert.ok(calls.renderSidebar >= 2, 'drawn at once, then with the loaded tree');
+
+  click(expanded[0]);
+  assert.equal(context.state.ui.libraryNavigationMode, 'artists');
+  assert.equal(artistList.dataset.navigationTree, 'artists');
+  click(expanded[1]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 1, 'the same library shows the tree it already read');
+  context.state.status.inventory_mutation_revision = 8;
+  click(expanded[0]);
+  click(expanded[1]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 2, 'a changed library reads the tree again');
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
+test('the folded rail\'s Series button opens the Series tree in place and unfolds it, as Custom Collections does', async () => {
+  const { context, calls, compact, pressed } = loadSeriesMode({ artistTreeFolded: true });
+  assert.equal(context.handleArtistsDrawerClick({ target: compact[1], preventDefault() {} }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(context.state.ui.artistTreeFolded, false);
+  assert.deepEqual(pressed(compact), ONLY_SERIES);
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
+test('the tree follows a Series gallery like a collection page: a reload or link to a series opens the Series mode', () => {
+  const { context } = loadSeriesMode({ view: { selected_series: 's1', series_sidebar: [] } });
+  const modes = [];
+  context.setLibraryNavigationMode = async (mode) => { modes.push(mode); context.state.ui.libraryNavigationMode = mode; };
+  assert.equal(context.libraryNavigationModeForMainPanel(), 'series');
+  assert.equal(context.syncLibraryNavigationToMainPanel(), true);
+  assert.deepEqual(modes, ['series']);
+  // The rail may show another tree while the series stays on screen.
+  context.state.ui.libraryNavigationMode = 'artists';
+  assert.equal(context.syncLibraryNavigationToMainPanel(), false);
+  // An artist in the gallery brings the Artists tree back; the Series view itself is left alone.
+  context.state.ui.libraryNavigationMode = 'series';
+  context.state.view = { selected_artist: 'Mavra', selected_series: '' };
+  assert.equal(context.syncLibraryNavigationToMainPanel(), true);
+  assert.deepEqual(modes, ['series', 'artists']);
+});
+
+test('while the Series projection first fills, the tree shows its progress and asks again once, until it is ready', async () => {
+  const { context, calls, expanded, pendingTimers } = loadSeriesMode();
+  const answers = [{ series_sidebar: null, indexing: { done: 500, total: 2000 } },
+    { series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }];
+  context.fetch = async (url) => { calls.fetch.push(url); const body = answers.shift(); return { ok: true, json: async () => body }; };
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.seriesTree, undefined, 'no tree yet');
+  assert.deepEqual({ ...context.state.ui.seriesTreeIndexing }, { done: 500, total: 2000 });
+  const retries = [...pendingTimers].filter(([, callback]) => callback.delay === 3000);
+  assert.equal(retries.length, 1, 'one pending re-ask');
+  // Redraws while it waits ask nothing more.
+  await context.setLibraryNavigationMode('series');
+  assert.equal(calls.fetch.length, 1);
+  const [[retryId, retry]] = retries;
+  pendingTimers.delete(retryId);
+  retry();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 2);
+  assert.equal(context.state.ui.seriesTreeIndexing, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.seriesTree)), [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }]);
+  assert.equal([...pendingTimers.values()].filter((callback) => callback.delay === 3000).length, 0);
+});
+
+test('a re-ask that comes after the Series mode closed asks nothing', async () => {
+  const { context, calls, expanded, pendingTimers } = loadSeriesMode();
+  context.fetch = async (url) => { calls.fetch.push(url); return { ok: true, json: async () => ({ series_sidebar: null, indexing: { done: 0, total: 0 } }) }; };
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  context.handleLibraryNavigationClick({ target: expanded[0], detail: 1, preventDefault() {} });
+  [...pendingTimers.values()].filter((callback) => callback.delay === 3000).forEach((callback) => callback());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 1);
+});
+
+test('a phone\'s drawer shows the Series mode like the other two', async () => {
+  const { context, calls, expanded, pressed, navigationHeading } = loadSeriesMode({ isMobile: true });
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 0, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(navigationHeading.textContent, 'Series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
+  assert.equal(calls.fetch.length, 1);
+});
+
 // Request-capture contract (tests/ci/bounded-interactions.json): the catalog URL is built from the view, so the
 // guard cannot read it statically. Any number of concurrent redraws asking for one view share a single request to
 // the dedicated catalog endpoint, and asking again once it is loaded sends nothing.
@@ -1685,6 +2031,39 @@ test('request capture: the first-paint collections catalog load sends one reques
   });
 });
 
+// Request-capture contract for the Series tree's re-ask while its projection first fills: any number of redraws
+// while it waits send nothing, and the one pending re-ask reads the finished tree.
+test('request capture: the Series tree asks once and re-asks once while its projection fills', async () => {
+  await measureInteractionContract('js:runtime/shell-navigation-drawer.js#retrySeriesTree', {
+    setup(calls) {
+      const mode = loadSeriesMode();
+      const requests = [];
+      mode.context.fetch = (url, options = {}) => {
+        requests.push({ url, method: options.method });
+        const ready = requests.length % 2 === 0;
+        return Promise.resolve({ ok: true, status: 200, json: async () => (ready
+          ? { series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }
+          : { series_sidebar: null, indexing: { done: 1, total: 2 } }) });
+      };
+      return { ...mode, requests, calls };
+    },
+    async act({ context, expanded, pendingTimers, requests, calls }, pass) {
+      const before = requests.length;
+      context.state.status.inventory_mutation_revision = pass;
+      context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+      await new Promise((resolve) => setImmediate(resolve));
+      for (let call = 0; call < calls; call += 1) await context.setLibraryNavigationMode('series');
+      const retries = [...pendingTimers].filter(([, callback]) => callback.delay === 3000);
+      assert.equal(retries.length, 1);
+      retries.forEach(([id, callback]) => { pendingTimers.delete(id); callback(); });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(context.state.ui.seriesTree.length, 1, 'the re-ask reads the finished tree');
+      context.handleLibraryNavigationClick({ target: expanded[0], detail: 1, preventDefault() {} });
+      return { requests: requests.slice(before) };
+    },
+  });
+});
+
 test('a gallery redraw never brings the auto-hidden desktop view rail back (owner 2026-12-05)', () => {
   const { context, drawerRail, pendingTimers } = loadHelper({ isMobile: false });
   context.syncArtistsDrawerVisibility();
@@ -1717,4 +2096,42 @@ test('clearing a search that keeps the gallery artist leaves the tree the user i
   context.state.view = { query: '', selected_artist: 'Other', artists_sidebar: [{ artist: 'Other' }] };
   assert.equal(context.syncLibraryNavigationToMainPanel(), true);
   assert.deepEqual(modes, ['artists']);
+});
+
+// Owner 2026-12-28: a section looked through without opening anything in it stayed selected once the panel folded.
+test('a folded panel selects the section the main panel shows, whichever section was being looked through', () => {
+  const sections = ['artists', 'custom-collections', 'playlists', 'album-tops'];
+  const screens = {
+    artists: () => {},
+    'custom-collections': context => { context.libraryLooseTracksPageOpen = () => true; },
+    playlists: context => { context.libraryLooseTracksPageOpen = () => true; context.playlistPageRef = () => 'list-1';
+      context.noSavedListRef = mode => `none-${mode}`; },
+    'album-tops': context => { context.resolveViewAlbumTop = () => 'top-1'; },
+  };
+  for (const [shown, open] of Object.entries(screens)) {
+    for (const browsed of sections) {
+      const { context, pendingTimers } = loadHelper();
+      const buttons = sections.map((mode) => {
+        const button = createElement();
+        button.setAttribute('data-library-navigation-mode', mode);
+        return button;
+      });
+      const selected = () => buttons.filter(button => button.getAttribute('aria-pressed') === 'true')
+        .map(button => button.getAttribute('data-library-navigation-mode'));
+      context.document.querySelectorAll = selector => (selector === '[data-library-navigation-mode]' ? buttons : []);
+      context.setLibraryNavigationMode = (mode) => {
+        context.state.ui.libraryNavigationMode = mode;
+        context.syncLibraryNavigationModePresentation(mode);
+      };
+      open(context);
+      context.setLibraryNavigationMode(browsed);
+      assert.deepEqual(selected(), [browsed], 'an open panel selects the section looked through');
+
+      context.toggleArtistTreeFold();
+      assert.deepEqual(selected(), [shown], `${browsed} looked through, ${shown} on screen: at once`);
+      [...pendingTimers.values()].forEach(run => run());
+      assert.deepEqual(selected(), [shown], `${browsed} looked through, ${shown} on screen: settled`);
+      assert.equal(context.state.ui.libraryNavigationMode, shown);
+    }
+  }
 });

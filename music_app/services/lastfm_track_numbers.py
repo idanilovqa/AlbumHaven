@@ -2,6 +2,8 @@
 Imports nothing, so every query module can use it."""
 from __future__ import annotations
 
+from datetime import date
+
 
 def track_numbers_sql(track_id: str, account_id: str) -> str:
     """A SQL value: one song's Last.fm numbers for an account as jsonb, null while its history is not imported.
@@ -28,6 +30,15 @@ def track_numbers_sql(track_id: str, account_id: str) -> str:
       left join integration.lastfm_track_plays lastfm_song
         on lastfm_song.account_id = lastfm_state.account_id and lastfm_song.track_id = {track_id}
       where lastfm_state.account_id = {account_id} and lastfm_state.plays_counted_at is not null)"""
+
+
+def plays_of_numbers(numbers: object) -> tuple[int, bool, date | None] | None:
+    """A `track_numbers_sql` value as the song's plays, whether part of them is an estimate, and the day its love was
+    found removed."""
+    if not isinstance(numbers, dict):
+        return None
+    removed_on = numbers["love_removed_on"]
+    return numbers["plays"], numbers["estimated"], removed_on and date.fromisoformat(removed_on)
 
 
 def lastfm_track_stats(source: object) -> dict[str, object]:

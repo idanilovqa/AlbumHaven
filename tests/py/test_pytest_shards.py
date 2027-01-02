@@ -26,8 +26,8 @@ def _ci_shard_count() -> int:
     return len(shards)
 
 
-def test_the_pr_pipeline_runs_eight_python_shards_of_three_workers_within_the_thirty_minute_step():
-    assert _ci_shard_count() == 8
+def test_the_pr_pipeline_runs_fourteen_python_shards_of_three_workers_within_the_thirty_minute_step():
+    assert _ci_shard_count() == 14
     assert "PYTEST_WORKERS: 3" in _python_job()
     assert "-n $env:PYTEST_WORKERS --dist worksteal" in _python_job()
     # The job sets the limit once; its wave-two copy takes the same value by alias.

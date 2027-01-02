@@ -137,6 +137,7 @@ def _build_initial_album_preview(album: dict[str, object], *, public_safe: bool 
         "release_date": source_album.get("release_date"),
         "display_year": source_album.get("display_year") or album_display_year(source_album),
         "edition": source_album.get("edition"),
+        **({"musicbrainz_genres": list(source_album["musicbrainz_genres"])} if source_album.get("musicbrainz_genres") else {}),
         "root_provenance": dict(root_provenance) if isinstance(root_provenance, dict) else {},
         "library_root_category": source_album.get("library_root_category"),
         "album_rating": source_album.get("album_rating"),
@@ -262,6 +263,7 @@ def build_startup_sidebar_html(view: dict[str, object]) -> Markup:
     )
     all_artists_active = bool(
         active_surface == "albums"
+        and not view.get("selected_album_top")
         and (view.get("all_artists_active") or (not view.get("query") and not selected_artist))
     )
     parts: list[str] = []

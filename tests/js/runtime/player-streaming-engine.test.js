@@ -414,7 +414,7 @@ function createEngineHarness(options = {}) {
     URL,
     WebSocket: FakeWebSocket,
     clearTimeout: cancelTimeout,
-    console,
+    console: options.console || console,
     performance: window.performance,
     queueMicrotask,
     setTimeout: scheduleTimeout,
@@ -9134,13 +9134,16 @@ test('the browser going offline gives up the open socket at once, so a seek past
 // interface never reports `offline`: the socket stays open and silent.
 test('a seek the open socket does not begin to answer jumps to its target silently and keeps playing, with no offline event', async () => {
   const timers = manualTimers();
+  const lines = [];
   const harness = encodedHarness({
     createStreamingDecoder: recordingDecoders().create,
     refuseConnection: (count) => count > 1,
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout,
+    console: { ...console, info: (line) => lines.push(line) },
   });
   const open = await startLocallySeekable(harness, 100_000);
+  assert.deepEqual(lines, [], 'the first press ends no sound');
 
   harness.setNow(1_000);
   await harness.api.seek(60);
@@ -9165,6 +9168,12 @@ test('a seek the open socket does not begin to answer jumps to its target silent
     'the old audio is silenced before the jump reconfigures the worklet');
   assert.equal(harness.portMessages('play').at(-1).generation, harness.portMessages('configure').at(-1).generation,
     'the jump plays on at its target');
+  assert.equal(lines.length, 1, 'the console says once why the song started afresh');
+  const said = JSON.parse(lines[0].slice(lines[0].indexOf('{')));
+  assert.match(said.reason, /^connection lost \(/);
+  assert.deepEqual([said.endsSound, said.sameSong, said.startSeconds, said.generation, said.transport],
+    [true, true, 60, open.generation, 'detached-seek']);
+  assert.equal(lines[0].includes('.mp3') || lines[0].includes('.flac'), false, 'and names no song');
 });
 
 // FTC-PLAYBACK-OFFLINE-001: the next socket opened before the restart at the seek target chose how to
@@ -10347,6 +10356,7 @@ function installRowPresses(harness, current = makeTrack('01.flac')) {
     focusPlayerTimeline: () => {},
     usesMobilePageLayout: () => true,
     triggerAlbumTrackPlayActivation: () => {},
+    savedListOfPress: () => null,
   });
   context.document = { ...(context.document || {}), getElementById: () => ({ hidden: true }) };
   context.state.player.current = current;

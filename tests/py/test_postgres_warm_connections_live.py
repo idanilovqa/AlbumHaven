@@ -5,13 +5,16 @@ request borrows one."""
 import collections
 import contextlib
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psycopg
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.asgi_testing import run_asgi_request
 from tests.py.test_isolated_postgres_live import (
     _dedicated_database_urls_or_skip,
     _finish_live_startup,
@@ -35,7 +38,7 @@ def _entry(music_dir, relative, number):
 
 
 @pytest.fixture
-def warm_app_config(monkeypatch, tmp_path):
+def warm_app(monkeypatch, tmp_path):
     import config as app_config
     from music_app.services import postgres_connections
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
@@ -60,7 +63,7 @@ def warm_app_config(monkeypatch, tmp_path):
     _finish_live_startup(config)
     postgres_connections.close_pools()
     try:
-        yield config, setup_url, runtime_url
+        yield app, setup_url, runtime_url
     finally:
         postgres_connections.close_pools()
         isolatedPostgres.reset_application_tables(setup_url)
@@ -92,15 +95,77 @@ def _app_backends(setup_url, runtime_url):
         ).fetchone()["count"]
 
 
+def test_live_twelve_gallery_pages_at_once_all_answer_and_ask_for_no_connection_while_holding_one(
+    warm_app, monkeypatch,
+):
+    from music_app.services import musicbrainz_correction_display, postgres_connections
+
+    app, _setup_url, _runtime_url = warm_app
+    held_when_asking = []
+    lend = postgres_connections.gallery_addition_connection
+
+    def watched(database_url):
+        held_when_asking.append(postgres_connections._held.get(threading.get_ident(), 0))
+        return lend(database_url)
+
+    monkeypatch.setattr(musicbrainz_correction_display, "gallery_addition_connection", watched)
+
+    def answer(_number):
+        return run_asgi_request(app, "GET", "/view-data", query={"artist": "Owner", "payload_tier": "gallery_summary"})
+
+    with ThreadPoolExecutor(12) as together:
+        answers = list(together.map(answer, range(12)))
+
+    assert [status for status, _headers, _body in answers] == [200] * 12
+    assert all(b"Warm Album" in body for _status, _headers, body in answers)
+    assert held_when_asking == [0] * 12
+
+
+def test_live_the_start_page_and_home_leave_the_kept_plans_of_every_gallery_connection(warm_app):
+    from music_app.services import postgres_connections
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.services.postgres_first_requests import first_request_warmers
+
+    app, _setup_url, runtime_url = warm_app
+    postgres_connections.prewarm_connection_pool(runtime_url, warmers=first_request_warmers(app.state.config))
+    pool = postgres_connections._pools[(runtime_url, "browse")]
+
+    def kept():
+        # Each connection's kept statements and when their plans were made.
+        plans = {}
+        for connection in list(pool._pool):
+            plans[connection.info.backend_pid] = {
+                (row["name"], row["prepare_time"]) for row in connection.execute(
+                    "select name, prepare_time from pg_prepared_statements", prepare=False).fetchall()}
+            connection.commit()
+        return plans
+
+    before = kept()
+    assert len(before) == 2 and all(len(plans) >= 3 for plans in before.values()), before
+    repository = PostgresLibraryBrowseRepository(app.state.config)
+    reads = {
+        "start page": lambda: run_asgi_request(app, "GET", "/")[0] == 200,
+        "gallery": lambda: run_asgi_request(app, "GET", "/view-data")[0] == 200,
+        "Home's totals": repository.build_root_source_totals_payload,
+        "artist tree": repository.build_root_sidebar_payload,
+    }
+    for name, read in reads.items():
+        for _connection in before:  # the pool lends each idle connection in turn
+            assert read(), name
+        after = kept()
+        assert all(plans <= after.get(backend, set()) for backend, plans in before.items()), (name, before, after)
+
+
 def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_before_the_first_request(
-    warm_app_config, monkeypatch, caplog,
+    warm_app, monkeypatch, caplog,
 ):
     from music_app.services import postgres_connections
     from music_app.services.album_cover_candidate_snapshots_postgres import _get_for_album_context_sql
     from music_app.services.library_browse_postgres import _cover_state_rows_by_track_paths_sql
     from music_app.services.postgres_first_requests import first_request_warmers
 
-    config, setup_url, runtime_url = warm_app_config
+    app, setup_url, runtime_url = warm_app
+    config = app.state.config
     monkeypatch.setattr(postgres_connections, "_MAX_IDLE_SECONDS", 0.2)
     caplog.set_level(logging.DEBUG, logger="music_app.services.postgres_first_requests")
     caplog.set_level(logging.WARNING, logger="music_app.services.postgres_connections")
@@ -133,6 +198,17 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
     # The first request borrows a connection that already ran its reads: the one its lease wraps (owner, 12-09).
     with postgres_connections.pooled_connection(runtime_url, workload="browse") as first_request:
         assert id(first_request._connection) in {id(connection) for connection in kept[("browse",)]}
+        # The search statement's kept plan is made: a first search does not wait for it. A text without three
+        # letters or digits in a row is planned for itself, so no other plan is kept.
+        planned = first_request.execute("select generic_plans, custom_plans from pg_prepared_statements"
+                                        " where statement like '%search_candidate_album_ids%'").fetchall()
+        assert len(planned) == 1, planned
+        assert all(row["generic_plans"] and not row["custom_plans"] for row in planned), planned
+        # So are the plans of Album Details' two large statements.
+        for part in ("file_mixed_album_folder", "album_decision"):
+            planned = first_request.execute("select generic_plans, custom_plans from pg_prepared_statements"
+                                            " where strpos(statement, %s) > 0", (part,), prepare=False).fetchall()
+            assert [(row["generic_plans"] > 0, row["custom_plans"]) for row in planned] == [(True, 0)], (part, planned)
 
     # Idle past several idle periods: every warm pool still holds its minimum, and nothing more.
     time.sleep(1.5)

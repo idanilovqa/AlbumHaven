@@ -46,6 +46,7 @@ const managedBrowserProjectUse = {
   launchOptions: {
     ...(browserProjectUse.launchOptions || {}),
     args: [
+      ...(browserProjectUse.launchOptions?.args || []),
       '--disable-gpu',
       // Chrome keeps only the last --enable-features switch, so this one must repeat Playwright's own
       // CDPScreenshotNewSurface; without it every screenshot took Chrome's old capture path.

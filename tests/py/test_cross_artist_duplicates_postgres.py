@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path, PurePath
 
+import pytest
+
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_problematic_albums import _indexed_problematic_items, _ready_problematic_index
@@ -83,12 +85,18 @@ def test_live_a_release_copied_under_its_track_artist_is_a_duplicate_found_from_
     assert not {"Duplicate files", "Album artist does not match track artist"} & listed.get("Другой", set())
 
 
+@pytest.mark.parametrize("table, source", [
+    ("local_artist_family_links", "manual"),
+    ("local_artist_family_links_current", "musicbrainz_family"),
+    ("local_artist_family_links_current", "discogs_family"),
+])
 def test_live_a_release_copied_under_a_family_linked_artist_is_a_duplicate_found_from_either_album(
-    watcher_repair_inventory,
+    watcher_repair_inventory, table, source,
 ):
     """Owner (2026-12-07): a band and its side project, linked in the Gallery's Artist Family, hold one release
     twice. The keyed read finds each from the other through the stored link (either direction), the stored
-    results mark both, and an unlinked artist's identical album stays apart."""
+    results mark both, and an unlinked artist's identical album stays apart. The links an older
+    version guessed from folders are gone (0624)."""
     from music_app.services import problematic_index
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository, _load_duplicate_candidate_album_ids,
@@ -116,10 +124,10 @@ def test_live_a_release_copied_under_a_family_linked_artist_is_a_duplicate_found
         assert len({band["artist_id"], side["artist_id"], other["artist_id"]}) == 3
         keys = [band["album_key"], side["album_key"], other["album_key"]]
         assert not repository.compute_duplicate_results_for_album_keys(connection, keys)
-        connection.execute("""
-            insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
-            values (%s, %s, %s, 'manual')
-        """, (band["library_id"], side["artist_id"], band["artist_id"]))
+        connection.execute(f"""
+            insert into library.{table} (library_id, artist_id, related_artist_id, source_family)
+            values (%s, %s, %s, %s)
+        """, (band["library_id"], side["artist_id"], band["artist_id"], source))
         for requested, twin in ((band, side), (side, band)):
             candidates = _load_duplicate_candidate_album_ids(connection, [requested["album_key"]], repository=repository)
             assert twin["id"] in candidates, (requested, candidates)
@@ -139,8 +147,8 @@ def test_live_linking_two_artists_in_the_artist_family_marks_both_albums_so_thei
 ):
     """Owner rule (2026-11-19): stored duplicate results stay current album by album through the journal. A
     family link written after the results are stored marks the albums of both its artists (a metadata-only
-    rewrite and a legacy folder-derived link mark nothing), and the next drain lists both copies as "Duplicate
-    files" with no rescan or version bump. Removing the link marks them again and the marker goes."""
+    rewrite marks nothing), and the next drain lists both copies as "Duplicate files" with no rescan or version
+    bump. Removing the link marks them again and the marker goes."""
     from music_app.services import problematic_index
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -173,14 +181,12 @@ def test_live_linking_two_artists_in_the_artist_family_marks_both_albums_so_thei
             select artists.name, albums.id, albums.artist_id, albums.library_id
             from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
         """).fetchall()}
-        band, side, other = albums["ДДТ"], albums["Шевчук и Ко"], albums["Другой"]
+        band, side = albums["ДДТ"], albums["Шевчук и Ко"]
         link = """
             insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
             values (%s, %s, %s, %s)
         """
         connection.execute("delete from library.problematic_index_dirty_albums")
-        connection.execute(link, (band["library_id"], band["artist_id"], other["artist_id"], "folder_derived_runtime"))
-        assert marked(connection) == set(), "the Gallery reads no legacy folder-derived link"
         connection.execute(link, (band["library_id"], side["artist_id"], band["artist_id"], "manual"))
         assert marked(connection) == {band["id"], side["id"]}
         marks_xid = "select album_id, marked_xid::text from library.problematic_index_dirty_albums order by album_id"
@@ -242,11 +248,11 @@ def test_live_a_family_link_change_in_a_save_marks_only_title_matches_at_product
                           for name in ("ДДТ", "Шевчук и Ко"))
             connection.execute("delete from library.problematic_index_dirty_albums")
             connection.commit()
-            # What the save's relation publication writes when a corrected artist joins a related folder.
+            # What the enrichment worker writes when an artist becomes family.
             connection.execute("""
                 insert into library.local_artist_family_links_current
-                  (library_id, artist_id, related_artist_id, source_family, source_ref)
-                values (%s, %s, %s, 'folder_derived_current_v11', 'relation_views.folder_related')
+                  (library_id, artist_id, related_artist_id, source_family)
+                values (%s, %s, %s, 'musicbrainz_family')
             """, (band["library_id"], side["artist_id"], band["artist_id"]))
             marked = {int(row["album_id"]) for row in connection.execute("""
                 select album_id from library.problematic_index_dirty_albums

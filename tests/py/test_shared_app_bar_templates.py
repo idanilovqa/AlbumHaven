@@ -193,19 +193,26 @@ def test_loose_tracks_is_a_side_panel_mode_with_its_own_collections_tree(render)
     toolbar = render().one(**{"class": "toolbar-right"})
     assert toolbar.find_all(**{"data-open-non-album-tracks": None}) == []
     # The follow-on's side panel (43c09cd6c, kept by the #159 merge): its view rail switches between the
-    # Artists tree and Custom Collections, whose tree (drawn by the client) holds Loose Tracks.
+    # Artists tree, Series (8c55010c1) and Custom Collections, whose tree (drawn by the client) holds Loose Tracks.
     rail = shell.one(**{"aria-label": "Library views"})
     modes = rail.find_all(**{"data-library-navigation-mode": None})
-    assert [mode.attrs["data-library-navigation-mode"] for mode in modes] == ["artists", "custom-collections"]
-    assert [mode.attrs["aria-pressed"] for mode in modes] == ["true", "false"]
+    assert [mode.attrs["data-library-navigation-mode"] for mode in modes] == [
+        "artists", "series", "custom-collections", "playlists", "album-tops",
+    ]
+    assert [mode.attrs["aria-pressed"] for mode in modes] == ["true", "false", "false", "false", "false"]
     artists = shell.one(id="sidebar-list")
     assert artists.attrs["data-navigation-tree"] == "artists"
     assert artists.find_all(**{"data-open-non-album-tracks": None}) == []
     compact = shell.one(id="shell-navigation-compact")
     buttons = compact.find_all("button")
     assert buttons[0].attrs["id"] == "artist-tree-navigation-button"
-    assert buttons[1].attrs["data-library-navigation-mode"] == "custom-collections"
-    assert "disabled" not in buttons[1].attrs
+    # The collapsed side bar marks the Artists view from the first paint, as the expanded view rail does.
+    assert [button.attrs.get("aria-pressed") for button in buttons[:5]] == ["true", "false", "false", "false", "false"]
+    assert ["is-active" in button.attrs["class"].split() for button in buttons[:5]] == [True, False, False, False, False]
+    assert [button.attrs["data-library-navigation-mode"] for button in buttons[1:]] == [
+        "series", "custom-collections", "playlists", "album-tops",
+    ]
+    assert not any("disabled" in button.attrs for button in buttons[1:])
 
 
 def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):
@@ -219,24 +226,16 @@ def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):
     album_types = shell.one(**{"data-anchored-surface": "album-types"})
     assert album_types.attrs["role"] == "group"
     assert album_types.attrs["aria-label"] == "Album types"
-    choices = album_types.find_all("button", **{"data-gallery-album-type": None})
-    assert [choice.attrs["data-gallery-album-type"] for choice in choices] == [
-        "studio", "ep", "live", "demo", "compilation", "single",
-    ]
-    selected = [choice.attrs["data-gallery-album-type"] for choice in choices if choice.attrs.get("aria-pressed") == "true"]
-    assert selected == ["studio", "ep", "compilation"]
-    choices_by_type = {choice.attrs["data-gallery-album-type"]: choice for choice in choices}
-    for release_type in ("studio", "ep", "live", "demo", "compilation", "single"):
-        assert "disabled" in choices_by_type[release_type].attrs
-        assert choices_by_type[release_type].attrs["aria-disabled"] == "true"
+    # The rows are made as the menu opens, from the types the page holds.
+    album_types.one(**{"data-gallery-album-type-list": None})
+    assert not album_types.find_all("button", **{"data-gallery-album-type": None})
     split_albums = album_types.one("button", **{"data-gallery-split-albums": "1"})
     assert "gallery-switch--tri" in split_albums.attrs["class"]
     assert split_albums.attrs["role"] == "slider"
     assert split_albums.attrs["aria-valuenow"] == "2"
     assert split_albums.attrs["aria-valuetext"] == "Show Split Albums"
     album_types.one("button", **{"data-open-non-album-tracks": "1"})
-    customize = album_types.one("button", **{"data-gallery-customize-preview": "1"})
-    assert "disabled" in customize.attrs or customize.attrs.get("aria-disabled") == "true"
+    assert "hidden" in album_types.one("button", **{"data-gallery-customize": "1"}).attrs, "only an artist's page has sections"
 
 
 @pytest.mark.parametrize("administrator", [False, True])
@@ -420,6 +419,36 @@ def test_account_detail_keeps_its_desktop_back_to_users(render):
     back = header.one("a", **{"data-settings-parent": None})
     assert back.attrs["href"] == "/admin/members"
     assert "page-gallery-bar__back--narrow-only" not in back.attrs["class"].split()
+
+
+def test_the_enhancement_tab_has_a_tile_per_key_and_the_other_paid_work_folded_like_the_rest(render):
+    keys = [{"provider": "claude", "label": "Claude key 1"}, {"provider": "openai", "label": "OpenAI key 1"}]
+    document = render("admin-server.html", ai_keys=keys)
+    tab = document.one("section", **{"data-album-research": None})
+    assert [tab.one("div", **{"data-ai-key": key["label"]}).attrs["data-usage-state"] for key in keys] == ["absent", "absent"]
+    # The alert keeps the hook its script finds it by: without it no failure of this tab was ever shown.
+    assert tab.one("section", **{"data-album-research-error": None}).attrs["role"] == "alert"
+    folds = tab.find_all("details")
+    assert len(folds) == 6 and all(fold.one("summary").attrs["class"] == "utility-section-heading" for fold in folds)
+    for group in ("unmatched", "extra_tracks", "doubtful_matches", "genres"):
+        for control in (tab.one("button", **{"data-ai-rest": group}), tab.one("button", **{"data-ai-run": f"again_{group}"}), tab.one("input", name=group)):
+            assert "disabled" in control.attrs and "checked" not in control.attrs, group
+    # Paid work with an approval of its own: a fold each, off and locked until the script knows it may be switched on.
+    other = document.one("section", **{"data-other-paid-work": None})
+    assert [fold.one("h3").text.strip() for fold in other.find_all("details")] == ["Cover checks", "Covers of other editions", "Title translations"]
+    for name, left, cost, rows in (
+        ("cover-checks", "Not checked yet", "Cost to check the rest", ["missing", "unsettled", "asked", "existing", "all"]),
+        ("edition-covers", "Not compared yet", "Cost to compare the rest", ["all"]),
+        ("title-translations", "Not translated yet", "Cost to translate the rest", ["all"]),
+    ):
+        work = other.one("div", **{f"data-{name}": None})
+        switch = work.one("input", **{f"data-{name}-switch": None})
+        assert "disabled" in switch.attrs and "checked" not in switch.attrs, name
+        assert work.one("section", **{f"data-{name}-error": None}).attrs["role"] == "alert"
+        assert "hidden" in work.one("p", **{f"data-{name}-why": None}).attrs and work.one("div", **{f"data-{name}-waiting": None})
+        assert [header.text.strip() for header in work.find_all("div", role="columnheader")] == ["Group", left, cost, "Numbers and cost"]
+        for row in rows:
+            assert all(work.find_all(tag, **{"data-paid-number": f"{row}:{column}"}) for tag, column in (("span", "left"), ("span", "cost"), ("small", "numbers"))), row
 
 
 def test_server_settings_compose_shared_radio_path_and_button_components(render):

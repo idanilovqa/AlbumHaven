@@ -287,8 +287,19 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/albumSourceOwnership.spec.js",
+      "case": "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
+      "area": "cover-providers",
+      "suite": "cover-providers",
+      "appEnvironment": {
+        "ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE": "2000"
+      }
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/albumTagRename.spec.js",
-      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -329,6 +340,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/albumTagRename.spec.js",
       "case": "FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumTagRename.spec.js",
+      "case": "FTC-TAGS-071 Edit Tags writes only the files still in the album",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -382,6 +401,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/albumTrackCredits.spec.js",
       "case": "FTC-ALBUM-TRACK-CREDITS-002 shows each normalized album-header artist once",
+      "area": "album-details",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+      "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
       "area": "album-details",
       "suite": "gallery-search-visual"
     },
@@ -639,6 +666,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+      "case": "FTC-MBID-065 joining an album into another by its Album name leaves one card at Save, in search, on the artist's page and in the tree, also after a reload",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/artistTreePersistence.spec.js",
       "case": "FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload",
       "area": "gallery-search",
@@ -805,6 +840,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/coverLookup.spec.js",
       "case": "FTC-COVERS-063 one Other art cover saves at once and reopens selected and stable, from Album Details and its notification",
+      "area": "cover-providers",
+      "suite": "cover-providers"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/coverLookup.spec.js",
+      "case": "FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view",
       "area": "cover-providers",
       "suite": "cover-providers"
     },
@@ -1088,7 +1131,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
-      "case": "FTC-TAGS-015 preserves the surrounding DDT gallery through five Ремиксы rerenders",
+      "case": "FTC-TAGS-015 preserves the surrounding DDT gallery through five \u0420\u0435\u043c\u0438\u043a\u0441\u044b rerenders",
       "area": "tag-edit",
       "suite": "gallery-search-visual"
     },
@@ -1136,7 +1179,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
-      "case": "FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Ремиксы2 in the chooser opens Cover Look Up of Ремиксы2",
+      "case": "FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing \u0420\u0435\u043c\u0438\u043a\u0441\u044b2 in the chooser opens Cover Look Up of \u0420\u0435\u043c\u0438\u043a\u0441\u044b2",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -1144,7 +1187,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
-      "case": "FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page",
+      "case": "FTC-TAGS-067 a lookup on the split album \u0420\u0435\u043c\u0438\u043a\u0441\u044b2, merged back, opens Cover Look Up of the merged \u0420\u0435\u043c\u0438\u043a\u0441\u044b from its notification on a fresh page",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -1152,7 +1195,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
-      "case": "FTC-TAGS-068 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы is chosen its notification opens Cover Look Up of Ремиксы again on the same and a fresh page, whose header opens Album Details of Ремиксы",
+      "case": "FTC-TAGS-068 after a split the chooser lists \u0420\u0435\u043c\u0438\u043a\u0441\u044b before \u0420\u0435\u043c\u0438\u043a\u0441\u044b2, and once \u0420\u0435\u043c\u0438\u043a\u0441\u044b is chosen its notification opens Cover Look Up of \u0420\u0435\u043c\u0438\u043a\u0441\u044b again on the same and a fresh page, whose header opens Album Details of \u0420\u0435\u043c\u0438\u043a\u0441\u044b",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -1160,7 +1203,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
-      "case": "FTC-TAGS-069 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы2 is chosen its notification opens Cover Look Up of Ремиксы2 again on the same and a fresh page, whose header opens Album Details of Ремиксы2",
+      "case": "FTC-TAGS-069 after a split the chooser lists \u0420\u0435\u043c\u0438\u043a\u0441\u044b before \u0420\u0435\u043c\u0438\u043a\u0441\u044b2, and once \u0420\u0435\u043c\u0438\u043a\u0441\u044b2 is chosen its notification opens Cover Look Up of \u0420\u0435\u043c\u0438\u043a\u0441\u044b2 again on the same and a fresh page, whose header opens Album Details of \u0420\u0435\u043c\u0438\u043a\u0441\u044b2",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -1168,7 +1211,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/ddtRemixesRepeatedSaves.spec.js",
-      "case": "FTC-TAGS-063 three Edit Tags saves in a row on the same Ремиксы tracks write year to Year, keep every title and leave no save unfinished",
+      "case": "FTC-TAGS-063 three Edit Tags saves in a row on the same \u0420\u0435\u043c\u0438\u043a\u0441\u044b tracks write year to Year, keep every title and leave no save unfinished",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -1307,6 +1350,22 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/quietLibraryPage.functional.spec.js",
+      "case": "FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+      "case": "FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/gallerySoundtrackDuration.spec.js",
       "case": "FTC-GALLERY-030 counts each Mulan soundtrack track once across artist credits",
       "area": "gallery-search",
@@ -1408,7 +1467,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
-      "case": "FTC-IAR-W13 offline, album details show 'Offline. Can't load the details, check your network or try again later' and an artist that cannot load shows 'Offline. Can't load <artist>, …' instead of loading forever",
+      "case": "FTC-IAR-W13 offline, album details show 'Offline. Can't load the details, check your network or try again later' and an artist that cannot load shows 'Offline. Can't load <artist>, \u2026' instead of loading forever",
       "area": "gallery-search",
       "suite": "gallery-search-visual"
     },
@@ -1442,6 +1501,15 @@
       "project": "functional",
       "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
       "case": "FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
+      "case": "FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy",
       "area": "gallery-search",
       "suite": "gallery-search-visual",
       "runnerExclusive": true
@@ -1766,7 +1834,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-      "case": "FTC-SEARCH-NAV-032 watcher sorts I’m with Her before IZZ without changing display names",
+      "case": "FTC-SEARCH-NAV-032 watcher sorts I\u2019m with Her before IZZ without changing display names",
       "area": "gallery-search",
       "suite": "gallery-search-visual"
     },
@@ -2220,6 +2288,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
+      "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/nonAlbumRarity.spec.js",
       "case": "FTC-TAGS-005 keeps a failed physical tag write visible and records it in Log History",
       "area": "tag-edit",
@@ -2485,6 +2561,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
       "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+      "area": "playback",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+      "case": "FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place",
       "area": "playback",
       "suite": "playback-utilities"
     },
@@ -2815,6 +2899,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/damagedAudioFiles.functional.spec.js",
+      "case": "FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/problematicCueSheetWithoutAlbum.functional.spec.js",
       "case": "FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library",
       "area": "problematic-files",
@@ -2865,14 +2957,6 @@
       "project": "functional",
       "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
       "case": "FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed",
-      "area": "problematic-files",
-      "suite": "playback-utilities"
-    },
-    {
-      "config": "playwright.config.js",
-      "project": "functional",
-      "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
-      "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
       "area": "problematic-files",
       "suite": "playback-utilities"
     },
@@ -2995,7 +3079,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/sameFolderFormatCopies.spec.js",
-      "case": "FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks shows one card with the Duplicate files marker, Files 1 · FLAC and Files 2 · MP3 tabs of one row per track each totalled once, and a Problematic Files entry",
+      "case": "FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks shows one card with the Duplicate files marker, Files 1 \u00b7 FLAC and Files 2 \u00b7 MP3 tabs of one row per track each totalled once, and a Problematic Files entry",
       "area": "album-details",
       "suite": "metadata-mutations"
     },
@@ -3243,6 +3327,46 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+      "case": "FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+      "case": "FTC-MBID-069 the open artist panel stays open at its \"i\", unscrolled and uncovered, while the side bar folds, the window shrinks and the layout becomes the phone layout and back",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+      "case": "FTC-MBID-073 an album's right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+      "case": "FTC-MBID-074 the gallery stands at the same album after the window has been as narrow as a phone and is wide again",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/galleryBehindOverlays.spec.js",
+      "case": "FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
       "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
       "area": "gallery-search",
       "suite": "gallery-search-visual"
@@ -3283,7 +3407,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/settingsIntegrations.functional.spec.js",
-      "case": "FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import",
+      "case": "FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help lead to an import that names a missing song",
       "area": "integrations",
       "suite": "playback-utilities"
     },
@@ -3432,6 +3556,14 @@
       "case": "FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide",
       "area": "gallery-search",
       "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/artistSectionsFromSearch.functional.spec.js",
+      "case": "FTC-SECTIONS-SEARCH-001 an artist reached through the search box has its section headings, Customize and its Boxset type",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
     },
     {
       "config": "playwright.config.js",
@@ -3593,6 +3725,586 @@
       "test": "tests/e2e/specs/nonAlbumRarity.spec.js",
       "case": "FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details",
       "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/untaggedFolders.functional.spec.js",
+      "case": "FTC-MBID-055 a whole folder of untagged songs is an album by the names of its folders and files, also each work of a cycle, which a release corrects and Undo brings back, a folder in doubt is an album once it is a certain or approved release, and one that is no release stays loose",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+      "case": "FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+      "case": "FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log History and leaves the original file untouched",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumOtherTitle.functional.spec.js",
+      "case": "FTC-MBID-068 / FTC-MBID-016 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval, as a completely different album artist does even on a perfect match: Write to files leaves both out of the files until then",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueWriteClearUndo.spec.js",
+      "case": "FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueFailedKind.spec.js",
+      "case": "FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueFilter.spec.js",
+      "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again, and so does a reload of the page",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueFilterLoose.spec.js",
+      "case": "FTC-MBID-072 the Edits Queue filter lists loose tracks' changes by their state in Grouped and Flat; To be written lists exactly the approved ones with the number Write to files shows; a search under a filter lists every change that qualifies, without the notice of a partial list",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumCorrected.functional.spec.js",
+      "case": "FTC-MBID-010 a certain match corrects an album's title, artist and year together, and Undo takes one of them back alone, for good; search finds an album by its corrected and by its tag title; a remix shows its own year after the original one, and a re-recording its own alone",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueSearch.spec.js",
+      "case": "FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/problematicDetailCover.functional.spec.js",
+      "case": "FTC-MBID-043 the cover in the detail of an album listed by a MusicBrainz label opens full size, and Escape returns to the open detail",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueSectionHeaders.spec.js",
+      "case": "FTC-UTIL-PROBLEMS-051 a section of the Edits Queue has its chevron left of its name, and closes and opens by mouse and keyboard without moving its header",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
+      "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+      "case": "FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+      "case": "FTC-GALLERY-HDR-002 on a phone artist and series headers keep one name line, move the actions beside the count when long and show no Family button on a series",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/genrePills.functional.spec.js",
+      "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"\u2026\" opening the rest over the page",
+      "area": "gallery",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/genrePills.functional.spec.js",
+      "case": "FTC-GENRE-PILLS-003 on a desktop Album Details shows six short genres whole on its header line, with no \"\u2026\"",
+      "area": "gallery",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/genrePills.functional.spec.js",
+      "case": "FTC-GENRE-PILLS-002 on a phone every card with genres shows one whole and clear of its other lines, also in a narrower window, and Album Details shows genres only under the cover",
+      "area": "gallery",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/spokenBits.functional.spec.js",
+      "case": "FTC-MBID-018 spoken bits tagged with their number alone show as [dialogue], and their files keep the number",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedOriginalScript.functional.spec.js",
+      "case": "FTC-MBID-017 a name and titles corrected to their original script keep their Latin forms beside them, and search finds the album by both",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+      "case": "FTC-MBID-037 a search marks the Album Details row that shows a corrected title, typed with and without its accents",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+      "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+      "case": "FTC-MBID-059 a guest only a correction names opens a gallery of its albums, and Undo leaves nothing of it",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/bandCover.functional.spec.js",
+      "case": "FTC-MBID-026 Album Details names the original band after a covered track's title, dimmed, and after no other title",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/bandCover.functional.spec.js",
+      "case": "FTC-MBID-027 a phone's Album Details page names the original band after a covered track's title, dimmed, and after no other title",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+      "case": "FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/soundLookups.spec.js",
+      "case": "FTC-MBID-058 a release found by the songs' sound waits in the Edits Queue, is the album's once approved, and MusicBrainz Info says where nothing or several were found",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-021 a flat album shows its release's named discs, each numbered from 1",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-022 a song tagged with a placeholder shows its release's title",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-023 guests stand under their song as \"feat.\" names of their own, and a guest in the library opens its gallery",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-024 abbreviated album titles are spelled out with their second part, and songs keep their own closing words",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-025 cards name the edition where the library holds two editions of an album",
+      "area": "gallery-search",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+      "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
+      "area": "gallery-search",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+      "case": "FTC-MBID-006 Album Details shows a Discogs-only album's release type and genres",
+      "area": "gallery-search",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+      "case": "FTC-MBID-007 the Gallery header shows a Discogs-only artist's country, top genre and Discogs page",
+      "area": "gallery-search",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+      "case": "FTC-MBID-008 a Discogs release's changes apply or wait in the Edits Queue exactly as MusicBrainz ones",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/selectableText.functional.spec.js",
+      "case": "FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-040 on a desktop a series chosen from a Loose Tracks page opens its gallery, and Back returns to the page",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-032 a series gallery lists its albums by year, then by their number in the series",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-050 a series larger than one page shows its full count at once, scrolls through to its last album with no card missing or twice, and a return from an album keeps the place",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesOneEdition.functional.spec.js",
+      "case": "FTC-MBID-062 a list shows one edition of a listed album, the one nearest to the original, and the other after its files left",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueRedo.spec.js",
+      "case": "FTC-MBID-051 an undone change is redone from the Edits Queue and, once cleared from there, from Problematic Files: the album shows its corrected titles again, Problematic Files loses the entry, and a rescan keeps them",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueShiftClick.spec.js",
+      "case": "FTC-MBID-052 a Shift-click across two kinds takes the changes the page has not read: Undo names their number, shows its progress and undoes each, and leaves a deselected change and one that came later as they are",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueJumps.spec.js",
+      "case": "FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still; a click on a heading, at the top and deep in the queue, opens or closes it in the next frame",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after the album's songs, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleven as its bonus disc: one card, the four under the card's own name, and Undo brings both cards back",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-047 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album's eleven songs, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-064 the album's first disc and its joined disc are headed by their MusicBrainz names in Album Details, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-070 two folders that are the two discs of one release are one album under its title, with both discs named, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and starts its MusicBrainz look up",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's card and of its page while no look up can run",
+      "area": "album-details",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "MUSICBRAINZ_ENRICHMENT_ENABLED": "0"
+      }
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+      "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+      "case": "FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+      "case": "FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line under it, and an undecided artist says how many share the name",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/filesMissing.functional.spec.js",
+      "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
+      "area": "problematic-files",
       "suite": "playback-utilities"
     }
   ]

@@ -1,9 +1,10 @@
 """Which album artists the stored Artist Family relates, for the duplicate rule.
 
 Owner, 2026-12-07: two albums of one release under related album artists (a band and its side project, a band
-and a member's solo name) can be one album copied twice. "Related" is the Gallery's Artist Family: a link in
-either direction in either store it reads (``local_artist_family_links_current`` and the manual
-``local_artist_family_links``), never the legacy folder-derived links it ignores, and never a name match.
+and a member's solo name) can be one album copied twice. "Related" is the Gallery's Artist Family: a link made
+by hand (``local_artist_family_links``), or one MusicBrainz or Discogs gives, which the enrichment worker keeps in
+``local_artist_family_links_current`` (0623), in either direction. Never a name match; the links an older version
+guessed from folders are gone (0624).
 """
 from __future__ import annotations
 
@@ -12,16 +13,15 @@ from dataclasses import dataclass
 from typing import Any
 
 _FAMILY_LINK_TABLES = ("library.local_artist_family_links_current", "library.local_artist_family_links")
-# artist_family_postgres._LEGACY_RELATIONSHIP_SOURCE: the Gallery reads no link of this source.
-_LEGACY_SOURCE = "folder_derived_runtime"
+# Links worked out from what MusicBrainz and Discogs say, by a card's source.
+DERIVED_SOURCES = {"musicbrainz": "musicbrainz_family", "discogs": "discogs_family"}
 
 
 def family_related_artist_ids_sql(artist_id: str) -> str:
     """The artists linked to ``artist_id`` (an SQL expression), one ``artist_id`` column. Each arm is one lookup
     on the stores' (artist_id) or (related_artist_id) index, so the rows follow that artist's family."""
     return "\n            union\n            ".join(
-        f"select links.{other} as artist_id from {table} links where links.{own} = {artist_id} "
-        f"and links.source_family <> '{_LEGACY_SOURCE}'"
+        f"select links.{other} as artist_id from {table} links where links.{own} = {artist_id}"
         for table in _FAMILY_LINK_TABLES
         for own, other in (("artist_id", "related_artist_id"), ("related_artist_id", "artist_id"))
     )
@@ -123,7 +123,7 @@ def load_album_artist_family(connection: Any, album_ids: Iterable[int]) -> Album
 
 _LIBRARY_LINKS_SQL = "\n    union all\n    ".join(
     f"select links.artist_id, links.related_artist_id from {table} links "
-    f"where links.library_id = %(library_id)s and links.source_family <> '{_LEGACY_SOURCE}'"
+    f"where links.library_id = %(library_id)s"
     for table in _FAMILY_LINK_TABLES
 )
 

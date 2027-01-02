@@ -40,10 +40,67 @@ function utilityState(items = []) {
       activeTab: 'problematic-files', problematicFiles: items, loaded: false, loading: false, loadPromise: null,
       detailLoadPromises: {}, selectedProblematicKey: '',
       problematicDiagnostics: { summaryLoad: null, detailLoads: {}, lastDetailLoad: null },
-      localPlaylistImport: { selectedFile: null, analyzeBusy: false, error: '', lastAnalysis: null },
     },
   };
 }
+
+test('Edit Tags: a new Album typed over a joined album is not written to its bonus files; one given to bonus songs only is', () => {
+  const context = loadUtilityLoaders({ fetch: async () => ({}) }, utilityState());
+  const track = (folder, number, albumTag) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    album: albumTag, track_number: number });
+  const own = [track('own', 1, 'Quiet Engines'), track('own', 2, 'Quiet Engines')];
+  const bonus = [track('bonus', 1, 'Bonus EP'), track('bonus', 2, 'Bonus EP')];
+  const album = { name: 'Quiet Engines', track_rows: bonus.map((item) => ({ path: item.path, joined_bonus: true })) };
+  const typed = (tracks, fields) => Object.fromEntries(tracks.map((item) => (
+    [item.path, { ...context.getTrackTagInitialValues(item, album), ...fields }])));
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+
+  // Every listed song selected and the album renamed: only the album's own files take the title.
+  let updates = context.buildChangedTagEditorUpdates(album, [...own, ...bonus], typed([...own, ...bonus], { album: 'Quiet Engines II' }));
+  assert.deepEqual(plain(updates), { [own[0].path]: { album: 'Quiet Engines II' }, [own[1].path]: { album: 'Quiet Engines II' } });
+
+  // Another field typed with it still reaches the bonus files.
+  updates = context.buildChangedTagEditorUpdates(album, [...own, ...bonus],
+    typed([...own, ...bonus], { album: 'Quiet Engines II', year: '2019' }));
+  assert.deepEqual(plain(updates[bonus[0].path]), { year: '2019' });
+  assert.deepEqual(plain(updates[own[0].path]), { album: 'Quiet Engines II', year: '2019' });
+
+  // The bonus songs alone given an Album: the user's own move, written.
+  updates = context.buildChangedTagEditorUpdates(album, [...own, ...bonus],
+    { ...typed(own, {}), ...typed(bonus, { album: 'Quiet Engines' }) });
+  assert.deepEqual(plain(updates), { [bonus[0].path]: { album: 'Quiet Engines' }, [bonus[1].path]: { album: 'Quiet Engines' } });
+
+  // An Edition typed over the album: a disc with a name of its own keeps its own, one without takes it.
+  const named = { ...album, track_rows: album.track_rows.map((row) => ({ ...row, named_disc: true })) };
+  const everySong = [...own, ...bonus];
+  updates = context.buildChangedTagEditorUpdates(named, everySong, typed(everySong, { edition: 'Deluxe Edition', year: '2019' }));
+  assert.deepEqual(plain(updates[bonus[0].path]), { year: '2019' });
+  assert.deepEqual(plain(updates[own[0].path]), { edition: 'Deluxe Edition', year: '2019' });
+  updates = context.buildChangedTagEditorUpdates(album, everySong, typed(everySong, { edition: 'Deluxe Edition' }));
+  assert.deepEqual(plain(updates[bonus[0].path]), { edition: 'Deluxe Edition' });
+  updates = context.buildChangedTagEditorUpdates(named, everySong, { ...typed(own, {}), ...typed(bonus, { edition: 'Live' }) });
+  assert.deepEqual(Object.keys(updates), bonus.map((item) => item.path));
+
+  // An album without joined songs is saved as before.
+  updates = context.buildChangedTagEditorUpdates({ name: 'Quiet Engines' }, own, typed(own, { album: 'Renamed' }));
+  assert.deepEqual(Object.keys(updates), own.map((item) => item.path));
+});
+
+test('the offline copy drops a fetched cover only when one was downloaded', async () => {
+  for (const downloaded of [1, 0]) {
+    const dropped = [];
+    const capture = createRequestCapture(() => jsonResponse({
+      ok: true, downloaded_count: downloaded, updated_albums: [{ cover_ref: 'cover-jpg' }],
+    }));
+    const context = loadUtilityLoaders(capture, utilityState(), {
+      console: { log() {}, error() {} },
+      markAlbumCoverRefsFresh() {}, applyUpdatedAlbumsToCurrentView() {}, updateTrackModalIfStillShowingAlbum() {},
+    });
+    context.window.AlbumHavenAppCopy = { forgetCovers: references => dropped.push([...references]) };
+    await context.fetchCoverForAlbum({ name: 'Album' }, { refreshProblematicFiles: false });
+    assert.deepEqual(dropped, downloaded ? [['cover-jpg']] : []);
+  }
+});
 
 test('request capture: Problematic Files loads one bounded page and one complete summary', async () => {
   // The list is paged (BUGFIX-14): an open reads one page and never the complete list. The test keeps its
@@ -109,34 +166,6 @@ test('Problematic Files summary and detail repeat a pending answer from a cold s
   assert.deepEqual(capture.urls(), [
     '/utilities/problematic-files?limit=50', '/utilities/problematic-files?limit=50', detailUrl, detailUrl,
   ], 'each pending answer repeats the same request once');
-});
-
-test('request capture: local playlist analysis posts once to the advertised analysis route', async () => {
-  const id = 'js:runtime/utility-loaders-and-cover-lookup.js#runLocalPlaylistImportAnalysis';
-  const integration = { key: 'local_playlist_import', analyze_route: '/utilities/imports/local-playlists/analyze' };
-  await measureInteractionContract(id, {
-    setup(clicks) {
-      const session = { clicks, capture: createRequestCapture(() => jsonResponse({ ok: true, analysis: { status: { key: 'preview_contract_ready' } } })) };
-      const state = utilityState();
-      state.utility.localPlaylistImport.selectedFile = { name: 'mix.m3u8' };
-      session.context = loadUtilityLoaders(session.capture, state, { getSelectedUtilityIntegration: () => session.integration });
-      return session;
-    },
-    async act(session) {
-      const { capture, clicks, context } = session;
-      const before = capture.requests.length;
-      const clickMany = () => Promise.all(Array.from({ length: clicks }, () => context.runLocalPlaylistImportAnalysis()));
-      session.integration = integration;
-      await clickMany();
-      session.integration = null;
-      await clickMany();
-      const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));
-      assert.deepEqual(requests, [
-        { url: '/utilities/imports/local-playlists/analyze', method: 'POST' }, { url: '/utilities/imports/local-playlists/analyze', method: 'POST' },
-      ]);
-      return { requests };
-    },
-  });
 });
 
 test('request capture: closing Settings resumes a deferred view on its own endpoint, once', async () => {

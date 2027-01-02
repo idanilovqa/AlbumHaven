@@ -14,11 +14,16 @@ from music_app.services.cover_provider_candidates import PROVIDER_LOOKUP_GROUPS
 
 UTILITY_TAB_ACTIONS = MappingProxyType({
     "problematic-files": "library.problems.read",
+    # MusicBrainz corrections and lookups waiting for the library owner (Delivery 2, S4).
+    "edits-queue": "library.metadata_matches.review",
     "rules": "library.rules.read",
     "loops": "library.loops.read",
     "log-history": "library.logs.read",
     "integrations": "integration.settings.read",
     "appearance": "account.self.appearance.read",
+    # What the library could add to MusicBrainz (Delivery 8). Last: Settings opens on an account's first tab, and
+    # everyone has this one.
+    "contributions": "library.musicbrainz_contributions.manage",
 })
 ACTION_SELECTORS = MappingProxyType({
     "library.media.read": (
@@ -35,7 +40,8 @@ ACTION_SELECTORS = MappingProxyType({
     "library.inventory.manage": ("[data-remove-missing-album]",),
     # Readable file paths in track tables are owner-only; the server also omits loose-track display paths.
     "library.paths.read": ('.album-track-table [data-cdt-column="path"]',),
-    "library.files.move": (
+    # The older album move tool stays unavailable (capabilities.UNAVAILABLE_ACTIONS).
+    "library.albums.move": (
         "[data-move-problematic-album]",
         '[data-album-card-action="move_to_library"]', '[data-album-card-action="move_to_hoard"]',
     ),
@@ -44,6 +50,8 @@ ACTION_SELECTORS = MappingProxyType({
         "[data-open-problematic-album-folder]",
         '[data-album-card-action="open-explorer"]',
     ),
+    # The album's MusicBrainz identity, on its card's menu and on its page (it needs no look up to run).
+    "library.album_identity.edit": ('[data-album-card-action="musicbrainz-album-info"]',),
     "library.versions.manage": (
         '[data-album-card-action="mark-version"]',
         "#version-picker-modal", '[data-save-version-picker="1"]',
@@ -66,6 +74,10 @@ ACTION_SELECTORS = MappingProxyType({
     "library.covers.link": ("[data-add-cover-lookup-remote]",),
     "library.covers.fetch": ("[data-fetch-problematic-cover]", '[data-status-action="fetch-covers"]'),
     "library.covers.fetch.cancel": ('[data-status-action="cancel-cover-scan"]',),
+    "library.musicbrainz_contributions.manage": ("[data-contribute]",),
+    "library.artist_subsections.manage": (
+        "[data-gallery-customize]", "[data-gallery-fix-types]", "[data-choose-album-type]",
+    ),
     "library.rules.manage": ("[data-revert-problem-ignore]",),
     "accounts.read": ('a[href="/admin/members"]',),
 })
@@ -74,6 +86,12 @@ UI_ACTIONS = tuple(sorted({
     *(action for actions in CAPABILITY_ACTIONS.values() for action in actions),
     # Ratings and Love stay visible without these; the page only stops offering the change.
     "library.album_preferences.manage", "library.track_preferences.manage",
+    # The side bar's lists: the page offers New, Edit and Import only where these are allowed.
+    "library.playlists.create", "library.playlists.manage", "library.playlists.items.manage",
+    "library.album_tops.create", "library.album_tops.manage", "library.album_tops.items.manage",
+    "integration.local_playlists.analyze",
+    # The Edits Queue offers "Choose folder" beside a move only where the folders may be browsed.
+    "library.filesystem.browse",
 }))
 
 

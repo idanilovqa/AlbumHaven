@@ -245,5 +245,22 @@ def test_live_the_committed_read_is_the_timeout_and_one_statement(watcher_repair
         folds = _committed(fixture, stray["paths"])
 
     assert len(folds) == 1
-    # The timeout (no result set), then the decision answering only the album that folds.
+    # The timeout, then the decision answering only the album that folds.
     assert len(statements) == 2 and statements[1] == 1, statements
+
+
+def test_live_the_committed_read_says_where_its_time_went(watcher_repair_inventory):
+    """A check that took long explains itself: waiting for a connection, a first short statement, the server
+    planning the check, or running it. The same for a save that folds nothing."""
+    from music_app.services.edit_tag_timings import collect_persistence_stages
+
+    fixture = watcher_repair_inventory
+    _several_sources(fixture)
+    _refresh_every_album(fixture)
+    albums = _albums(fixture)
+    for album in albums.values():
+        with collect_persistence_stages() as stages:
+            folds = _committed(fixture, album["paths"])
+        assert list(stages) == ["connection", "first_statement", "planning", "execution"]
+        assert all(took >= 0 for took in stages.values()) and stages["planning"] > 0, stages
+        assert frozenset(album["paths"]) in folds or album["owner"] is None

@@ -1319,6 +1319,24 @@ def test_force_scan_preserves_persisted_album_compilation_classification(
     assert updated_file_cache[str(track_path)]["is_compilation"] is False
 
 
+def test_a_full_scan_reading_a_file_again_keeps_the_album_the_app_filled(tmp_path, monkeypatch):
+    path = tmp_path / "songs" / "Harbour Glass.mp3"
+    path.parent.mkdir()
+    path.write_bytes(b"changed")
+    tags = {"path": str(path), "title": "Harbour Glass", "album": "Salt Roads", "artist": "Copper Tide",
+            "album_artist": "Copper Tide", "track_number": 3, "disc_number": 1, "duration_seconds": 200, "mtime": 0.0,
+            "size": 0, "cover_path": None, "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION}
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda read: {
+        **tags, "mtime": read.stat().st_mtime, "size": read.stat().st_size})
+    monkeypatch.setattr(library_indexing, "find_cover_for_track_folder", lambda *_args, **_kwargs: None)
+
+    entries, _ = library_indexing.scan_library_file_cache(
+        {"file_cache": {str(path): {**tags, "kept_loose_album": "Salt Roads"}}}, roots=[tmp_path],
+        supported_extensions={".mp3"}, image_extensions={".jpg"}, exception_overrides={}, use_existing_cache=False)
+
+    assert library_indexing.build_albums_from_file_cache(entries) == []
+
+
 def test_cached_album_classification_cannot_mask_unread_physical_compilation_tag(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from mutagen.id3 import TCMP
@@ -1399,13 +1417,13 @@ def test_large_album_projection_has_exact_yield_cadence_without_changing_output_
             "cover_path": None,
         }
 
-    sleeps = []
-    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
+    pauses = []
+    monkeypatch.setattr(library.foreground_requests, "pause", lambda *_limit: pauses.append(1) or 0.0)
     albums = library.build_albums_from_file_cache(file_cache)
 
-    # Every 250 items of each whole-build pass, the grouping, bucket, classification and duplicate passes too
-    # (measured 2026-12-02: a gallery read waited seconds behind an 11 s pass without a pause).
-    assert sleeps == [0] * 96
+    # Every 100 files or 10 albums of each whole-build pass, the grouping, bucket, classification and duplicate
+    # passes too: a gallery read waited seconds behind an 11 s pass without a pause.
+    assert len(pauses) == 715
     assert len(albums) == 1000
     assert [album.name for album in albums[:3]] == ["Album 0000", "Album 0001", "Album 0002"]
     assert [track.title for track in albums[0].tracks] == ["Track 1", "Track 2", "Track 3"]
@@ -1423,13 +1441,13 @@ def test_album_projection_yields_zero_times_below_large_build_threshold(monkeypa
         }
         for index in range(999)
     }
-    sleeps = []
-    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
+    pauses = []
+    monkeypatch.setattr(library.foreground_requests, "pause", lambda *_limit: pauses.append(1) or 0.0)
 
     albums = library.build_albums_from_file_cache(file_cache)
 
     assert len(albums) == 999
-    assert sleeps == []
+    assert pauses == []
 
 
 def test_filtered_large_projection_still_yields_by_source_input_cadence(monkeypatch):
@@ -1444,13 +1462,13 @@ def test_filtered_large_projection_still_yields_by_source_input_cadence(monkeypa
             "title": f"Track {index}",
             "exception_type": "non_album" if index % 2 == 0 else "",
         }
-    sleeps = []
-    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
+    pauses = []
+    monkeypatch.setattr(library.foreground_requests, "pause", lambda *_limit: pauses.append(1) or 0.0)
 
     albums = library.build_albums_from_file_cache(file_cache)
 
     assert albums == []
-    assert sleeps == [0] * 24
+    assert len(pauses) == 54
 
 
 def test_scan_library_file_cache_bounds_projection_rebuilds_and_keeps_exact_final_state(
@@ -2028,6 +2046,48 @@ def test_discover_cue_sources_rejects_uncontained_missing_and_unsupported_media(
     assert str(tmp_path) not in " ".join(candidate.program.problems)
 
 
+_RENAMED_SHEET = (
+    'PERFORMER "Sheet Artist"\nTITLE "Sheet Album"\nFILE "{name}" WAVE\n'
+    '  TRACK 01 AUDIO\n    TITLE "First"\n    INDEX 01 00:00:00\n'
+    '  TRACK 02 AUDIO\n    TITLE "Second"\n    INDEX 01 00:10:00\n'
+)
+
+
+@pytest.mark.parametrize("sheet_name", ["Concert.cue", "Concert.flac.cue"])
+def test_a_sheet_whose_file_line_names_no_file_plays_the_folders_one_image(tmp_path, sheet_name):
+    # A CUE sheet always wins: an image renamed after its sheet was written still plays as the sheet's tracks.
+    from music_app.services.library_indexing import discover_cue_sources
+
+    image = tmp_path / "Concert.flac"
+    image.write_bytes(b"synthetic audio")
+    sheet = tmp_path / sheet_name
+    sheet.write_text(_RENAMED_SHEET.format(name="Concert.by.uploader.flac"), encoding="utf-8")
+    (tmp_path / "rip.log").write_text("log", encoding="utf-8")
+
+    [candidate] = discover_cue_sources(tmp_path, [sheet], metadata_by_path={str(image): {"duration_seconds": 20}},
+                                       supported_extensions={".flac"})
+
+    assert candidate.media_paths == (image.resolve(),)
+    assert candidate.program.problems == ()
+    assert candidate.program.files == ("Concert.flac",)
+    assert [(track.source_ref, track.start_frame, track.end_frame) for track in candidate.program.tracks] == [
+        ("Concert.flac", 0, 750), ("Concert.flac", 750, 1500)]
+
+
+def test_a_sheet_whose_file_line_names_no_file_never_guesses_between_two_images(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    for name in ("Concert.flac", "Encore.flac"):
+        (tmp_path / name).write_bytes(b"synthetic audio")
+    sheet = tmp_path / "Concert.cue"
+    sheet.write_text(_RENAMED_SHEET.format(name="Concert.by.uploader.flac"), encoding="utf-8")
+
+    [candidate] = discover_cue_sources(tmp_path, [sheet], supported_extensions={".flac"})
+
+    assert candidate.media_paths == ()
+    assert any("missing" in problem.lower() for problem in candidate.program.problems)
+
+
 def test_discover_cue_sources_reads_embedded_text_from_existing_metadata(tmp_path):
     from music_app.services.library_indexing import discover_cue_sources
 
@@ -2046,6 +2106,48 @@ def test_discover_cue_sources_reads_embedded_text_from_existing_metadata(tmp_pat
     assert candidate.source_identity == "image.flac#embedded-cue"
     assert candidate.source_bytes == text.encode("utf-8")
     assert candidate.media_paths == (audio.resolve(),)
+
+
+_EMBEDDED_SHEET = (
+    'TITLE "Tagged Album"\nFILE "Concert.iso.wv" WAVE\n'
+    '  TRACK 01 AUDIO\n    TITLE "Tagged First"\n    INDEX 01 00:01:00\n'
+    '  TRACK 02 AUDIO\n    TITLE "Tagged Second"\n    INDEX 01 00:10:00\n'
+)
+
+
+@pytest.mark.parametrize("passed", ["sheet and image", "image only"])
+def test_an_external_sheet_wins_over_the_images_embedded_sheet(tmp_path, passed):
+    # One image, two sheets: its folder's .cue and a cuesheet in its own tags. The album shows one track set,
+    # the external sheet's; the embedded one is never a candidate, whichever paths the pass reads.
+    from music_app.services.library_indexing import discover_cue_sources
+
+    image = tmp_path / "Concert.iso.wv"
+    image.write_bytes(b"synthetic audio")
+    sheet = tmp_path / "Concert.cue"
+    sheet.write_text(_RENAMED_SHEET.format(name="Concert.iso.wv"), encoding="utf-8")
+    metadata = {str(image): {"duration_seconds": 20, "embedded_cue": _EMBEDDED_SHEET}}
+
+    found = discover_cue_sources(tmp_path, [sheet, image] if passed == "sheet and image" else [image],
+                                 metadata_by_path=metadata, supported_extensions={".wv"})
+
+    assert [(item.source_kind, item.source_identity) for item in found] == (
+        [("external", "Concert.cue")] if passed == "sheet and image" else [])
+
+
+def test_an_embedded_sheet_plays_its_image_when_no_external_sheet_does(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    image = tmp_path / "Concert.iso.wv"
+    image.write_bytes(b"synthetic audio")
+    (tmp_path / "Other.cue").write_text(_RENAMED_SHEET.format(name="Other.flac"), encoding="utf-8")
+    (tmp_path / "Other.flac").write_bytes(b"synthetic audio")
+
+    [candidate] = discover_cue_sources(
+        tmp_path, [image], metadata_by_path={str(image): {"duration_seconds": 20, "embedded_cue": _EMBEDDED_SHEET}},
+        supported_extensions={".wv", ".flac"})
+
+    assert (candidate.source_kind, [track.title for track in candidate.program.tracks]) == (
+        "embedded", ["Tagged First", "Tagged Second"])
 
 
 def test_discover_cue_sources_reports_non_audio_program_without_media_projection(tmp_path):
@@ -2382,3 +2484,85 @@ def test_quick_scan_rereads_an_untagged_image_its_folders_cue_sheet_names(tmp_pa
     assert set().union(*reports) == {str(image)}
     assert updated[str(image)]["album_artist"] == "Album Haven Synthetic Test"
     assert updated[str(image)]["album"] == "Four Tone CUE Boundary Fixture"
+
+
+def _front_scan_album(tmp_path):
+    folder = tmp_path / "Example Band - Harbour Lights"
+    (folder / "Scans").mkdir(parents=True)
+    front = folder / "Scans" / "front.png"
+    Image.new("RGB", (600, 600), "red").save(front)
+    return folder, front
+
+
+def _resolve_cover(entry, folder):
+    enriched = library_indexing.enrich_library_file_entry(
+        entry, path=folder / "01.mp3", root_definition={"id": "root", "category": "main"}, image_extensions={".png"},
+    )
+    return enriched["cover_path"], enriched["local_cover_width"]
+
+
+@pytest.mark.parametrize("choice, replaced", [
+    ({}, True), ({"cover_selection_origin": "automatic"}, True),
+    ({"cover_selection_origin": "user"}, False), ({"cover_selection_provenance": "explicit"}, False),
+])
+def test_a_later_picture_in_the_album_folder_replaces_the_front_scan_unless_it_was_chosen(tmp_path, choice, replaced):
+    folder, front = _front_scan_album(tmp_path)
+    assert _resolve_cover({}, folder) == (str(front), 600)
+    entry = {"cover_path": str(front), **choice}
+    assert _resolve_cover(entry, folder) == (str(front), 600)
+    Image.new("RGB", (400, 400), "blue").save(folder / "cover.png")
+    assert _resolve_cover(entry, folder) == ((str(folder / "cover.png"), 400) if replaced else (str(front), 600))
+
+
+def test_a_scan_in_use_is_not_dropped_or_changed_for_another_scan(tmp_path):
+    folder, front = _front_scan_album(tmp_path)
+    booklet = front.with_name("booklet.png")
+    Image.new("RGB", (500, 500), "red").save(booklet)
+    assert _resolve_cover({"cover_path": str(booklet)}, folder) == (str(booklet), 500)
+    front.unlink()
+    assert _resolve_cover({"cover_path": str(booklet)}, folder) == (str(booklet), 500)
+    booklet.unlink()
+    assert _resolve_cover({"cover_path": str(booklet)}, folder) == (None, None)
+
+
+@pytest.mark.parametrize("origin, replaced", [("automatic", True), ("user", False)])
+def test_a_reread_song_takes_the_later_picture_over_an_automatic_front_scan(tmp_path, monkeypatch, origin, replaced):
+    folder, front = _front_scan_album(tmp_path)
+    song = folder / "01.mp3"
+    song.write_bytes(b"song")
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
+        "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "album": "Harbour Lights",
+        "album_artist": "Example Band", "artist": "Example Band", "title": "One", "cover_path": None,
+    })
+
+    def scan(entry):
+        updated, _ = library_indexing.scan_library_file_cache(
+            {"file_cache": {str(song): entry}}, roots=[folder], supported_extensions={".mp3"},
+            image_extensions={".png"}, exception_overrides={}, use_existing_cache=False,
+        )
+        return updated[str(song)]
+
+    entry = scan({})
+    assert (entry["cover_path"], entry["local_cover_width"]) == (str(front), 600)
+    entry["cover_selection_origin"] = origin
+    assert scan(entry)["cover_path"] == str(front)
+    Image.new("RGB", (400, 400), "blue").save(folder / "cover.png")
+    later = scan(entry)
+    assert later["cover_selection_origin"] == origin
+    assert (later["cover_path"], later["local_cover_width"]) == (
+        (str(folder / "cover.png"), 400) if replaced else (str(front), 600)
+    )
+
+
+def test_one_front_scan_is_no_cover_for_several_albums_of_a_folder(tmp_path, monkeypatch):
+    folder, _front = _front_scan_album(tmp_path)
+    for name in ("first", "second"):
+        (folder / f"{name}.mp3").write_bytes(b"song")
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
+        "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "album": f"{path.stem} album",
+        "album_artist": f"{path.stem} band", "artist": f"{path.stem} band", "title": path.stem,
+    })
+    updated, _ = library_indexing.scan_library_file_cache(
+        {}, roots=[folder], supported_extensions={".mp3"}, image_extensions={".png"}, exception_overrides={},
+    )
+    assert [entry["cover_path"] for entry in updated.values()] == [None, None]

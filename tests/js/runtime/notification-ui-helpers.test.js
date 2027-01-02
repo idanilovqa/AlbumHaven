@@ -285,6 +285,45 @@ test('notification lanes inspect and observe only the header, player, and visibl
   assert.equal(listeners.size, 0);
 });
 
+test('an AI notice pops up once as information, in local time, and stays in the panel while it holds', async () => {
+  const { context, toasts, requests } = createContext();
+  const configurations = [];
+  let drawn = 0;
+  context.buildOnPageAlertHtml = config => { configurations.push(config); return `<section>${config.message}</section>`; };
+  context.renderCoverLookupDrawer = () => { drawn += 1; };
+  const notice = { key: 'capped:2026-12', title: 'Claude limit reached', seen: false, raised_at: '2026-12-20T12:00:00+00:00',
+    message: 'Claude has reached this month\'s limit. It resets on 2027-01-01 12:00 UTC. 312 album searches will continue then.' };
+
+  context.syncAiNotices({ ai_notices: [notice] });
+  context.syncAiNotices({ ai_notices: [notice] });
+  context.syncAiNotices({ scan_in_progress: true });
+  assert.equal(toasts.length, 1);
+  assert.equal(configurations[0].severity, 'info');
+  assert.equal(configurations[0].role, 'status');
+  assert.match(configurations[0].message, /It resets on .+ at .+\. 312 album searches will continue then\.$/);
+  assert.doesNotMatch(configurations[0].message, /UTC/);
+  assert.equal(drawn, 1);
+  assert.deepEqual(requests.map(({ url, body }) => [url, body]), [['/admin/server/ai-notices/seen', '{"key":"capped:2026-12"}']]);
+
+  toasts[0].click({ target: { closest: selector => selector === '[data-ai-notice-dismiss]' } });
+  assert.equal(toasts.length, 0);
+  context.syncAiNotices({ ai_notices: [{ ...notice, seen: true }] });
+  assert.equal(toasts.length, 0);
+  assert.match(context.getAiNoticeCardsHtml(), /312 album searches/);
+  assert.equal(context.getAiNoticeCount(), 1);
+  context.syncAiNotices({ ai_notices: [] });
+  assert.equal(context.getAiNoticeCardsHtml(), '');
+
+  // The same key in trouble again is told again; a notice another page showed already is not.
+  context.syncAiNotices({ ai_notices: [{ ...notice, key: 'key_refused:claude:1', seen: true }] });
+  assert.equal(toasts.length, 0);
+  context.syncAiNotices({ ai_notices: [{ ...notice, raised_at: '2026-12-28T12:00:00+00:00' }] });
+  assert.equal(toasts.length, 1);
+  // Once the trouble is over its pop-up goes too.
+  context.syncAiNotices({ ai_notices: [] });
+  assert.equal(toasts.length, 0);
+});
+
 test('watcher warning uses one shared global alert, survives partial status, and clears on recovery', async () => {
   const { context, toasts } = createContext();
   const configurations = [];
@@ -541,11 +580,11 @@ test('global toast layer stays noninteractive and above every other runtime CSS 
 
 test('managed cover-start assertion proves center-point stacking above the active overlay', () => {
   assert.match(
-    coverLookupActionsSource,
+    coverLookupPomSource,
     /elementFromPoint\([\s\S]*underlyingStackingZIndex[\s\S]*topmostAtCenter/u,
   );
   assert.match(
-    coverLookupActionsSource,
+    coverLookupPomSource,
     /pointerEvents:\s*toastLayerStyle\.pointerEvents/u,
   );
   assert.match(
@@ -561,16 +600,16 @@ test('managed cover-start assertion proves center-point stacking above the activ
 test('managed cover-start assertion waits for settled toast geometry and preserves modal geometry', () => {
   assert.match(
     coverLookupPomSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*querySelector\('\.on-page-alert__message'\)[\s\S]*toastText/u,
+    /observeStartedToastEntrance[\s\S]*querySelector\('\.on-page-alert__message'\)[\s\S]*=== 'Cover search started\.'/u,
     'toast identity must come from the message node because shared notification actions add container text',
   );
   assert.match(
     coverLookupPomSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*classList\.contains\('is-visible'\)[\s\S]*opacity[\s\S]*getAnimations/u,
+    /observeStartedToastEntrance[\s\S]*classList\.contains\('is-visible'\)[\s\S]*opacity[\s\S]*getAnimations/u,
   );
   assert.match(
     coverLookupPomSource,
-    /requestAnimationFrame[\s\S]*transformStable/u,
+    /leaving && readings\.length >= 3[\s\S]*readings\.push\(readFrame\(startedToast[\s\S]*requestAnimationFrame/u,
   );
   assert.match(
     coverLookupPomSource,
@@ -578,12 +617,12 @@ test('managed cover-start assertion waits for settled toast geometry and preserv
   );
   assert.match(
     coverLookupActionsSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*toastOcclusionTargets[\s\S]*rectanglesIntersect/u,
+    /const \{ readings \} = entrance;[\s\S]*transformStable[\s\S]*readings\.some\([\s\S]*rectanglesIntersect/u,
   );
   assert.match(
     coverLookupActionsSource,
-    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?const finalVisualState = await this\.coverLookup\s*\.waitForCoverLookupStartedToastFinalState\(\{ timeout \}\);\s*await expect\(this\.coverLookup\.coverLookupStartedToast\)\.toBeVisible\(\{ timeout \}\);[\s\S]*?await expect\(this\.coverLookup\.searchProgress\)\.toBeVisible/u,
-    'finite-lived toast geometry must be captured before slower provider progress assertions',
+    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?expect\(readings\.every\(\(\{ toastShown[\s\S]*?message[\s\S]*?expect\(whileRunning\.every\(\(\{ progressShown/u,
+    'every toast reading comes from the frames it was shown in: the toast may be gone once the search answered',
   );
   assert.match(
     coverLookupSpecSource,

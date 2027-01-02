@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from threading import Lock
 
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -12,9 +13,7 @@ from threading import Event, Thread
 from time import perf_counter, sleep
 from typing import Any
 
-from music_app.services.artist_family_postgres import (
-    replace_artist_family_projection_in_transaction,
-)
+from music_app.services import foreground_requests
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL,
@@ -41,7 +40,7 @@ _COOPERATIVE_YIELD_INTERVAL = 256
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
 # Whole-projection staleness that no journal replay can repair: the published readiness is gone or came from an
 # older builder. Start-up rebuilds it once in the background, with progress; meanwhile requests serve the stored rows
-# for grouping but no family (FTC-GALLERY-STARTUP-005Q).
+# (FTC-GALLERY-STARTUP-005Q).
 UNPUBLISHED_PROJECTION_REASONS = frozenset({"missing_readiness_metadata", "builder_version_changed"})
 # Reading, fingerprinting, building and publishing the whole library's relations.
 FULL_BUILD_STEPS = 4
@@ -114,13 +113,10 @@ def relation_projection_structure_complete(relation_views: object) -> bool:
     required_mappings = (
         "alias_to_canonical",
         "canonical_to_aliases",
-        "family_to_artists",
-        "folder_related",
     )
     required_lists = (
         "artists",
         "artists_sidebar",
-        "sidebar_families",
     )
     return all(isinstance(relation_views.get(key), Mapping) for key in required_mappings) and all(
         isinstance(relation_views.get(key), list) for key in required_lists
@@ -129,22 +125,6 @@ def relation_projection_structure_complete(relation_views: object) -> bool:
 
 class TargetedRelationPatchUnsupported(RuntimeError):
     pass
-
-
-def _relation_value_contains_artist(value: object, artist_keys: set[str]) -> bool:
-    if isinstance(value, str):
-        return value.strip().casefold() in artist_keys
-    if isinstance(value, Mapping):
-        return any(
-            _relation_value_contains_artist(item, artist_keys)
-            for pair in value.items()
-            for item in pair
-        )
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return any(
-            _relation_value_contains_artist(item, artist_keys) for item in value
-        )
-    return False
 
 
 def _affected_alias_groups_are_trivial(
@@ -179,31 +159,6 @@ def _affected_alias_groups_are_trivial(
     return True
 
 
-def _mapping_values_contain_artist(value: object, artist_keys: set[str]) -> bool:
-    return isinstance(value, Mapping) and any(
-        _relation_value_contains_artist(item, artist_keys) for item in value.values()
-    )
-
-
-def _affected_folder_relations_are_empty(
-    folder_related: object,
-    artist_keys: set[str],
-) -> bool:
-    if not isinstance(folder_related, Mapping):
-        return False
-    for artist, related in folder_related.items():
-        artist_key = str(artist or "").strip().casefold()
-        related_values = related if isinstance(related, (list, tuple, set, frozenset)) else []
-        if artist_key in artist_keys and any(related_values):
-            return False
-        if artist_key not in artist_keys and _relation_value_contains_artist(
-            related_values,
-            artist_keys,
-        ):
-            return False
-    return True
-
-
 def patch_structural_relation_views(
     relation_views: Mapping[str, object],
     *,
@@ -228,28 +183,6 @@ def patch_structural_relation_views(
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in a nontrivial alias group."
         )
-    if _mapping_values_contain_artist(
-        relation_views.get("family_to_artists"),
-        affected_names,
-    ):
-        raise TargetedRelationPatchUnsupported(
-            "Affected artist participates in family_to_artists."
-        )
-    if not _affected_folder_relations_are_empty(
-        relation_views.get("folder_related"),
-        affected_names,
-    ):
-        raise TargetedRelationPatchUnsupported(
-            "Affected artist participates in folder_related."
-        )
-    if _relation_value_contains_artist(
-        relation_views.get("sidebar_families"),
-        affected_names,
-    ):
-        raise TargetedRelationPatchUnsupported(
-            "Affected artist participates in sidebar_families."
-        )
-
     referenced_names = {
         str(row.get(field) or "").strip()
         for row in affected_rows
@@ -336,11 +269,6 @@ def patch_structural_relation_views(
         patched_sidebar,
         key=lambda entry: str(entry["artist"]).casefold(),
     )
-    patched_folder_related = {
-        str(artist): set(related)
-        for artist, related in relation_views.get("folder_related", {}).items()
-        if str(artist or "").strip().casefold() not in affected_names
-    }
     patched_alias_to_canonical = {
         str(alias): str(canonical)
         for alias, canonical in relation_views.get("alias_to_canonical", {}).items()
@@ -368,10 +296,8 @@ def patch_structural_relation_views(
         )
         patched_alias_to_canonical[display_name] = display_name
         patched_canonical_to_aliases[display_name] = [display_name]
-        patched_folder_related[display_name] = set()
     patched["alias_to_canonical"] = patched_alias_to_canonical
     patched["canonical_to_aliases"] = patched_canonical_to_aliases
-    patched["folder_related"] = patched_folder_related
     return patched
 
 
@@ -455,13 +381,18 @@ def relation_source_fingerprint(
     *,
     cooperate: Callable[[], None] | None = None,
 ) -> str:
-    facts = set()
+    # The compilation flag, the credit kinds and the root path fed the folder family, which is gone. They stay in
+    # the fingerprint: without them every library's fingerprint changes and its relations are built again.
+    # By album, the fact's first field: one sort of every fact can't be interrupted, and requests waited for it.
+    facts: dict[int, set[tuple]] = defaultdict(set)
     for row_index, row in enumerate(rows):
+        foreground_requests.give_way()
         if cooperate is not None and row_index % _COOPERATIVE_YIELD_INTERVAL == 0:
             cooperate()
-        facts.add(
+        album_id = _int_value(row, "album_id")
+        facts[album_id].add(
             (
-                _int_value(row, "album_id"),
+                album_id,
                 _int_value(row, "owner_artist_id"),
                 _text_value(row, "owner_artist_name"),
                 _text_value(row, "album_artist"),
@@ -483,7 +414,9 @@ def relation_source_fingerprint(
     # the whole array held the interpreter lock for its whole length (about a second on a CI runner
     # for 53k rows), so every request in that time waited. The bytes, and so the digest, are unchanged.
     digest = sha256(b"[")
-    for fact_index, fact in enumerate(sorted(facts)):
+    in_order = (fact for album_id in sorted(facts) for fact in sorted(facts[album_id]))
+    for fact_index, fact in enumerate(in_order):
+        foreground_requests.give_way()
         if cooperate is not None and fact_index % _COOPERATIVE_YIELD_INTERVAL == 0:
             cooperate()
         if fact_index:
@@ -694,7 +627,6 @@ def _ensure_relation_projection_ready(
                 "source_load": 0.0,
                 "fingerprint": 0.0,
                 "pure_build": 0.0,
-                "family_link_replacement": 0.0,
                 "search_projection_replacement": 0.0,
                 "snapshot_publication": 0.0,
             }
@@ -767,7 +699,7 @@ def _ensure_relation_projection_ready(
                 with _cancel_active_connection_on_request(connection, cancel_requested):
                     # Inventory writers lock library metadata before replacing family
                     # rows. Join that publication order only after source building.
-                    connection.execute(inventory_publication_advisory_lock_sql())
+                    connection.execute(inventory_publication_advisory_lock_sql(caller="relation_rebuild"))
                     connection.execute(relation_projection_advisory_lock_sql())
                     locked_snapshot_row = _first_row(connection.execute(_load_scan_cache_sql()))
                     locked_scan_cache = _scan_cache_from_row(locked_snapshot_row)
@@ -851,15 +783,6 @@ def _ensure_relation_projection_ready(
                             next_scan_cache["relations_last_built"] = relations_last_built
                             next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = metadata
                             phase_started_at = perf_counter()
-                            replace_artist_family_projection_in_transaction(
-                                connection,
-                                relation_views,
-                                relations_last_built=relations_last_built,
-                            )
-                            phase_timings_ms["family_link_replacement"] = (
-                                perf_counter() - phase_started_at
-                            ) * 1000
-                            phase_started_at = perf_counter()
                             replace_artist_search_projection_in_transaction(
                                 connection,
                                 relation_views,
@@ -918,7 +841,7 @@ def _ensure_relation_projection_ready(
             "Relation projection startup readiness ready=true rebuilt=true "
             "reason=%s builder_version=%s source_row_count=%d duration_ms=%.2f "
             "source_load=%.2f fingerprint=%.2f pure_build=%.2f "
-            "family_link_replacement=%.2f search_projection_replacement=%.2f "
+            "search_projection_replacement=%.2f "
             "snapshot_publication=%.2f",
             reason,
             RELATION_PROJECTION_BUILDER_VERSION,
@@ -927,7 +850,6 @@ def _ensure_relation_projection_ready(
             phase_timings_ms["source_load"],
             phase_timings_ms["fingerprint"],
             phase_timings_ms["pure_build"],
-            phase_timings_ms["family_link_replacement"],
             phase_timings_ms["search_projection_replacement"],
             phase_timings_ms["snapshot_publication"],
         )
@@ -1204,8 +1126,20 @@ def _connect(database_url: str) -> Any:
     return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
+def json_by_item(items: list[object]) -> str:
+    """``json.dumps(items)``, one call per item: a single call over a library's album facts held the
+    interpreter for its whole length (0.7 s for 77,000 rows), and every request waited."""
+    texts = []
+    for item in items:
+        texts.append(json.dumps(item))
+        foreground_requests.give_way()
+    return "[" + ", ".join(texts) + "]"
+
+
 def _jsonb(value: object) -> object:
-    return Jsonb(value) if Jsonb is not None else value
+    if Jsonb is None:
+        return value
+    return Jsonb(value, dumps=json_by_item) if isinstance(value, list) else Jsonb(value)
 
 
 def _row_mapping(row: object) -> dict[str, object]:
@@ -1839,9 +1773,22 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
     return sql
 
 
-def inventory_publication_advisory_lock_sql(*, shared: bool = False) -> str:
+# Who takes the inventory publication lock. The word stands in the statement's text, so a wait in the server's log says
+# who waited; a caller that gives no name is logged as "unnamed", never as another.
+INVENTORY_LOCK_CALLERS = (
+    "unnamed", "album_move", "album_separation", "copy_label_pass", "cover_write", "credit_repair", "cue",
+    "duplicate_removal", "entry_update", "gallery_catch_up", "maintenance", "missing_album_removal",
+    "missing_album_rescan", "missing_marks", "musicbrainz_file", "musicbrainz_one_file", "musicbrainz_undo",
+    "part_carry_over", "publication_wait", "quick_scan", "reconciliation", "regroup_backfill", "relation_rebuild", "relation_replay",
+    "relation_upgrade", "rule_intents", "rule_save", "scan_batch", "snapshot_save", "tag_edit",
+)
+
+
+def inventory_publication_advisory_lock_sql(*, shared: bool = False, caller: str = "unnamed") -> str:
+    if caller not in INVENTORY_LOCK_CALLERS:
+        raise ValueError("Unknown caller of the inventory publication lock.")
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
-    return f"select {lock}(hashtext('album-haven:local-inventory-publication'));"
+    return f"select {lock}(hashtext('album-haven:local-inventory-publication')) /* {caller} */;"
 
 
 def relation_projection_advisory_lock_sql() -> str:

@@ -5,6 +5,8 @@
       <div class="utility-modal-header">
       <div class="utility-modal-tabs" role="tablist" aria-label="Settings sections">
         <button class="utility-tab is-active" type="button" id="utility-problematic-tab" data-utility-tab="problematic-files" aria-selected="true">Problematic files</button>
+        <button class="utility-tab" type="button" id="utility-edits-queue-tab" data-utility-tab="edits-queue" aria-selected="false">Edits Queue</button>
+        <button class="utility-tab" type="button" id="utility-contributions-tab" data-utility-tab="contributions" aria-selected="false">MusicBrainz editor</button>
         <button class="utility-tab" type="button" id="utility-rules-tab" data-utility-tab="rules" aria-selected="false">Rules</button>
         <button class="utility-tab" type="button" id="utility-loops-tab" data-utility-tab="loops" aria-selected="false">Loops</button>
         <button class="utility-tab" type="button" id="utility-log-history-tab" data-utility-tab="log-history" aria-selected="false">Log History</button>
@@ -32,6 +34,15 @@
           </div>
           <div class="utility-list" id="utility-problematic-list"></div>
         </aside>
+        {# The Edits Queue's search box: the shared search field, placed in the queue's controls by its script. #}
+        <template id="edits-queue-search-template"><div class="utility-search-row utility-problem-filter">
+          {% call(action_class) search_input('edits-queue-search', placeholder='Filter artist, album, or track', label='Search changes', button_type='button') %}
+            <button class="{{ action_class }} utility-problem-filter-button" type="button" data-edits-queue-filter-toggle="1" aria-label="Filters" aria-haspopup="listbox" aria-controls="edits-queue-filter-menu" aria-expanded="false" title="Filter by state or section">
+              {{ search_filter_icon() }}
+            </button>
+          {% endcall %}
+          <div class="utility-problem-filter-menu" id="edits-queue-filter-menu" data-edits-queue-filter-menu role="listbox" aria-label="Filters" aria-multiselectable="true" hidden></div>
+        </div></template>
         <section class="utility-detail" id="utility-problematic-detail">
           <div class="utility-empty-state" id="utility-empty-state">Loading problematic albums...</div>
         </section>
@@ -80,6 +91,7 @@
       </div>
       <div class="tag-editor-actions utility-modal-footer" id="tag-editor-footer">
         <div class="tag-editor-cue-alert" id="tag-editor-cue-alert" hidden></div>
+        <p class="editor-footer-status tag-editor-musicbrainz-note" id="tag-editor-musicbrainz-note" hidden>Fields marked in yellow are shown corrected in your library. See <button class="ui-text-link ui-text-link--underlined" type="button" data-open-edits-queue-data-correction="1">Edits Queue → Data Correction</button>.</p>
         <div class="tag-editor-auto-number-controls" id="tag-editor-auto-number-controls" hidden>
           <label for="tag-editor-auto-number-start">Start at</label>
           <input id="tag-editor-auto-number-start" type="number" min="1" step="1" inputmode="numeric">

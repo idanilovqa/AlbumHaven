@@ -11,7 +11,8 @@ import hashlib
 import json
 
 from music_app.services.capabilities import (
-    CAPABILITY_ALIASES, CAPABILITY_KEYS, CAPABILITY_PREREQUISITES, ROLE_PRESETS, UNAVAILABLE_CAPABILITIES,
+    CAPABILITY_ALIASES, CAPABILITY_KEYS, CAPABILITY_PREREQUISITES, PRESET_ONLY_CAPABILITIES, ROLE_PRESETS,
+    UNAVAILABLE_CAPABILITIES,
     effective_capability_keys, normalize_capability_keys,
 )
 
@@ -22,6 +23,7 @@ LEGACY_CAPABILITY_KEYS = frozenset({
     "library.discovery.read", "library.virtual_discography.read",
     "library.opinions.read", "library.resources.read", "library.playlists.create",
     "library.playlists.manage", "library.playlists.items.manage",
+    "library.album_tops.create", "library.album_tops.manage", "library.album_tops.items.manage",
     "library.track_preferences.manage", "library.album_preferences.manage",
     "integration.lastfm.scrobbles.submit", "integration.lastfm.history.import",
 })
@@ -68,11 +70,19 @@ def _keys(value: object, allowed: Collection[str], label: str) -> tuple[str, ...
     return tuple(sorted(value))
 
 
+def refuse_preset_only_grants(role_keys: Collection[str], capability_keys: Collection[str]) -> None:
+    """ValueError, with the readable reason, when a capability that comes only with a role is set without it."""
+    for key, (role, refusal, _reason) in PRESET_ONLY_CAPABILITIES.items():
+        if key in capability_keys and role not in role_keys:
+            raise ValueError(refusal)
+
+
 def build_assignment(roles: object, capabilities: object, *, allow_empty: bool = False) -> CapabilityAssignment:
     assignment = CapabilityAssignment(
         _keys(roles, ROLE_PRESETS, "roles"),
         normalize_capability_keys(_keys(capabilities, ASSIGNABLE_CAPABILITY_KEYS, "capabilities")),
     )
+    refuse_preset_only_grants(assignment.role_keys, assignment.capability_keys)
     if not allow_empty and not assignment.effective_keys:
         raise ValueError("Account capabilities must not be empty.")
     return assignment
@@ -130,6 +140,8 @@ def assignment_editor(member, listener_defaults) -> dict[str, object]:
                   for key, grants in ROLE_PRESETS.items()],
         "capabilities": list(CAPABILITY_LABELS.items()),
         "unavailable_capabilities": dict(UNAVAILABLE_CAPABILITIES),
+        # Off and locked unless its role is chosen; a direct grant stored before is not shown as a choice.
+        "preset_only_capabilities": {key: reason for key, (_role, _refusal, reason) in PRESET_ONLY_CAPABILITIES.items()},
         "label": member_role_label(member, listener_defaults) if member else "Listener",
         "unmanaged_keys": sorted(set(keys) - ASSIGNABLE_CAPABILITY_KEYS),
         "inherited_keys": sorted(role_grants | prerequisites),

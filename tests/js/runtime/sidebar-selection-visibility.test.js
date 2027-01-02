@@ -168,6 +168,7 @@ function createHarness() {
     Set,
     console,
   };
+  context.SAVED_LIST_KINDS ??= {};
   vm.createContext(context);
   vm.runInContext(`${helperSource}
 ${responseHelperSource}
@@ -186,6 +187,7 @@ globalThis.__testApplyViewPayload = applyViewPayload;`, context);
   context.buildSidebarStructureSignature = () => 'stable-sidebar';
   context.applySidebarSelectionMarkup = () => {};
   context.resolveViewSurface = () => 'albums';
+  context.isAllArtistsViewShown = (view) => !view.query && !view.selected_artist && !view.selected_series;
   context.scheduleBrowserAnimationFrame = (callback) => {
     callback();
     return 1;

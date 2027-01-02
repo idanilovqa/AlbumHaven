@@ -83,6 +83,7 @@ function openPage({ withSidebarOwner = false, sidebar = artists(SHOWN), counter 
     state: { view: {} },
     HTMLElement: TreeElement,
     URL, URLSearchParams, Intl, Map, Set, WeakMap, console,
+    SAVED_LIST_KINDS: {},
   };
   vm.createContext(context);
   markupSources.forEach(source => vm.runInContext(source, context));

@@ -294,6 +294,20 @@ word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+/* An edition stays in one piece: after the title where the title's last line has room for it, else on the next line. */
+.album-card[data-gallery-display="cards"] .gallery-card__edition { white-space: nowrap; }
+/* Set by fitGalleryCardEditions where that next line would be a third one: the title keeps its two lines, never
+   shortened for the edition, and the edition takes a line of its own below them, so the card is one line taller. */
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] { display: block; -webkit-line-clamp: unset; }
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] .gallery-card__title-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] .gallery-card__edition {
+  display: block; overflow: hidden; text-overflow: ellipsis;
+}
+/* Set by syncGalleryCardMetadataMotion on a phone: a title cut at two lines fills both instead of ending early. */
+.album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped,
+.album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped [data-gallery-metadata-text] { word-break: break-all; }
 .album-meta-row {
 display: grid;
 grid-template-columns: minmax(0, 1fr) auto;
@@ -316,6 +330,9 @@ align-items: start;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+/* An artist's own subsection inside a fixed one ("Early years" in Studio Albums): one step in, in the user's own case. */
+.artist-subsection-label--nested { margin-left: 44px; color: var(--text); letter-spacing: 0.02em; font-size: 0.78rem; font-weight: 650; text-transform: none; }
+
 /* Settings subsection labels: the name only, no divider or indent, close under their section heading (owner, 11-29). */
 .subsection-label { grid-template-columns: max-content; min-height: 0; margin: 0; }
 
@@ -484,6 +501,24 @@ grid-template-columns: minmax(0, 1fr) auto;
 align-items: center;
 gap: 8px;
 margin-top: 0;
+}
+/* The card's genres sit on its tracks line, between the track count and the length, so a card with genres keeps
+   the height of one without (U17). The genre box has no height of its own, its pill centred on the line: the line is
+   as high as its text, which differs by font, and never higher for a pill taller than that. The line follows the
+   stars directly; free height is below it. */
+.chip-row.chip-row--genres { --gallery-genre-line-gap: 5px; grid-template-columns: auto minmax(0, 1fr) auto; }
+/* Set by fitGalleryCardGenres on every card of a row where one card's tracks line cannot hold its genre: the pills
+   take a line of their own below, and on a desktop further lines where the row leaves the card height. */
+.chip-row.chip-row--genres[data-gallery-genre-line] { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--gallery-genre-line-gap); }
+.chip-row[data-gallery-genre-line] > .gallery-card__genre { grid-column: 1 / -1; grid-row: 2; height: auto; }
+@media (min-width: 901px) {
+.chip-row[data-gallery-genre-line] > .gallery-card__genre > .ui-metadata-pill-list { flex-wrap: wrap; }
+}
+.gallery-card__genre {
+display: flex;
+align-items: center;
+min-width: 0;
+height: 0;
 }
 .album-footer-line {
 margin-top: 6px;
@@ -1138,7 +1173,6 @@ pointer-events: none;
 }
 .player-timeline {
   touch-action: none;
-  -webkit-tap-highlight-color: transparent;
 position: absolute;
 left: 0;
 right: 0;
@@ -1352,9 +1386,10 @@ height: var(--player-waveform-height);
 .global-player[data-player-seekbar-presentation="regular"] .player-controls {
 margin-top: calc(var(--player-regular-centerline) - (var(--player-controls-size) / 2));
 }
-.global-player[data-player-seekbar-presentation="regular"] .player-meta { top: 10px; left: 0; }
-.global-player[data-player-seekbar-presentation="regular"] .player-time { top: 11px; }
-.global-player[data-player-seekbar-presentation="regular"] .player-timeline-wrap { top: 15px; height: 48px; }
+/* The text line and the bar under it both stand within the height of the art and Play (owner 2027-01-01). */
+.global-player[data-player-seekbar-presentation="regular"] .player-meta { top: 18px; left: 0; }
+.global-player[data-player-seekbar-presentation="regular"] .player-time { top: 19px; }
+.global-player[data-player-seekbar-presentation="regular"] .player-timeline-wrap { top: 27px; height: 48px; }
 /* Keep both modes in the same grid so changing presentation cannot reparent geometry. */
 .global-player[data-player-seekbar-presentation="regular"] .player-controls { grid-row: 1; }
 .global-player[data-player-seekbar-presentation="regular"] .player-main { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: subgrid; }
@@ -2235,4 +2270,25 @@ appearance: none; -webkit-appearance: none; height: 100%; margin: 0; background:
 :root .global-player :is(.player-title, .player-time) {
 text-shadow: 0 0 4px color-mix(in srgb, var(--appearance-waveform-edge, #AFD8C2) 24%, transparent),
 0 0 8px color-mix(in srgb, var(--appearance-play, #24B86B) 16%, transparent);
+}
+/* Back to the playlist or Album Top the music is played from: a plain icon. A phone has it beside the heart
+   (owner 12-31); a wide player has it before the song's text, clear of the art under it (owner 2027-01-01). */
+:root .player-saved-list { flex: 0 0 auto; width: 28px; height: 36px; min-width: 28px; min-height: 36px; padding: 0; border: 0; background: transparent; color: var(--appearance-play, #4ade80); }
+:root .player-saved-list.action-button--bare:is(:hover, :active):not(:disabled) { background: transparent; color: color-mix(in srgb, var(--appearance-play, #4ade80) 70%, white); }
+.player-saved-list[hidden] { display: none; }
+.player-saved-list .ui-button__content { width: auto; height: auto; }
+.player-saved-list svg { display: block; width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (min-width: 901px) {
+  :root .player-saved-list { position: absolute; z-index: 8; width: 22px; height: 22px; min-width: 22px; min-height: 22px; }
+  .global-player .player-saved-list svg { width: 21px; height: 21px; }
+  .global-player[data-player-seekbar-presentation="waveform"] .player-saved-list { left: 0; top: -29px; }
+  .global-player[data-player-seekbar-presentation="regular"] .player-saved-list { left: calc(100% + 8px); top: 3px; }
+  .global-player .player-controls:has(> .player-saved-list:not([hidden])) + .player-main .player-meta { left: 30px; }
+}
+@media (max-width: 900px) {
+  :root .player-saved-list { grid-column: 2; grid-row: 1; align-self: center; justify-self: end; width: 36px; height: 44px; z-index: 2; }
+  .global-player[data-player-seekbar-presentation="thin"] .player-saved-list { grid-row: 1 / 3; height: 32px; min-height: 32px; }
+  .player-saved-list svg { width: 25px; height: 25px; }
+  .player-controls:has(> .player-saved-list:not([hidden])) + .player-main .player-meta { margin-right: 42px; }
+  .global-player.is-empty .player-saved-list { display: none; }
 }

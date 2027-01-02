@@ -72,6 +72,23 @@ function observeArtistFamilyPanelBounds({ panel, player } = {}) {
 
 function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
   if (!surface || !anchor?.getBoundingClientRect) return;
+  // A phone shows the artist's information as a sheet of its own, not at the "i".
+  if (surface.matches?.('.artist-info-overlay') && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
+    placeGalleryAnchoredSurface(surface, anchor, align);
+    return;
+  }
+  const place = () => {
+    placeGalleryAnchoredSurface(surface, anchor, align);
+    const active = galleryMainSurfaceController?.current?.();
+    if (active?.surface === surface && keepsGalleryArtistInfoResizeFit(active)) {
+      constrainGalleryArtistInfoSurface(surface, anchor, getGalleryArtistInfoViewportBottom());
+    }
+  };
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor, { place });
+  else place();
+}
+
+function placeGalleryAnchoredSurface(surface, anchor, align) {
   if (surface.matches?.('.artist-info-overlay') && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
     ['top', 'left', 'right', 'max-width', '--artist-info-panel-max-height', '--artist-info-body-max-height']
       .forEach(name => surface.style.removeProperty(name));
@@ -81,7 +98,8 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
   surface.dataset.anchorEnvelope = align;
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   if (align === 'left') {
-    const galleryLeft = document.querySelector('[data-gallery-bar]')?.getBoundingClientRect().left ?? rect.left;
+    // The gallery's own bar: the page keeps other bars, and a hidden one has no place.
+    const galleryLeft = document.querySelector('[data-gallery-bar-instance="gallery"]')?.getBoundingClientRect().left ?? rect.left;
     const left = Math.max(12, Math.round(galleryLeft));
     surface.style.maxWidth = `${Math.max(0, window.innerWidth - left - Math.min(left, 24))}px`;
     surface.style.left = `${left}px`;
@@ -90,7 +108,6 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
     surface.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
     surface.style.left = 'auto';
   }
-  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor);
 }
 
 function resolveCurrentGalleryAnchor(anchor, sectionKey = '') {
@@ -241,16 +258,72 @@ function revealGalleryArtistInfoSurface(surface, anchor) {
   return offset;
 }
 
+// How often the user has scrolled the gallery; the gallery's own scrolls, as when it draws its rows anew, do not count.
+function galleryUserScrolls() {
+  return typeof virtualGrid !== 'undefined' ? virtualGrid?.getUserScrollIntentGeneration?.() : undefined;
+}
+
+// After a change of the window the gallery draws its rows anew, which moves the "i" and can scroll the gallery: until
+// the user scrolls it, the panel is fitted above the player wherever its "i" then stands.
+function keepsGalleryArtistInfoResizeFit(active) {
+  return Number.isSafeInteger(active?.resizedAtScroll) && active.resizedAtScroll === galleryUserScrolls();
+}
+
+// The window changed with the artist's panel open. The panel stays open with what it shows, read where it was read:
+// the phone's sheet on a phone-wide window, at the artist's "i" on a wider one, fitted above the player where it hangs.
+// The gallery is not scrolled for it. It closes only on a wide window with no "i" of its artist on screen.
+function keepGalleryArtistInfoThroughResize({ layoutChanged = false } = {}) {
+  const active = galleryMainSurfaceController?.current?.();
+  if (!active?.surface?.matches?.('.artist-info-overlay')) return;
+  const { surface } = active;
+  const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  const sheets = typeof syncMobileArtistInfoDialog === 'function';
+  // Crossing between the phone and the wide layout draws the gallery anew; that change calls this once it has.
+  if (sheets && !layoutChanged && surface.classList.contains('is-mobile-artist-dialog') !== mobile) return;
+  const body = surface.querySelector?.('.artist-info-overlay__body');
+  const read = Number(body?.scrollTop || 0);
+  if (sheets) syncMobileArtistInfoDialog(surface, true);
+  active.resizedAtScroll = mobile ? undefined : galleryUserScrolls();
+  if (mobile) {
+    // A sheet hangs from no trigger: the join to the "i" goes, and the panel stays the open one.
+    if (surface.classList.contains('trigger-anchor-surface') && typeof clearTriggerAnchor === 'function') {
+      clearTriggerAnchor(surface);
+      activateGalleryMainTriggerSurface(surface, active.anchor);
+    }
+    placeGalleryAnchoredSurface(surface, active.anchor, 'left');
+  } else {
+    const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
+    if (!anchor || anchor.isConnected === false) {
+      closeGalleryMainSurface(false);
+      return;
+    }
+    moveGalleryArtistInfoAnchor(active, anchor);
+    surface.style.removeProperty('--artist-info-panel-max-height');
+    surface.style.removeProperty('--artist-info-body-max-height');
+    positionGalleryAnchoredSurface(surface, active.anchor, 'left');
+    const viewportBottom = getGalleryArtistInfoViewportBottom();
+    if (Number(surface.getBoundingClientRect().bottom) > viewportBottom) {
+      constrainGalleryArtistInfoSurface(surface, active.anchor, viewportBottom);
+    }
+  }
+  if (body && body.scrollTop !== read) body.scrollTop = read;
+}
+
 function positionArtistFamilyPanelEnvelope(panel, anchor) {
   if (!panel || !anchor?.getBoundingClientRect) return;
+  const place = () => placeArtistFamilyPanelEnvelope(panel, anchor);
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(panel, anchor, { place });
+  else place();
+  galleryFamilyPanelObserver?.refresh?.();
+}
+
+function placeArtistFamilyPanelEnvelope(panel, anchor) {
   const rect = anchor.getBoundingClientRect();
   const bar = anchor.closest?.('.gallery-bar');
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   const panelTop = mobile ? rect.bottom - 1 : bar?.getBoundingClientRect?.().bottom;
   if (Number.isFinite(panelTop)) panel.style.top = `${Math.round(panelTop)}px`;
   panel.dataset.anchorEnvelope = 'right';
-  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(panel, anchor);
-  galleryFamilyPanelObserver?.refresh?.();
 }
 
 function positionSearchSuggestionsSurface(surface) {
@@ -258,13 +331,19 @@ function positionSearchSuggestionsSurface(surface) {
   const input = document.getElementById('search-input');
   if (!input?.getBoundingClientRect) return;
   const control = input.closest?.('.search-field-control') || input;
+  if (surface.parentElement !== document.body) document.body.appendChild(surface);
+  const place = () => placeSearchSuggestionsSurface(surface, control);
+  if (typeof followTrigger === 'function') followTrigger(surface, control, place);
+  else place();
+}
+
+function placeSearchSuggestionsSurface(surface, control) {
   const rect = control.getBoundingClientRect();
   if (typeof getComputedStyle === 'function') {
     const style = getComputedStyle(control);
     surface.style.setProperty('--search-joined-focus', style.getPropertyValue('--search-field-focus').trim() || style.borderColor);
     surface.style.setProperty('--search-joined-background', style.backgroundColor);
   }
-  if (surface.parentElement !== document.body) document.body.appendChild(surface);
   surface.style.position = 'fixed';
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   surface.style.left = `${Math.round(rect.left)}px`;
@@ -370,7 +449,9 @@ function getGalleryFamilyPanelGroups() {
   const candidates = baseGroups.length ? [...baseGroups, ...getGalleryMainGroups()] : [...cachedGroups, ...getGalleryMainGroups()];
   const fallbackArtists = getGalleryMainGroups().map((group) => galleryMainGroupArtist(group)).filter(Boolean);
   const familyArtists = relatedArtists.length ? relatedArtists : fallbackArtists;
-  const names = [primaryArtist, ...familyArtists.filter((artist) => artist !== primaryArtist)];
+  // A person the library has no artist of has no albums of their own to select: only their bands.
+  const person = typeof galleryArtistFamily === 'function' && galleryArtistFamily()?.person === true;
+  const names = [...(person ? [] : [primaryArtist]), ...familyArtists.filter((artist) => artist !== primaryArtist)];
   const resolvedGroups = names.map((artist) => {
     const exactGroup = candidates.reduce((best, group) => {
       if (galleryMainGroupArtist(group) !== artist || !(group.albums?.length > 0)) return best;
@@ -629,7 +710,7 @@ function getGalleryFamilyPanelModel() {
     groups: getGalleryFamilyPanelGroups(),
     filterState: {
       ...mainState,
-      albumTypes: GALLERY_RELEASE_TYPES,
+      hiddenAlbumTypes: [],
       familyArtists: [],
       familySelectionExplicit: false,
     },
@@ -691,6 +772,13 @@ function getGalleryFamilyContextKey(view = state.view) {
   ]);
 }
 
+// The open surface among those placed at triggers: opening another one closes it.
+function activateGalleryMainTriggerSurface(surface, anchor) {
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
+    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
+  }, { anchor });
+}
+
 function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (!anchor || !surface) return false;
   if (surface.matches?.('.gallery-anchored-menu') && surface.parentElement !== document.body) {
@@ -705,9 +793,7 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (key === 'sources') hydrateDeferredNonAlbumTracksForAlbumTypes();
   if (previous) closeGalleryMainSurface(false, { immediate: true });
   galleryMainSurfaceCloseCallbacks.get(surface)?.();
-  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
-    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
-  }, { anchor });
+  activateGalleryMainTriggerSurface(surface, anchor);
   galleryMainSurfaceController.activate({ key, anchor, surface,
     anchorSectionKey: anchor.closest?.('[data-virtual-section-key]')?.dataset.virtualSectionKey || null,
     familyContextKey: key === 'artist-family' ? getGalleryFamilyContextKey() : null,
@@ -745,6 +831,18 @@ function syncGallerySourcesIndicator(mainState) {
   }
 }
 
+// The type rows follow the loaded view while their menu is open: closed, nothing reads the albums for them. They are
+// made before the menu opens, so it is placed at the height it has.
+function syncGalleryAlbumTypeControls(mainState, { opening = false } = {}) {
+  const menu = document.getElementById?.('gallery-album-types-menu');
+  if (!menu || (menu.hidden !== false && !opening)) return;
+  syncGalleryAlbumTypeRows(menu.querySelector('[data-gallery-album-type-list]'), galleryAlbumsInGroups(
+    state.view.primary_artist_groups, state.view.family_artist_groups, state.view.artist_groups,
+  ), mainState.hiddenAlbumTypes);
+  menu.querySelector('[data-gallery-customize]').hidden = !showsGalleryAlbumSections(state.view)
+    || !galleryArtistSections(state.view) || Boolean(state.view.initial_view_partial);
+}
+
 function updateGalleryMainControls() {
   const mainState = ensureGalleryMainState();
   mainState.view = normalizeGalleryView(mainState.view);
@@ -766,11 +864,7 @@ function updateGalleryMainControls() {
     button.setAttribute('aria-checked', mainState.sources[button.dataset.gallerySource] === false ? 'false' : 'true');
   });
   syncGallerySourcesIndicator(mainState);
-  document.querySelectorAll('[data-gallery-album-type]').forEach((button) => {
-    button.setAttribute('aria-pressed', mainState.albumTypes.includes(button.dataset.galleryAlbumType) ? 'true' : 'false');
-    button.disabled = true;
-    button.setAttribute('aria-disabled', 'true');
-  });
+  syncGalleryAlbumTypeControls(mainState);
   document.querySelectorAll('[data-gallery-featured-on]').forEach((button) => {
     button.setAttribute('aria-pressed', mainState.showFeaturedOn === false ? 'false' : 'true');
     button.disabled = false;
@@ -801,6 +895,10 @@ function updateGalleryMainControls() {
     const ariaChecked = checked ? 'true' : 'false';
     if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
     button.disabled = !preferenceArtist;
+  });
+  document.querySelectorAll('[data-toggle-family-all-albums="1"]').forEach((button) => {
+    const ariaChecked = typeof getFamilyAllAlbumsPreference === 'function' && getFamilyAllAlbumsPreference() ? 'true' : 'false';
+    if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
   });
   document.querySelectorAll('[data-open-non-album-tracks]').forEach((button) => {
     // Library-wide Loose Tracks is a navigation destination: always pressable (an empty library shows its empty state).
@@ -856,6 +954,8 @@ function updateGalleryMainControls() {
   });
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
+    const ratedButtons = viewCluster.querySelectorAll('[data-album-top-rated]');
+    if (ratedButtons.length) syncAlbumTopRatedButtons(ratedButtons);
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {
       button.dataset.actionValue = button.dataset.galleryViewChoice;
       button.removeAttribute('data-gallery-bar-action');
@@ -871,7 +971,8 @@ function updateGalleryMainControls() {
       onOpen: () => { if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
         && typeof activateTriggerSurface === 'function') activateTriggerSurface(viewCluster, () => UnfoldingActionButton.mount(viewCluster).close()); },
       onClose: () => { if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(viewCluster); },
-      onSelect: view => transitionGalleryMain({ type: 'set-view', view }),
+      onSelect: (view, button) => (button.dataset.albumTopRated ? toggleAlbumTopRated(button.dataset.albumTopRated)
+        : transitionGalleryMain({ type: 'set-view', view })),
     }).select(mainState.view);
   }
 }
@@ -937,6 +1038,7 @@ function buildGalleryFamilyPanelBody() {
       selected: active,
       className: 'artist-family-panel__artist',
       modifierClassName: primary ? 'is-primary' : '',
+      clipText: true,
       partClasses: {
         marker: 'artist-family-panel__marker',
         artwork: 'artist-family-panel__artwork',
@@ -946,8 +1048,9 @@ function buildGalleryFamilyPanelBody() {
       artworkHtml: artwork,
       draggable: false,
       dataAttributes: { 'gallery-family-artist': artist },
+      ...(primary ? {} : galleryFamilyPillConfig(artist)),
     })}`;
-  }).join('');
+  }).join('') + buildGalleryFamilyOtherCardsHtml();
 }
 
 function renderGalleryFamilyPanelBody(panelBody, html) {
@@ -984,7 +1087,7 @@ function galleryMainChromeToken() {
     view.primary_artist_groups?.length, view.family_artist_groups?.length,
     filters, filters.sources?.main_library, filters.sources?.new_arrivals, filters.sources?.hoard,
     filters.view, filters.showFeaturedOn, filters.showSplitAlbums, filters.familySelectionExplicit,
-    filters.albumTypes, filters.familyArtists, filters.familyArtistOrder,
+    filters.hiddenAlbumTypes, filters.familyArtists, filters.familyArtistOrder,
   ];
 }
 
@@ -1192,6 +1295,9 @@ function buildGalleryMainRootPageGroups(groups) {
 
 function renderGalleryMainContext(bar, context) {
   const name = bar.querySelector('[data-gallery-context-name]');
+  const romanized = galleryContextRomanizedElement(bar);
+  // The info button follows the romanized name, which follows the name (approved J3).
+  const infoAnchor = romanized || name;
   const summary = bar.querySelector('[data-gallery-context-summary]');
   const metadata = bar.querySelector('[data-gallery-context-metadata]');
   const mobileSummary = bar.querySelector('[data-gallery-context-mobile-summary]');
@@ -1199,8 +1305,20 @@ function renderGalleryMainContext(bar, context) {
   const inlineDivider = bar.querySelector('[data-gallery-context-artist-divider]');
   const inlineTotal = bar.querySelector('[data-gallery-context-inline-total]');
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
-  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : context.kind;
+  const albumTop = !mobileHome && resolveViewAlbumTop(state.view) ? state.view.album_top : null;
+  const series = state.view.series || null;
+  // The series owns its header while scrolling.
+  const seriesHeader = !mobileHome && !albumTop && Boolean(String(state.view.selected_series || '').trim())
+    && Boolean(series || context.kind === 'gallery');
+  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : albumTop ? 'gallery' : (seriesHeader ? 'series' : context.kind);
+  if (albumTop || bar.querySelector('[data-album-top-sort]')) syncAlbumTopActions(bar, albumTop);
+  const oldKindEdit = bar.querySelector('[data-series-kind-edit]');
+  if (!seriesHeader) oldKindEdit?.remove();
   summary.hidden = false;
+  if (romanized) {
+    romanized.hidden = true;
+    romanized.textContent = '';
+  }
   if (metadata) {
     metadata.hidden = true;
     metadata.innerHTML = '';
@@ -1218,6 +1336,40 @@ function renderGalleryMainContext(bar, context) {
     name.textContent = document.getElementById('mobile-home')?.dataset.accountName || 'My music';
     summary.textContent = '';
     oldInfo?.remove();
+  } else if (albumTop) {
+    name.textContent = albumTop.title;
+    const summaryHtml = albumTopSummaryHtml(state.view.album_count, albumTop);
+    if (summary.innerHTML !== summaryHtml) summary.innerHTML = summaryHtml;
+    oldInfo?.remove();
+  } else if (seriesHeader) {
+    // The view's totals, also while a scrolled section names the header.
+    const totals = galleryMainChromeInputs?.context || context;
+    const content = resolveSeriesGalleryBarContent({
+      series, seriesCount: totals.artistCount, albumCount: totals.albumCount,
+      mobile: typeof usesMobilePageLayout === 'function' && usesMobilePageLayout(),
+      canEditKind: typeof canReviewMusicBrainzCorrections === 'function' && canReviewMusicBrainzCorrections(),
+    });
+    name.textContent = content.name;
+    // The bar's metadata sits on the title line: the series' kind and total are the line under it.
+    const summaryHtml = content.metadataHtml || escapeHtml(content.summary);
+    summary.hidden = !summaryHtml;
+    summary.innerHTML = summaryHtml;
+    if (inlineTotal) {
+      inlineTotal.hidden = !content.inlineTotal;
+      inlineTotal.textContent = content.inlineTotal;
+    }
+    if (!gallerySeriesHasInfo(series)) oldInfo?.remove();
+    else if (!oldInfo) infoAnchor.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(series.name)}" aria-label="Information about ${escapeHtml(series.name)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
+    else {
+      oldInfo.dataset.artist = series.name;
+      oldInfo.setAttribute('aria-label', `Information about ${series.name}`);
+    }
+    // A scroll re-render keeps the same series' edit icon (and its focus); another series gets its own.
+    if (oldKindEdit && oldKindEdit.getAttribute('data-series-kind-edit') !== series?.mbid) oldKindEdit.remove();
+    if (!content.kindEditHtml) bar.querySelector('[data-series-kind-edit]')?.remove();
+    else if (!bar.querySelector('[data-series-kind-edit]')) {
+      (bar.querySelector('[data-artist-info-trigger]') || infoAnchor).insertAdjacentHTML('afterend', content.kindEditHtml);
+    }
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
     summary.textContent = context.artistCount == null || context.albumCount == null
@@ -1225,17 +1377,24 @@ function renderGalleryMainContext(bar, context) {
       : `${galleryMainPlural(context.artistCount, 'artist')} · ${galleryMainPlural(context.albumCount, 'album')}`;
     oldInfo?.remove();
   } else {
-    name.textContent = galleryArtistDisplayName(context.artist, context.artist_musicbrainz);
-    summary.innerHTML = buildGalleryArtistSummaryHtml(context.albumCount, context.artist_musicbrainz);
+    // Artist: the name and its romanized form or split qualifier, the count and genres under it.
+    const display = galleryArtistDisplayParts(galleryArtistDisplayName(context.artist, context.artist_musicbrainz));
+    name.textContent = display.name;
+    if (romanized) {
+      romanized.textContent = display.secondary;
+      romanized.hidden = !romanized.textContent;
+    }
+    const summaryHtml = buildGalleryArtistSummaryHtml(context.albumCount, context.artist_musicbrainz);
+    summary.innerHTML = summaryHtml;
     if (metadata) {
       metadata.hidden = false;
       metadata.innerHTML = buildGalleryArtistMetadataHtml(context.artist_musicbrainz);
     }
     if (mobileSummary) {
       mobileSummary.hidden = false;
-      mobileSummary.innerHTML = buildGalleryArtistMobileSummaryHtml(context.albumCount, context.artist_musicbrainz);
+      mobileSummary.innerHTML = summaryHtml;
     }
-    if (!oldInfo) name.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(context.artist)}" aria-label="Information about ${escapeHtml(context.artist)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
+    if (!oldInfo) infoAnchor.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(context.artist)}" aria-label="Information about ${escapeHtml(context.artist)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
     else {
       oldInfo.dataset.artist = context.artist;
       oldInfo.setAttribute('aria-label', `Information about ${context.artist}`);
@@ -1260,6 +1419,7 @@ function updateGalleryFamilyPanelChrome(primaryArtist) {
     const panelSignature = JSON.stringify({
       filters: ensureGalleryMainState(),
       groups: getGalleryFamilyPanelGroups().map((group) => [group.artist_display || group.artist, group.albums?.length || 0]),
+      family: galleryArtistFamilySignature(),
     });
     if (panelBody.dataset.galleryRenderSignature !== panelSignature) {
       renderGalleryFamilyPanelBody(panelBody, buildGalleryFamilyPanelBody());
@@ -1377,7 +1537,21 @@ function buildGalleryArtistExternalLinksHtml(artistMusicBrainz, artist) {
 
 // A local name whose albums belong to several MusicBrainz artists (Amarok) lists each
 // with its albums and its own MusicBrainz link.
+// A settled collaboration lists each credited member, in credit order with
+// its join phrase, with its own MusicBrainz link.
+function buildGalleryArtistCollaborationHtml(members) {
+  const items = members.map((member) => {
+    const link = ButtonComponent.renderExternalServiceLink({
+      service: 'musicbrainz', href: member.musicbrainz_url, subject: member.name,
+    });
+    return `<li class="artist-info-overlay__identity"><span>${escapeHtml(`${member.name}${member.join_phrase || ''}`.trim())}</span>${link}</li>`;
+  }).join('');
+  return `<div class="artist-info-overlay__identities" data-artist-info-identities><p class="artist-info-overlay__source">MusicBrainz credits this name as:</p><ul>${items}</ul></div>`;
+}
+
 function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
+  const members = Array.isArray(artistMusicBrainz?.collaboration) ? artistMusicBrainz.collaboration : [];
+  if (members.length) return buildGalleryArtistCollaborationHtml(members);
   const identities = Array.isArray(artistMusicBrainz?.identities) ? artistMusicBrainz.identities : [];
   if (!identities.length) return '';
   const items = identities.map((identity) => {
@@ -1392,27 +1566,43 @@ function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
   return `<div class="artist-info-overlay__identities" data-artist-info-identities><p class="artist-info-overlay__source">${heading}</p><ul>${items}</ul></div>`;
 }
 
+// A series' i: its kind and name; MusicBrainz's disambiguation and "You have X of Y" (the
+// album count when the size is unknown or below it); the stored Wikipedia introduction when
+// there is one; then the MusicBrainz and Wikipedia links. A series has no picture of its own,
+// so there is no art box. Everything is stored; opening it asks no service.
+function renderGallerySeriesInfo(overlay, series) {
+  const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close series information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
+  const owned = Number(series.album_count || 0);
+  const size = Number(series.member_count || 0);
+  const count = size >= owned && size > 0 ? `You have ${owned} of ${size}` : galleryMainPlural(owned, 'album');
+  const facts = [series.disambiguation, count].filter(Boolean).map(escapeHtml).join(' · ');
+  const summary = series.wikipedia?.extract ? `<p data-series-info-summary>${escapeHtml(series.wikipedia.extract)}</p>` : '';
+  const links = ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', href: series.musicbrainz_url, subject: series.name })
+    + ButtonComponent.renderExternalServiceLink({ service: 'wikipedia', href: series.wikipedia?.url });
+  overlay.setAttribute('aria-label', `Information about ${series.name}`);
+  overlay.innerHTML = `${closeAction}<header><div><span>${escapeHtml(series.type_label || 'Series')}</span><h2>${escapeHtml(series.name)}</h2></div></header><div class="artist-info-overlay__body gallery-scrollbar"><p class="artist-info-overlay__source" data-series-info-facts>${facts}</p>${summary}${links ? `<div class="artist-info-overlay__links"><div class="ui-external-link-list">${links}</div></div>` : ''}</div>`;
+  return overlay;
+}
+
 function renderGalleryArtistInfo(anchor) {
   if (!anchor) return null;
   const artist = String(anchor.dataset.artist || '').trim();
   const group = findGalleryMainGroup(artist) || {};
   const overlay = document.querySelector('[data-artist-info-overlay]');
   if (!overlay) return null;
-  const { summary, imageUrl, wikipediaUrl, isLongBiography } = resolveGalleryArtistInfo(group, artist);
+  if (group.series) return renderGallerySeriesInfo(overlay, group.series);
+  const { summary, imageUrl, isLongBiography } = resolveGalleryArtistInfo(group, artist, storedArtistBiography(artist)?.text);
+  const biographySource = buildArtistBiographySourceHtml(artist);
   overlay.setAttribute('aria-label', `Information about ${artist}`);
   // The text always ends with the full-page control; it stays disabled until artist pages exist.
   const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">${GALLERY_ARTIST_FULL_PAGE_LABEL}</button>`;
   const links = buildGalleryArtistExternalLinksHtml(group.artist_musicbrainz, artist);
   const metadata = buildGalleryArtistInfoMetadataHtml(group.artist_musicbrainz);
-  // Matched under another name ("3 Crows" on Chris Buck): the MusicBrainz name is the
-  // title, and the tag is named beside the links (display only).
+  // Matched under another name: the MusicBrainz name is the title.
   const displayName = galleryArtistDisplayName(artist, group.artist_musicbrainz);
-  const credit = displayName !== artist
-    ? `<p class="artist-info-overlay__source" data-artist-info-credit>Tagged as ${escapeHtml(artist)} in your files.</p>`
-    : '';
   const identities = buildGalleryArtistIdentitiesHtml(group.artist_musicbrainz);
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close artist information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}${credit}${artist === 'Neal Morse' ? '<p class="artist-info-overlay__source">Biography adapted from Wikipedia.</p>' : ''}</div>`;
+  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${biographySource}${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}</div>`;
   // A long biography that still fits in five lines needs no clamp or fade.
   const summaryElement = overlay.querySelector('[data-artist-info-long]');
   if (summaryElement && summaryElement.scrollHeight <= summaryElement.clientHeight + 1) summaryElement.removeAttribute('data-artist-info-long');
@@ -1489,7 +1679,73 @@ function restoreOpenGalleryArtistInfo(captured) {
 function openGalleryArtistInfo(anchor) {
   const artist = String(anchor.dataset.artist || '').trim();
   const overlay = renderGalleryArtistInfo(anchor);
-  if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
+  if (!overlay || !openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left')) return;
+  const group = findGalleryMainGroup(artist) || {};
+  // A name several artists share, a credited pair and a series are no one artist.
+  if (group.series || group.artist_musicbrainz?.identities || group.artist_musicbrainz?.collaboration) return;
+  const refresh = (found) => {
+    if (found && galleryMainSurfaceController.current()?.key === `artist:${artist}`) refreshOpenGalleryArtistInfo();
+  };
+  if (typeof loadArtistBiography === 'function') void loadArtistBiography(artist).then(refresh);
+}
+
+// A link to a gallery from album details or a card: the gallery opens, closing Album Details first, and the
+// side bar follows it into its tree. The gallery already shown stays: only its tree is brought up.
+function openLinkedGallery({ tree, shown, request }) {
+  const navigate = () => {
+    const view = state.view || {};
+    if (resolveViewSurface(view) === 'albums' && shown(view) && isMountedViewSettled()) {
+      void setLibraryNavigationMode(tree);
+      return;
+    }
+    fetchAndRender(buildUrl({
+      surface_request: 'albums',
+      visible_library_categories: view.visible_library_categories || [],
+      ...request,
+    }), true);
+  };
+  if (document.getElementById('track-modal')?.hidden === false) {
+    closeTrackModal();
+    // A phone's album page closes through history: open the gallery once it has.
+    if (typeof hasActiveMobilePage === 'function' && hasActiveMobilePage()) {
+      window.addEventListener('popstate', () => setTimeout(navigate, 0), { once: true });
+      return;
+    }
+  }
+  navigate();
+}
+
+// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A); the side bar follows
+// it into the Series mode.
+function openSeriesGallery(mbid) {
+  openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
+}
+
+// A credited artist's name opens that artist's gallery, in the Artists tree.
+function openArtistGallery(artist) {
+  openLinkedGallery({ tree: 'artists',
+    shown: (view) => !view.query && String(view.selected_artist || '') === artist,
+    request: { selected_artist: artist, all_artists_active: false } });
+}
+
+// The Series tree menu's choice (5B): Series, Featured In, or null for the
+// MusicBrainz default. Once saved the tree is read again and regroups in place; a Series view
+// also reloads (its header names the kind), any other gallery stays.
+async function saveSeriesKind(mbid, kind) {
+  try {
+    const response = await fetch(`/api/musicbrainz/series/${encodeURIComponent(mbid)}/kind`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ kind }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({})))?.detail || '');
+  } catch (error) {
+    showToast(error?.message || 'The series could not be saved.', 'error', 3200);
+    return false;
+  }
+  const tree = loadSeriesTree({ fresh: true });
+  if (!String(state.view?.selected_series || '')) return tree;
+  const [, reloaded] = await Promise.all([tree, refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })]);
+  return reloaded;
 }
 
 // A click or drag release on the track picks the nearest position; elsewhere on the row it steps right, wrapping.
@@ -1512,6 +1768,20 @@ function handleSplitAlbumsSwitchKeydown(event) {
 }
 
 function handleGalleryMainClick(event) {
+  if (typeof handleSongInfoTriggerClick === 'function' && handleSongInfoTriggerClick(event)) return true;
+  if (typeof handleContributionEvent === 'function' && handleContributionEvent(event)) return true;
+  const seriesLink = event.target.closest?.('[data-open-series]');
+  if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
+  // Another local album named by key (a bonus disc's main album): its Album Details, loaded by key.
+  const albumLink = event.target.closest?.('[data-open-album-key]');
+  if (albumLink) {
+    event.preventDefault();
+    const key = albumLink.dataset.openAlbumKey;
+    openTrackModal({ album_key: key, key, title: albumLink.dataset.openAlbumTitle || '', preview_only: true, tracks: [] });
+    return true;
+  }
+  const artistLink = event.target.closest?.('[data-open-artist]');
+  if (artistLink) { event.preventDefault(); event.stopPropagation?.(); openArtistGallery(artistLink.dataset.openArtist); return true; }
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
   const source = event.target.closest?.('[data-gallery-source]');
   if (source) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-source', source: source.dataset.gallerySource }); return true; }
@@ -1525,7 +1795,11 @@ function handleGalleryMainClick(event) {
     return true;
   }
   const type = event.target.closest?.('[data-gallery-album-type]');
-  if (type) { event.preventDefault(); return true; }
+  if (type) {
+    event.preventDefault();
+    transitionGalleryMain({ type: 'toggle-album-type', albumType: type.dataset.galleryAlbumType });
+    return true;
+  }
   const familyArtist = event.target.closest?.('[data-gallery-family-artist]');
   if (familyArtist) {
     event.preventDefault();
@@ -1545,6 +1819,7 @@ function handleGalleryMainClick(event) {
   const typeAnchor = event.target.closest?.('[data-gallery-bar-action="album-types"]');
   if (typeAnchor) {
     event.preventDefault();
+    syncGalleryAlbumTypeControls(ensureGalleryMainState(), { opening: true });
     openGalleryMainSurface('album-types', typeAnchor, document.getElementById('gallery-album-types-menu'));
     hydrateDeferredNonAlbumTracksForAlbumTypes();
     return true;
@@ -1583,7 +1858,14 @@ function handleGalleryMainClick(event) {
       .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read the loose track count.', error));
     return true;
   }
-  if (event.target.closest?.('[data-gallery-customize-preview]')) { event.preventDefault(); return true; }
+  const sectionEditor = event.target.closest?.('[data-gallery-customize], [data-gallery-fix-types]');
+  if (sectionEditor) {
+    event.preventDefault();
+    // Focus goes back to the Album Types button first: the editor returns it there when it closes.
+    closeGalleryMainSurface(true);
+    openGallerySectionEditor(sectionEditor.matches('[data-gallery-fix-types]') ? 'types' : 'sections');
+    return true;
+  }
   const active = galleryMainSurfaceController?.current?.();
   if (active && !active.surface.contains(event.target) && !active.anchor.contains(event.target)) closeGalleryMainSurface(true);
   return false;
@@ -1617,9 +1899,9 @@ function initGalleryMain() {
         if (String(settled.anchor?.dataset?.artist || '') === artist
             && isGalleryArtistInfoAnchorVisible(settled.anchor, scroll)) {
           // A panel following its divider "i" may pass behind the player, except on the reveal's
-          // own scroll. The header "i" does not move, so a panel it owns keeps fitting above the player.
+          // own scroll and on the gallery's own after a change of the window. The header "i" does not move, so a panel it owns keeps fitting above the player.
           const followsGallery = !settled.anchor.closest?.('[data-gallery-bar-instance="gallery"]');
-          if (!followsGallery || settled.revealScrollTop !== scroll.scrollTop) {
+          if (!followsGallery || (settled.revealScrollTop !== scroll.scrollTop && !keepsGalleryArtistInfoResizeFit(settled))) {
             settled.revealScrollTop = null;
             settled.surface.style?.removeProperty?.('--artist-info-panel-max-height');
             settled.surface.style?.removeProperty?.('--artist-info-body-max-height');
@@ -1638,20 +1920,7 @@ function initGalleryMain() {
   window.addEventListener('album-haven:artist-tree-settled', updateGalleryMainChrome);
   window.addEventListener('resize', () => {
     updateGalleryMainChrome();
-    const active = galleryMainSurfaceController?.current?.();
-    if (active?.surface?.matches?.('.artist-info-overlay')
-        && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) {
-      const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
-      if (!anchor) {
-        closeGalleryMainSurface(false);
-        return;
-      }
-      moveGalleryArtistInfoAnchor(active, anchor);
-    }
-    if (active?.surface?.matches?.('.gallery-anchored-menu, .artist-info-overlay')) positionGalleryAnchoredSurface(active.surface, active.anchor, active.key.startsWith('artist:') ? 'left' : 'right');
-    if (active?.surface?.matches?.('.artist-info-overlay')) revealGalleryArtistInfoSurface(active.surface, active.anchor);
-    if (active?.surface?.matches?.('.artist-family-panel')) positionArtistFamilyPanelEnvelope(active.surface, active.anchor);
-    if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
+    keepGalleryArtistInfoThroughResize();
   });
   if (!galleryFamilyDragHandlersBound) {
     galleryFamilyDragHandlersBound = true;
@@ -1725,6 +1994,23 @@ function initGalleryMain() {
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
   updateGalleryMainChrome();
+  openAlbumTopFromLocation();
+  openSeriesViewFromLocation();
+}
+
+// The page renders unsearched browsing first; an Album Top's URL (a reload, a shared link) then opens it.
+function openAlbumTopFromLocation() {
+  const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
+  if (resolveViewAlbumTop(locationState) && !state.view.selected_album_top) void showAlbumTopGallery(locationState, false);
+}
+
+// The page renders unsearched browsing first; a Series view URL (reload, shared link)
+// then opens its series, unless a series is already shown.
+function openSeriesViewFromLocation() {
+  const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
+  if (typeof resolveViewSeries === 'function' && resolveViewSeries(locationState) && !state.view.selected_series) {
+    void fetchAndRender(buildUrl(locationState), false);
+  }
 }
 
 function createGalleryFamilyPaintController(toggle) {
@@ -1771,6 +2057,11 @@ function syncGalleryBarNameFit(bar, name) {
   bar.dataset.galleryNameFitKey = key;
   bar.classList.remove('is-name-wrapping');
   bar.classList.remove('is-controls-below');
+  // A series header is fitted as an artist header is: one name line, and the controls move below before it is cut.
+  if (contextKind === 'series') {
+    if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
+    return;
+  }
   if (contextKind === 'artist' || contextKind === 'single-artist') {
     if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
     const fittedLabels = '.gallery-bar__summary .gallery-bar__artist-genre, '

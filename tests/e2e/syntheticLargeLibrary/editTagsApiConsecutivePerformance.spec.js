@@ -2,7 +2,8 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { startClock, startLooks, stopClock } from '../helpers/clockScope.js';
+import { authenticatedPageGet, authenticatedPageGetRequest } from '../helpers/authenticatedPageRequest.js';
 import {
   REMIXES_ALBUM,
   REMIXES_FILENAMES,
@@ -72,9 +73,11 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       responses.push({ label, status: response.status() });
       return response;
     };
+    // Signed in once, before the first probe: reading the browser's cookies took up to 104 ms of a probe's clock.
+    let statusRequest = null;
     const probeStatus = async (key, label) => {
       const startedAt = performance.now();
-      const response = observe(label, await authenticatedPageGet(page, '/status', { timeout: 30000 }));
+      const response = observe(label, await page.request.get(statusRequest.target, statusRequest.options));
       const durationMs = performance.now() - startedAt;
       expect(response.ok(), `${label} returned HTTP ${response.status()}`).toBe(true);
       return record(key, durationMs);
@@ -107,7 +110,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
     const runEdit = async ({ kind, label, albumName, filenames, fields, splitFilenames, title }) => {
       const album = await readDdtAlbumPayload(page, albumName, { observe });
       const updates = albumUpdatesFor(album, filenames, fields);
-      const startedAt = performance.now();
+      const startedAt = startClock();
       const postPromise = postEditTags(page, album, updates);
       // Settled into an outcome so a POST that fails first never leaves an unhandled rejection; the
       // probe's own failure is rethrown where it is awaited below.
@@ -124,9 +127,10 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       expect(saveTaskId, `${label} must return a save task`).not.toBe('');
       let taskStatus = String(payload.save_task_status || '');
       let taskPayload = null;
+      const looks = startLooks(null, `${label} save task`);
       while (taskStatus !== 'completed' && taskStatus !== 'failed') {
         expect(performance.now() - startedAt, `${label} save task stayed ${taskStatus}`).toBeLessThan(120000);
-        await delay(SAVE_TASK_POLL_MS);
+        await looks.next(SAVE_TASK_POLL_MS);
         const taskResponse = observe(
           `${label} save-task`,
           await authenticatedPageGet(page, `/utilities/save-task/${encodeURIComponent(saveTaskId)}`),
@@ -135,6 +139,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         taskPayload = await taskResponse.json();
         taskStatus = String(taskPayload.status || '');
       }
+      looks.held();
       const completedMs = record('completedMs', performance.now() - startedAt);
       expect(taskStatus, `${label} save task ${JSON.stringify(taskPayload)}`).toBe('completed');
       const concurrentProbeOutcome = await concurrentProbe;
@@ -142,6 +147,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       const concurrentStatusProbeMs = concurrentProbeOutcome.value;
       await waitForProjection({ splitFilenames, title });
       const browseConsistentMs = record('browseConsistentMs', performance.now() - startedAt);
+      await stopClock();
       await expectRemixesPhysicalState(expect, { splitFilenames, titles: { [TITLE_TRACK]: title } });
       const statusProbeMs = await probeStatus('statusProbeMs', `${label} /status after`);
       const entry = {
@@ -159,6 +165,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         serverTotalMs: payload.timings?.total_ms ?? null,
         postgresCommitStagesMs: payload.postgres_commit_stages_ms || null,
         phaseCpuMs: payload.phase_cpu_ms || null,
+        mediaWriteStagesMs: payload.media_write_stages_ms || null,
       };
       edits.push(entry);
       await editTagsApiConsecutiveLocalReport.recordTimingCheckpoint({
@@ -208,6 +215,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         originalTitle = String(album.tracks.find((track) => trackFilename(track) === TITLE_TRACK).title);
         expect(originalTitle).not.toBe('');
         await expectRemixesPhysicalState(expect, { titles: { [TITLE_TRACK]: originalTitle } });
+        statusRequest = await authenticatedPageGetRequest(page, '/status', { timeout: 30000 });
         await probeStatus('statusProbeMs', 'baseline /status');
       });
       const editedTitle = `${originalTitle}${EDITED_TITLE_SUFFIX}`;
@@ -256,7 +264,8 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       const slowest = edits.filter((edit) => edit.kind === kind)
         .reduce((slow, edit) => (edit.acceptedMs > slow.acceptedMs ? edit : slow));
       console.log(`[edit-tags-api-consecutive] slowest ${kind} save (${slowest.label}, ${Math.round(slowest.acceptedMs)} ms): `
-        + `phase wall ms ${JSON.stringify(slowest.phaseTimingsMs)} | phase CPU ms ${JSON.stringify(slowest.phaseCpuMs)}`);
+        + `phase wall ms ${JSON.stringify(slowest.phaseTimingsMs)} | phase CPU ms ${JSON.stringify(slowest.phaseCpuMs)}`
+        + ` | media write ms ${JSON.stringify(slowest.mediaWriteStagesMs)}`);
     }
     const metrics = Object.fromEntries(BUDGET_KEYS.map((key) => [key, Math.max(...samples[key])]));
     for (const key of BUDGET_KEYS) {

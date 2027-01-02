@@ -16,6 +16,8 @@ import pytest
 from music_app.services import startup_bootstrap
 from music_app.services.library_roots import library_root_cache_identity
 from music_app.services.loops import loop_previews_dir, loops_dir, save_loops
+from fastapi.routing import iter_route_contexts
+
 from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import collect_route_paths
 from tests.py.asgi_testing import decode_json
@@ -366,7 +368,7 @@ def test_favicon_route_returns_cacheable_empty_response(asgi_app):
 
 
 def test_loose_tracks_page_route_is_registered(asgi_app):
-    assert "/loose-tracks" in {route.path for route in asgi_app.routes}
+    assert "/loose-tracks" in {route.path for route in iter_route_contexts(asgi_app.routes)}
 
 
 def test_legacy_root_albums_query_redirects_to_canonical_path(asgi_app):
@@ -1805,6 +1807,7 @@ def test_asgi_cover_route_reuses_loaded_library_root_paths_for_authorization(
         "GET",
         cover_reference_url(asgi_app, cover_path),
         query={"size": "480"},
+        stays_connected=True,
     )
 
     assert status == 200
@@ -1974,18 +1977,21 @@ def test_asgi_track_and_loop_media_routes_preserve_private_file_policy(app, asgi
         "GET",
         "/track",
         query={"path": str(track_path)},
+        stays_connected=True,
     )
     outside_status, _outside_headers, _outside_body = run_asgi_request(
         asgi_app,
         "GET",
         "/track",
         query={"path": str(track_path.parent.parent.parent / "outside.mp3")},
+        stays_connected=True,
     )
-    loop_status, _loop_headers, loop_body = run_asgi_request(asgi_app, "GET", "/loops/media/loop-1")
+    loop_status, _loop_headers, loop_body = run_asgi_request(asgi_app, "GET", "/loops/media/loop-1", stays_connected=True)
     preview_status, _preview_headers, preview_body = run_asgi_request(
         asgi_app,
         "GET",
         "/loops/pitch-preview/loop-1_pplus1",
+        stays_connected=True,
     )
 
     assert track_status == 200
@@ -2084,6 +2090,12 @@ def test_paged_startup_sidebar_markup_is_bounded_without_truncating_metadata():
     assert 'Artist 039' in markup and 'Artist 040' not in markup
     assert len(view["artists_sidebar"]) == 51
     assert '>51<' in markup
+
+
+def test_startup_sidebar_selects_no_artist_row_for_an_album_top():
+    view = {"artists_sidebar": [{"artist": "Artist", "count": 1}], "artist_count": 1, "surface": {"active": "albums"}}
+    assert "is-selected" in str(startup_bootstrap.build_startup_sidebar_html(view))
+    assert "is-selected" not in str(startup_bootstrap.build_startup_sidebar_html({**view, "selected_album_top": "t1"}))
 
 
 def test_asgi_revisioned_cover_route_serves_local_variant_without_source_file(app, asgi_app):

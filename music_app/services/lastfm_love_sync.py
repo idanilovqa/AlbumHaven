@@ -132,7 +132,7 @@ def run_love_send_job(context) -> None:
     account_id = int(context.payload["account_id"])
     waiting = False
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
-        session = load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
+        session = load_saved_lastfm_sessions(context.config, connection, [account_id]).get(account_id)
         changes = connection.execute(
             "select id, artist, title, loved, requested_at from integration.lastfm_love_changes "
             "where account_id = %s order by id", (account_id,)).fetchall()

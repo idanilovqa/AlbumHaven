@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 from http.client import HTTPException
@@ -10,7 +11,7 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
-from music_app.services.lastfm_postgres import LastfmPostgresAdapter
+from music_app.services.lastfm_postgres import LastfmPostgresAdapter, lastfm_session_key_box
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 
 _FALLBACK_IANA_TIMEZONE_PREFIXES = {
@@ -144,12 +145,13 @@ def get_saved_lastfm_session(config: dict[str, Any], *, account_id=None) -> Last
     return _session_from_settings(load_lastfm_settings(config, account_id=account_id))
 
 
-def load_saved_lastfm_sessions(connection, account_ids) -> dict[int, LastfmSession]:
+def load_saved_lastfm_sessions(config: Mapping[str, object], connection, account_ids) -> dict[int, LastfmSession]:
     """The connected session of each account, read in one query on the caller's connection."""
     from music_app.services.lastfm_account_settings import load_settings_for_accounts
+    session_keys = lastfm_session_key_box(config)
     sessions = {
         account_id: _session_from_settings(settings)
-        for account_id, settings in load_settings_for_accounts(connection, account_ids).items()
+        for account_id, settings in load_settings_for_accounts(connection, account_ids, session_keys).items()
     }
     return {account_id: session for account_id, session in sessions.items() if session is not None}
 

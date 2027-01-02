@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
+from datetime import datetime, timezone
 from typing import Any
 import uuid
 
+from music_app.services.musicbrainz_tag_edit_choice import (
+    RECORD_CHOICE_SQL, apply_tag_edit_match_choice, with_waiting_song_answers)
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 from music_app.services.postgres_connections import session_connection
 
@@ -123,6 +126,22 @@ class PostgresTagEditIntentRepository:
                     intent_id,
                 )
 
+    def settle_failed_save(self, intent_id: str, *, left_alone: Mapping[str, str]) -> None:
+        """A failed save has put its files back, all but [left_alone] (path to reason): what the record held to tell
+        which writes had begun says nothing any more."""
+        self._update_changes(_settle_failed_save_sql(), intent_id, left_alone)
+
+    def leave_files_alone(self, intent_id: str, reasons: Mapping[str, str]) -> None:
+        """Keep the record open with only the files that were left alone, and why."""
+        self._update_changes(_leave_files_alone_sql(), intent_id, reasons)
+
+    def _update_changes(self, sql: str, intent_id: str, reasons: Mapping[str, str]) -> None:
+        with self._connect_to_database() as connection:
+            with _transaction(connection):
+                _require_updated_intent(
+                    connection.execute(sql, {"intent_id": str(intent_id), "reasons": _jsonb(dict(reasons))}), intent_id,
+                )
+
     def mark_files_verified(self, intent_id: str) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
@@ -142,11 +161,12 @@ class PostgresTagEditIntentRepository:
         status: str,
         last_error: str | None = None,
         unsaved_paths: Collection[str] = (),
-    ) -> None:
+    ) -> bool:
+        """True when the completed save holds a MusicBrainz answer to apply."""
         normalized_status = str(status or "").strip().casefold()
         if normalized_status not in _TERMINAL_STATUSES:
             raise ValueError("Tag edit intent terminal status is invalid.")
-        _require_updated_intent(
+        return _require_updated_intent(
             connection.execute(
                 _mark_terminal_sql(),
                 {
@@ -220,13 +240,16 @@ class PostgresTagEditIntentRepository:
                         ),
                     },
                 )
-        self.mark_terminal_in_transaction(
+        # After the terminal mark, which refuses an intent already finished: the answer applies once, and a
+        # save without one reads nothing more.
+        if self.mark_terminal_in_transaction(
             connection,
             intent_id,
             status=status,
             last_error=last_error,
             unsaved_paths=unsaved_paths,
-        )
+        ):
+            apply_tag_edit_match_choice(connection, intent_id, datetime.now(timezone.utc))
         return outcome
 
     def complete(
@@ -345,8 +368,13 @@ class _TagEditIntentLease:
         self._locked = wait or bool(_row_mapping(row).get("locked"))
         return self._locked
 
-    def prepare_intent(self, *, library_root_identity: str, changes: list[dict[str, object]]) -> str:
+    def prepare_intent(self, *, library_root_identity: str, changes: list[dict[str, object]],
+                       match_choice: tuple[str, int | None] | None = None) -> str:
+        """``match_choice``: the save's answer to "This edit no longer matches MusicBrainz" and who gave it,
+        stored with the intent so completing it, recovery included, applies the same answer."""
         normalized_changes = _validate_changes(changes)
+        if match_choice is not None:
+            normalized_changes = with_waiting_song_answers(normalized_changes)
         identity = str(library_root_identity or "").strip()
         if not identity:
             raise ValueError("Tag edit intent requires a library root identity.")
@@ -358,6 +386,9 @@ class _TagEditIntentLease:
                     "library_root_identity": identity,
                     "changes": _jsonb(normalized_changes),
                 }))
+                if inserted is not None and match_choice is not None:
+                    self._connection.execute(RECORD_CHOICE_SQL, {
+                        "intent_id": self._intent_id, "choice": match_choice[0], "account_id": match_choice[1]})
             if inserted is None:
                 # The same save arrived twice: the first one owns it, so this one writes nothing.
                 raise DuplicateTagEditRequest(self._intent_id)
@@ -449,6 +480,10 @@ def _validate_changes(changes: list[dict[str, object]]) -> list[dict[str, object
             "old_values": dict(old_values),
             "requested_values": dict(requested_values),
         }
+        if raw_change.get("file_before"):
+            change["file_before"] = list(raw_change["file_before"])
+        if raw_change.get("file_number") is not None:
+            change["file_number"] = str(raw_change["file_number"])
         if isinstance(raw_change.get("text_correction_write"), Mapping):
             change["text_correction_write"] = dict(raw_change["text_correction_write"])
         normalized.append(change)
@@ -462,9 +497,12 @@ def _intent_from_row(row: object) -> dict[str, object]:
     return payload
 
 
-def _require_updated_intent(cursor: object, intent_id: object) -> None:
-    if _first_row(cursor) is None:
+def _require_updated_intent(cursor: object, intent_id: object) -> bool:
+    """The updated row's ``has_match_choice`` (false where a statement does not return it)."""
+    row = _first_row(cursor)
+    if row is None:
         raise RuntimeError(f"Tag edit intent {intent_id!s} was not updated.")
+    return bool(_row_mapping(row).get("has_match_choice"))
 
 
 def _prepare_intent_sql() -> str:
@@ -496,6 +534,41 @@ def _narrow_changes_sql() -> str:
     return f"""
         update library.tag_edit_intents
         set updated_at = now(),{_NARROWED_CHANGES_SQL}
+        where id = %(intent_id)s::uuid
+          and status in ('prepared', 'files_verified', 'recovery_failed')
+        returning id::text as id
+    """
+
+
+# A file left alone carries its reason, every other change stays; no file keeps its size and time from before the save.
+_SETTLED_CHANGE_SQL = """(change - 'file_before') || case when %(reasons)s::jsonb -> (change ->> 'path') is null
+                then '{}'::jsonb
+                else jsonb_build_object('left_alone', %(reasons)s::jsonb -> (change ->> 'path')) end"""
+
+
+def _settle_failed_save_sql() -> str:
+    return f"""
+        update library.tag_edit_intents
+        set updated_at = now(), changes = (
+              select jsonb_agg({_SETTLED_CHANGE_SQL} order by position)
+              from jsonb_array_elements(changes) with ordinality as recorded(change, position)
+            )
+        where id = %(intent_id)s::uuid
+          and status in ('prepared', 'files_verified', 'recovery_failed')
+        returning id::text as id
+    """
+
+
+def _leave_files_alone_sql() -> str:
+    return f"""
+        update library.tag_edit_intents
+        set status = 'recovery_failed', updated_at = now(),
+            last_error = 'A file whose tag write broke off, or may have, is left alone.',
+            changes = (
+              select jsonb_agg({_SETTLED_CHANGE_SQL} order by position)
+              from jsonb_array_elements(changes) with ordinality as recorded(change, position)
+              where %(reasons)s::jsonb -> (change ->> 'path') is not null
+            )
         where id = %(intent_id)s::uuid
           and status in ('prepared', 'files_verified', 'recovery_failed')
         returning id::text as id
@@ -535,14 +608,22 @@ def _mark_terminal_sql() -> str:
           on conflict (track_file_id) do update
             set text_corrections = excluded.text_corrections, written_at = now()
         )
-        select id::text as id from terminal
+        -- Whether the save holds an answer to "This edit no longer matches MusicBrainz" (rows 7–8).
+        select terminal.id::text as id, exists (
+          select 1 from ops.tag_edit_match_choices choice
+          where choice.intent_id = terminal.id and terminal.status = 'completed') as has_match_choice
+        from terminal
     """
 
 
 def _mark_recovery_failed_sql() -> str:
+    # Verified files were written whole. The status says so no longer, so their record must not raise the question.
+    narrowed = _NARROWED_CHANGES_SQL.replace(
+        "jsonb_agg(change ", "jsonb_agg(case when status = 'files_verified' then change - 'file_before' else change end ",
+    )
     return f"""
         update library.tag_edit_intents
-        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s,{_NARROWED_CHANGES_SQL}
+        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s,{narrowed}
         where id = %(intent_id)s::uuid
           and status in ('prepared', 'files_verified', 'recovery_failed')
         returning id::text as id

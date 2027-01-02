@@ -100,6 +100,7 @@ def test_build_private_track_row_read_projects_favorite_song_rows_with_shared_co
             "disc_subtitle": None,
             "title": "Subdivisions",
             "secondary_artist": None,
+            "secondary_credit": None,
             "title_display": {
                 "active_mode": "local_tags",
                 "supported_modes": ["local_tags", "provider_title"],
@@ -212,6 +213,7 @@ def test_build_private_track_row_read_wraps_playlist_rows_without_changing_share
             "disc_subtitle": None,
             "title": "Subdivisions",
             "secondary_artist": None,
+            "secondary_credit": None,
             "title_display": {
                 "active_mode": "local_tags",
                 "supported_modes": ["local_tags", "provider_title"],

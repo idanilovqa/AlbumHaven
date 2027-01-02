@@ -105,6 +105,11 @@ def test_ownerless_source_change_keeps_explicit_empty_membership_journal(source,
                 else:
                     connection.execute('update library.library_roots set is_active=false where id=%s', (row_id,))
             dirty = connection.execute('select album_id,album_keys,first_gallery_generation from library.local_relation_dirty_albums where library_id=%s', (library_id,)).fetchall()
+            if (source, operation) == ('local_artists', 'delete'):
+                # 0483: a deleted artist holds nothing (0431 retires only those at commit) and journals nothing;
+                # album zero here made the whole library stale after its publication had consumed its marks.
+                assert dirty == []
+                return
             assert len(dirty) == 1
             assert dirty[0][0:2] == (0, [])
             assert dirty[0][2] is not None
@@ -129,9 +134,7 @@ def test_full_initializer_can_replace_malformed_legacy_alias_maps(old_maps):
                   and libraries.library_kind='local'""").fetchone()
             scan_cache = metadata.setdefault('scan_cache', {})
             views = scan_cache.setdefault('relation_views', {})
-            for field in ('family_to_artists', 'folder_related'):
-                views.setdefault(field, {})
-            for field in ('artists', 'artists_sidebar', 'sidebar_families'):
+            for field in ('artists', 'artists_sidebar'):
                 views.setdefault(field, [])
             views.update(alias_to_canonical=old_maps, canonical_to_aliases=old_maps)
             connection.execute('update library.libraries set metadata=%s where id=%s', (Jsonb(metadata), library_id))

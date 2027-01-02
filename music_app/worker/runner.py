@@ -251,6 +251,7 @@ class BackgroundRunner:
         instances: WorkerInstances,
         listen: Callable[["BackgroundRunner"], object] | None = None,
         announcements: Mapping[str, Callable[[dict], None]] | None = None,
+        status_check: Callable[[], None] | None = None,
         logger: logging.Logger | None = None,
         poll_seconds: float = POLL_SECONDS,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
@@ -277,6 +278,7 @@ class BackgroundRunner:
         # What this process does when the worker announces a committed change (`announce_to_web`): kind -> handler.
         self.announcements = dict(announcements or {})
         self._announcement_parts = PartAssembler()
+        self._status_check = status_check  # at each heartbeat: what an announcement that never came would have said
         self._listen = listen
         self._listener = None
         self._maintenance: threading.Thread | None = None
@@ -418,6 +420,11 @@ class BackgroundRunner:
             except Exception:
                 self.logger.warning("Background runner heartbeat failed.", exc_info=True)
             self._check_version_skew()
+            if self._status_check is not None:
+                try:
+                    self._status_check()
+                except Exception:
+                    self.logger.warning("The shown background state could not be checked.", exc_info=True)
             if self._announcement_parts.drop_stale():
                 self.logger.warning("A background announcement arrived incomplete and was not applied.")
             if time.monotonic() < next_maintenance:

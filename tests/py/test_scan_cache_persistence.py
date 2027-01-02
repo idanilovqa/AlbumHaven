@@ -8,7 +8,9 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from music_app.services.emptied_album_choices import KINDS
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+from tests.py.fake_server_cursor import NamedCursors
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +31,10 @@ class FakeCursor:
 
     def fetchall(self):
         return list(self._rows)
+
+    def fetchmany(self, size):
+        taken, self._rows = self._rows[:size], self._rows[size:]
+        return taken
 
     def fetchone(self):
         return self._rows[0] if self._rows else None
@@ -117,7 +123,7 @@ def test_load_separate_release_keys_accepts_dict_rows():
     assert _load_separate_release_keys(connection) == {"artist::album"}
 
 
-class FakeConnection:
+class FakeConnection(NamedCursors):
     def __init__(self, *, snapshot_rows=None, file_rows=None, bootstrap_ready=True, relation_ready=False):
         from music_app.services import relation_projection_postgres as relations
         from music_app.services import scoped_relation_projection as scoped
@@ -246,7 +252,7 @@ class FakeConnection:
             or normalized.startswith("select id,album_key from library.local_albums")
             or normalized.startswith("delete from library.local_relation_")
             or normalized.startswith("insert into library.local_relation_")
-            or normalized.startswith("with desired as")
+            or (normalized.startswith("select ") and " from library.local_relation_" in normalized and "order by" in normalized)
         ):
             return self.projection_connection.execute(sql, params)
         if "bootstrap_context_ready" in sql:
@@ -326,6 +332,26 @@ def test_cue_track_rows_preserve_source_independent_identity_across_reorder():
     assert [row["program_ordinal"] for row in reordered] == [0, 1]
 
 
+def test_a_folded_pregap_keeps_every_tracks_identity():
+    """Track 1 starts at frame 0 once its short pregap plays as its start; its identity still measures from the
+    sheet's INDEX 01, so its row (with its loops and history) and every later track's are the same rows."""
+    from dataclasses import replace
+
+    from music_app.services.cue_program import parse_cue_program, resolve_cue_timeline
+    from music_app.services.scan_cache_persistence import _cue_track_rows
+
+    sheet = ('TITLE "Album"\nPERFORMER "Artist"\nFILE image.flac WAVE\n  TRACK 01 AUDIO\n    TITLE "First"\n'
+             '    INDEX 01 00:00:30\n  TRACK 02 AUDIO\n    TITLE "Second"\n    INDEX 01 01:00:00\n')
+    folded = resolve_cue_timeline(parse_cue_program(sheet, source_name="album.cue"), media_frames={"image.flac": 9_000})
+    first, second = folded.tracks
+    assert first.start_frame == 0
+    unfolded = replace(folded, tracks=(replace(first, start_frame=30), second))
+
+    assert [row["track_key"] for row in _cue_track_rows(folded)] == [
+        row["track_key"] for row in _cue_track_rows(unfolded)]
+    assert [row["duration_frames"] for row in _cue_track_rows(folded)] == [4_500, 4_500]
+
+
 def test_cue_track_rows_disambiguate_duplicate_evidence_and_reject_unresolved_tracks():
     from music_app.services.cue_program import CueProgram, CueTrack
     from music_app.services.scan_cache_persistence import _cue_track_rows
@@ -399,7 +425,7 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
             if "insert into library.cue_programs" in normalized:
                 return FakeCursor([{"id": 6}])
             if "insert into library.cue_media_sources" in normalized:
-                return FakeCursor([{"id": 20, "private_path": params["private_path"]}])
+                return FakeCursor([{"id": 20, "private_path": params["private_path"], "disc_number": 2}])
             if "insert into library.local_tracks" in normalized:
                 return FakeCursor([{
                     "id": 10 if params["track_key"] == track_rows[0]["track_key"] else 11,
@@ -436,6 +462,9 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
     track_params = [params for sql, params in connection.executed
                     if "insert into library.local_tracks" in _normalized_sql(sql)]
     assert {params["artist_id"] for params in track_params} == {44}
+    # Each track is on the disc of the image it plays, a stored one included.
+    assert [params["disc_number"] for params in track_params] == [2, 2]
+    assert "disc_number = excluded.disc_number" in track_insert
     segment_params = [params for sql, params in connection.executed
                       if "insert into library.cue_track_segments" in _normalized_sql(sql)]
     assert all(isinstance(json.loads(params["provenance"]), dict) for params in segment_params),         "cue_track_segments.provenance must be a JSON object (migration 0181)"
@@ -1130,7 +1159,6 @@ def test_one_file_reconciliation_never_rebuilds_full_library_relations(monkeypat
         pytest.fail("one-file reconciliation must not rebuild full-library relations")
 
     monkeypatch.setattr(persistence, "load_relation_source_rows_sql", unexpected_global_work)
-    monkeypatch.setattr(persistence, "replace_artist_family_projection_in_transaction", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_search_projection_in_transaction", unexpected_global_work)
     # The scoped publication runs this text through load_scoped_relation_source_rows; the full loader is forbidden.
     scoped_source_sql = relations._relation_source_rows_sql(scoped=True)
@@ -2513,7 +2541,7 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
     drained = []
     monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
-                        lambda config, **_kwargs: drained.append(config) or {"initialized": True})
+                        lambda owner, **_kwargs: drained.append(owner) or {"initialized": True})
     monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
                         lambda *_a, **_k: pytest.fail("a cover save queued a whole-scope gallery rebuild"))
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://cover-save-owner-{rows}"}
@@ -2523,14 +2551,16 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     )
 
     assert result == {"album_rows_updated": rows}, "the save returned while its owner is still queued"
-    assert drained == [], "the save does not run the drain itself"
+    assert config not in drained, "the save does not run the drain itself"
     if not rows:
         assert submitted == [], "a save that changed nothing hands nothing to the owner"
         return
     assert len(submitted) == 1, "one owner queued after the commit"
     action, future = submitted[0]
     future.set_result(action())
-    assert drained == [config], "the queued owner drains the journaled album with no browse request"
+    # An earlier test's background owner may still be running and drain its own library here.
+    assert [owner for owner in drained if owner == config] == [config], (
+        "the queued owner drains the journaled album with no browse request")
 
 
 def test_a_cover_save_owner_returns_quietly_before_the_relation_projection_is_initialized(monkeypatch, caplog):
@@ -2592,7 +2622,7 @@ def test_postgres_cover_selection_rejects_stale_inventory_revision_after_lock_be
 
     events: list[str] = []
     publication_lock_sql = _normalized_sql(
-        scan_cache_persistence._inventory_publication_advisory_lock_sql()
+        scan_cache_persistence._inventory_publication_advisory_lock_sql(caller="cover_write")
     )
     inventory_revision_sql = _normalized_sql(
         scan_cache_persistence._load_inventory_mutation_revision_sql()
@@ -3265,12 +3295,40 @@ def test_set_based_track_upsert_skips_unchanged_conflict_rows():
     ) in sql
 
 
+def test_every_track_write_passes_an_images_disc_to_its_sheets_tracks():
+    from music_app.services import scan_cache_persistence as persistence
+
+    for sql, source in (
+        (persistence._upsert_local_track_sql(), "upserted_tracks"),
+        (persistence._finalize_detached_album_restore_sql(), "updated_tracks"),
+        (persistence._persist_targeted_inventory_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(updates_release_year=True), "updated_tracks"),
+    ):
+        assert persistence._cue_tracks_follow_image_disc_cte(source) in sql
+
+
+@pytest.mark.parametrize("updates_release_year", [False, True])
+def test_an_album_save_that_writes_no_disc_leaves_the_sheets_step_out(updates_release_year):
+    from music_app.services import scan_cache_persistence as persistence
+
+    without = persistence._persist_structural_album_tag_edit_sql(
+        updates_release_year=updates_release_year, writes_disc=False)
+    whole = persistence._persist_structural_album_tag_edit_sql(updates_release_year=updates_release_year)
+    assert "cue_" not in without
+    step = persistence._cue_tracks_follow_image_disc_cte("updated_tracks")
+    assert _normalized_sql(whole.replace(f"{step},", "")) == _normalized_sql(without), "nothing else differs"
+
+
 def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     from music_app.services import scan_cache_persistence
 
     sql = _normalized_sql(scan_cache_persistence._upsert_local_track_sql())
 
-    assert "returning library.local_tracks.id, library.local_tracks.album_id )" in sql
+    assert (
+        "returning library.local_tracks.id, library.local_tracks.album_id, "
+        "library.local_tracks.library_id, library.local_tracks.disc_number )"
+    ) in sql
     assert (
         "select distinct previous_track.album_id as vacated_album_id, "
         "upserted_tracks.album_id as successor_album_id from upserted_tracks "
@@ -3280,6 +3338,11 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     ) in sql
 
 
+# The read that starts a retirement, answered with an emptied album that holds every kind of carried state.
+_EMPTIED_HOLDING_ALL = [{"id": 5, "successor_key": "owner::next", "successor_artist_id": 7, "holds_rating": True, "holds_carried": True,
+                         **{kind.holds: False for kind in KINDS}}]
+
+
 def _move(vacated, successor):
     return {"vacated_album_id": vacated, "successor_album_id": successor}
 
@@ -3287,9 +3350,9 @@ def _move(vacated, successor):
 @pytest.mark.parametrize("vacated_batches, expected", [
     (
         [[_move(7, 9), _move(3, 4)], [_move(7, 9), _move(3, 5)]],
-        {"album_ids": [3, 7], "successor_ids": [None, 9]},
+        {"album_ids": [3, 3, 7], "successor_ids": [4, 5, 9], "split_ids": [3]},
     ),
-    ([[_move(3, None)], []], {"album_ids": [3], "successor_ids": [None]}),
+    ([[_move(3, None)], []], {"album_ids": [3], "successor_ids": [None], "split_ids": []}),
     ([[], []], None),
 ])
 def test_track_upsert_retires_only_vacated_albums_in_same_connection(
@@ -3303,6 +3366,11 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     class VacatingConnection(FakeConnection):
         def execute(self, sql, params=None):
             result = super().execute(sql, params)
+            if "holds_rating" in sql:
+                return FakeCursor([{**_EMPTIED_HOLDING_ALL[0], "id": album, "successor_key": successor and f"owner::{successor}"}
+                                   for album, successor in zip(params["album_ids"], params["successor_ids"])])
+            if sql.startswith("select album.id"):
+                return FakeCursor([{"id": album} for album in params["album_ids"]])
             return FakeCursor(next(batches)) if "vacated_album_id" in sql else result
 
     connection = VacatingConnection()
@@ -3317,34 +3385,69 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     if expected is None:
         assert retirement == []
     else:
-        (carry_sql, carry_params), (delete_sql, delete_params) = retirement
-        assert "insert into app.album_ratings" in carry_sql
+        # The read of the choices deletes only what holds nothing: here each album holds ratings.
+        (choices_sql, choices_params), *carries, (delete_sql, delete_params) = retirement
+        assert choices_sql.startswith("with emptied as materialized")
         assert "delete from library.local_albums" in delete_sql
-        assert carry_params == delete_params == expected
+        assert choices_params == delete_params == expected
+        # Nothing is carried where no album took the tracks.
+        assert [params for _sql, params in carries] == ([expected] if any(expected["successor_ids"]) else [])
 
 
-def test_retirement_carries_ratings_then_deletes_only_unowned_empty_albums():
+def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty():
     from music_app.services import empty_local_album_retirement as retirement
 
     executed = []
-    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params)))
+    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params))
+                                 or SimpleNamespace(fetchall=lambda: _EMPTIED_HOLDING_ALL if len(executed) <= 2 else []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
-    assert params == {"album_ids": [5], "successor_ids": [8]}
-    carry, disc_carry = _normalized_sql(carry_sql), _normalized_sql(disc_carry_sql)
-    identity_carry, delete = _normalized_sql(identity_carry_sql), _normalized_sql(delete_sql)
-    assert "on conflict (library_id, album_key, account_id) do nothing" in carry
-    assert "on conflict (library_id, album_key, account_id, disc_key) do nothing" in disc_carry
-    assert "on conflict (library_id, album_key) do nothing" in identity_carry
-    assert "state.provenance" in carry and "state.provenance" in disc_carry and "state.tag_differs" in identity_carry
-    assert "carried.rating is not distinct from state.rating" in delete
-    assert "and carried.disc_key = state.disc_key" in delete
-    assert "carried.artist_mbid is not distinct from state.artist_mbid" in delete
-    carried_guards = {"rating", "disc_rating", "artist_identity"}
-    for name, clause in retirement.RETIREMENT_GUARDS:
-        for sql in (delete, carry, disc_carry, identity_carry):
-            assert (_normalized_sql(clause) in sql) is (name not in carried_guards)
+    # First the emptied albums, then what they hold (no choice here), then the ratings it would drop, for Log History
+    # (none here, so no entry). The read of what they hold deletes only an album that holds nothing.
+    (read_sql, _), (choices_sql, _), (dropped_sql, _), (carry_sql, _), (delete_sql, params) = executed
+    for sql in (read_sql, choices_sql, dropped_sql):
+        assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(sql)
+    assert params == {"album_ids": [5], "successor_ids": [8], "split_ids": []}
+    carry, delete = _normalized_sql(carry_sql), _normalized_sql(delete_sql)
+    ratings, disc_ratings, identities, *_ = (_normalized_sql(table.statement()) for table in retirement.CARRIED_TABLES)
+    assert "on conflict (library_id, album_key, account_id) do nothing" in ratings
+    assert "on conflict (library_id, album_key, account_id, disc_key) do nothing" in disc_ratings
+    assert "on conflict (library_id, album_key) do nothing" in identities
+    assert "held.provenance" in ratings and "held.provenance" in disc_ratings and "held.decided_by_account_id" in identities
+    # One statement for every table, which looks the moved albums up once.
+    assert all(_normalized_sql(table.statement()) in carry for table in retirement.CARRIED_TABLES)
+    assert {table.table for table in retirement.CARRIED_TABLES} < retirement.ALBUM_CHILD_TABLES
+    # An empty row goes whatever it holds; only a track keeps it.
+    for sql in (delete, carry):
+        assert sql.count(_normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL)) == 1
+    assert "carried." not in delete
+
+
+def test_nothing_is_carried_where_no_album_took_the_tracks():
+    from music_app.services import empty_local_album_retirement as retirement
+
+    executed = []
+    emptied = [{**_EMPTIED_HOLDING_ALL[0], "holds_rating": False, "successor_key": None}]
+    connection = SimpleNamespace(execute=lambda sql, params: executed.append(sql)
+                                 or SimpleNamespace(fetchall=lambda: emptied if len(executed) <= 2 else []))
+    retirement.retire_vacated_local_albums(connection, [(5, None), (6, None)])
+    retirement.retire_vacated_local_albums(connection, [])
+
+    # What they hold, what a person chose about them, and the delete.
+    assert len(executed) == 3 and executed[1] == retirement._EMPTIED_CHOICES_SQL and retirement._CARRY_SQL not in executed
+
+
+def test_a_carried_table_may_name_its_album_by_id():
+    from music_app.services.empty_local_album_retirement import CarriedTable
+
+    copied = _normalized_sql(CarriedTable("library.notes", keys=("slot",), copied=("note",), album="album_id").statement())
+    moved = _normalized_sql(CarriedTable("library.notes", keys=("slot",), moves=True, album="album_id").statement())
+
+    assert "insert into library.notes as own (album_id, slot, note) select held.new_album, held.slot, held.note" in copied
+    assert "on conflict (album_id, slot) do nothing" in copied
+    assert "set album_id = held.new_album" in moved and "own.slot = held.slot" in moved
+    for sql in (copied, moved):
+        assert "held.album_id = vacated.album_id" in sql and "library_id" not in sql
 
 
 def test_set_based_track_file_sql_preserves_scoped_upsert_contract():
@@ -3900,7 +4003,7 @@ def test_exception_file_with_album_tags_stays_detached_from_album_inventory(monk
     assert track_rows[0]["album_key"] is None
 
 
-def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_metadata_on_same_transaction(monkeypatch):
+def test_explicit_scan_publishes_search_names_before_compilation_aware_ready_metadata_on_same_transaction(monkeypatch):
     from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -3910,21 +4013,10 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
     relation_views = {
         "artists": ["Artist One", "Artist Two"],
         "artists_sidebar": ["Artist One"],
-        "family_to_artists": {},
-        "folder_related": {"Artist One": ["Artist Two"]},
-        "sidebar_families": [],
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
     }
     published_relation_timestamps = []
-
-    def replace_family_projection(active_connection, payload, *, relations_last_built):
-        assert active_connection is connection
-        assert payload["folder_related"] == relation_views["folder_related"]
-        assert payload["artists"] == relation_views["artists"]
-        assert relations_last_built > 0
-        published_relation_timestamps.append(relations_last_built)
-        events.append("family_replace")
 
     published_search_metadata = []
 
@@ -3937,16 +4029,11 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
     ):
         assert active_connection is connection
         assert payload["artists"] == relation_views["artists"]
-        assert payload["folder_related"] == relation_views["folder_related"]
-        assert relations_last_built == published_relation_timestamps[0]
+        assert relations_last_built > 0
+        published_relation_timestamps.append(relations_last_built)
         published_search_metadata.append(dict(metadata))
         events.append("search_replace")
 
-    monkeypatch.setattr(
-        scan_cache_persistence,
-        "replace_artist_family_projection_in_transaction",
-        replace_family_projection,
-    )
     monkeypatch.setattr(
         scan_cache_persistence,
         "replace_artist_search_projection_in_transaction",
@@ -3984,7 +4071,7 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
         rebuild_relation_projection=True,
     )
 
-    assert events == ["family_replace", "search_replace", "scan_cache_save"]
+    assert events == ["search_replace", "scan_cache_save"]
     snapshot_params = next(
         params
         for sql, params in connection.executed
@@ -4009,6 +4096,9 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
 
 
 def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4043,6 +4133,9 @@ def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch)
 
 
 def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4066,6 +4159,9 @@ def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatc
 
 
 def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4101,9 +4197,6 @@ def test_unrebuilt_projection_with_changed_fingerprint_stays_stale_and_preserves
     relation_views = {
         "artists": ["Artist One", "Artist Two"],
         "artists_sidebar": ["Artist One"],
-        "family_to_artists": {"artist-one": ["Artist One", "Artist Two"]},
-        "folder_related": {"Artist One": ["Artist Two"]},
-        "sidebar_families": [],
         "alias_to_canonical": {"Artist Two": "Artist One"},
         "canonical_to_aliases": {"Artist One": ["Artist Two"]},
     }
@@ -4130,7 +4223,7 @@ def test_unrebuilt_projection_with_changed_fingerprint_stays_stale_and_preserves
     replacements = []
     monkeypatch.setattr(
         scan_cache_persistence,
-        "replace_artist_family_projection_in_transaction",
+        "replace_artist_search_projection_in_transaction",
         lambda *_args, **_kwargs: replacements.append("replace"),
     )
     monkeypatch.setattr(
@@ -4190,9 +4283,6 @@ def test_equal_caller_views_do_not_replace_or_certify_unhealthy_existing_project
     relation_views = {
         "artists": ["Artist One", "Artist Two"],
         "artists_sidebar": [],
-        "family_to_artists": {"artist-one": ["Artist One", "Artist Two"]},
-        "folder_related": {"Artist One": ["Artist Two"]},
-        "sidebar_families": [],
         "alias_to_canonical": {"Artist Two": "Artist One"},
         "canonical_to_aliases": {"Artist One": ["Artist Two"]},
     }
@@ -4210,7 +4300,7 @@ def test_equal_caller_views_do_not_replace_or_certify_unhealthy_existing_project
     replacements = []
     monkeypatch.setattr(
         scan_cache_persistence,
-        "replace_artist_family_projection_in_transaction",
+        "replace_artist_search_projection_in_transaction",
         lambda *_args, **_kwargs: replacements.append("replace"),
     )
     monkeypatch.setattr(
@@ -4321,9 +4411,6 @@ def _complete_projection_for_certification(artist):
     return {
         "artists": [artist],
         "artists_sidebar": [{"artist": artist, "count": 1}],
-        "family_to_artists": {},
-        "folder_related": {artist: set()},
-        "sidebar_families": [],
         "alias_to_canonical": {artist: artist},
         "canonical_to_aliases": {artist: [artist]},
     }
@@ -4670,8 +4757,9 @@ def test_postgres_scan_cache_adapter_loads_snapshot_without_file_cache_json(monk
     # One keyed page holds the whole (small) cache; the repeatable-read and index-walk settings come first.
     assert load_file_entries == [{"source": "runtime_scan_cache", "after": "", "limit": 5000}]
     assert [sql for sql, _params in connection.executed if sql.startswith("set ")] == [
-        "set transaction isolation level repeatable read, read only", "set local enable_seqscan = off"]
-    assert len(connection.executed) == 5
+        "set transaction isolation level repeatable read, read only",
+        "set local enable_seqscan = off", "set local enable_sort = off"]
+    assert len(connection.executed) == 6
 
 
 @pytest.mark.parametrize("physical_compilation", ["absent", None, True, False])
@@ -4919,11 +5007,12 @@ def test_postgres_scan_cache_load_uses_authoritative_private_path():
     assert file_cache[current_path]["path"] == current_path
 
 
-def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them(monkeypatch):
+def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_after_each(monkeypatch):
     from music_app.services import foreground_requests, scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
     paths = [f"C:/Library/Artist/Album/{index:02d}.mp3" for index in range(5)]
+    left_out = paths[1]  # a page's last file
     rows = [{"private_path": path, "file_entry": {
         "path": path, "album": "Album", "album_artist": "Artist", "artist": "Artist", "title": path,
     }} for path in paths]
@@ -4936,16 +5025,19 @@ def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them
 
     def execute(sql, params=None):
         if "private_path > %(after)s" in sql:
-            # The database's keyed page: the rows after the last path read, in path order, at most `limit`.
+            # The database's keyed page: at most `limit` files after the last one met, in path order; one the
+            # read leaves out is met and has no columns.
             page = [row for row in rows if row["private_path"] > params["after"]][:params["limit"]]
             pages.append((params["after"], [row["private_path"] for row in page]))
-            return FakeCursor(page)
+            return FakeCursor([{**({**row, "file_entry": None, "private_path": None}
+                                   if row["private_path"] == left_out else row), "walked_path": row["private_path"]}
+                               for row in page])
         return real_execute(sql, params)
 
     connection.execute = execute
     pauses = []
     monkeypatch.setattr(scan_cache_persistence, "_SNAPSHOT_PAGE_ROWS", 2)
-    monkeypatch.setattr(foreground_requests, "step_aside", lambda: pauses.append(len(pages)) or 0.0)
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda _wait: pauses.append(len(pages)) or 0.0)
     adapter = PostgresScanCacheAdapter(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
         connect=lambda _database_url: connection,
@@ -4953,9 +5045,9 @@ def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them
 
     file_cache, *_metadata = adapter.load_snapshot_strict("root-identity")
 
-    assert list(file_cache) == paths, "every entry once, in path order"
+    assert list(file_cache) == [path for path in paths if path != left_out], "every entry once, in path order"
     assert pages == [("", paths[0:2]), (paths[1], paths[2:4]), (paths[3], paths[4:5])]
-    assert pauses == [1, 2], "the scan steps aside between pages, not after the last"
+    assert pauses == [1, 2, 3], "a short page is one step"
 
 
 def test_postgres_scan_cache_adapter_ignores_mismatched_root_identity(monkeypatch):
@@ -5571,7 +5663,7 @@ def test_postgres_scan_cache_snapshot_seeds_missing_ratings_on_every_publication
     ]
 
 
-def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch):
+def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch, caplog):
     from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -5640,13 +5732,19 @@ def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(
         ],
     )
 
-    adapter.save_snapshot(
-        {},
-        "root-identity",
-        5.0,
-        publication_commit_guard=guard,
-    )
+    with caplog.at_level("INFO", logger=scan_cache_persistence.__name__):
+        adapter.save_snapshot(
+            {},
+            "root-identity",
+            5.0,
+            publication_commit_guard=guard,
+        )
 
+    # One line of counts and times when it ends; this one publishes no relations.
+    line, = [record.getMessage() for record in caplog.records if "Library publication files=" in record.getMessage()]
+    assert re.fullmatch(
+        r"Library publication files=0 albums=1 lock_wait_ms=\d+ lock_held_ms=\d+ "
+        r"facts_ms=0 entries_ms=0 search_tables_ms=0 gallery_ms=0", line), line
     assert events == [
         "album_inventory",
         "scan_snapshot",
@@ -5915,3 +6013,31 @@ def test_cover_selection_drops_a_stale_track_cover_size_unless_it_writes_the_new
     # The cover planner trusts a stored size only beside the cover it measured.
     assert "'local_cover_width'" in removed and "'local_cover_height'" in removed
     assert ("%(local_cover_width)s::integer" in file_entry_update) is include_local_dimensions
+
+
+def test_a_full_scans_publication_does_not_step_aside_for_a_save_that_waits_for_its_lock(monkeypatch):
+    """Covers saved meanwhile make it build the albums again, under the lock: it paused there for the requests in
+    flight, and one of them can be the save that waits for this lock."""
+    from music_app.services import foreground_requests, scan_cache_persistence
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    waits, revisions = [], iter((1, 2))
+    monkeypatch.setattr(scan_cache_persistence, "Jsonb", None)
+    monkeypatch.setattr(scan_cache_persistence, "_load_cover_mutation_revision", lambda _connection: next(revisions, 2))
+    monkeypatch.setattr(scan_cache_persistence, "_with_newer_cover_selections", lambda entries, _newer: dict(entries))
+    monkeypatch.setattr(foreground_requests, "busy", lambda: True)
+    monkeypatch.setattr(foreground_requests, "wait_until_idle", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(foreground_requests, "monotonic", iter(range(10_000)).__next__)
+
+    def build_albums(_file_cache, _selected_artists):
+        waits.append(foreground_requests.step_aside())
+        return []
+
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: FakeConnection(), build_albums=build_albums,
+    )
+    adapter.save_snapshot({}, "root-identity", 5.0)
+
+    assert waits[0] > 0, "before the lock it steps aside"
+    assert len(waits) > 1 and set(waits[1:]) == {0.0}

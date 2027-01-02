@@ -124,6 +124,17 @@ function setCombineSimilarArtistsPreference(artist, enabled) {
   persistCombineSimilarArtistsPreferences();
 }
 
+// One choice for every artist: a family band shows all its albums, or only those the connecting members are on.
+const FAMILY_ALL_ALBUMS_STORAGE_KEY = 'albumhaven.familyAllAlbums.v1';
+
+function getFamilyAllAlbumsPreference() {
+  return getLocalStorageItem(FAMILY_ALL_ALBUMS_STORAGE_KEY, 'false') === 'true';
+}
+
+function setFamilyAllAlbumsPreference(enabled) {
+  setLocalStorageItem(FAMILY_ALL_ALBUMS_STORAGE_KEY, enabled ? 'true' : 'false');
+}
+
 function escapeGalleryPreferenceRegex(value) {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

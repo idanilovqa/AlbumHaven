@@ -121,6 +121,7 @@ def announce_to_web(connection, kind: str, **fields: object) -> None:
 
 def build_runner(
     config: Mapping[str, object], *, mode: str, roles, logger=None, announcements=None, registry: Registry | None = None,
+    status_check=None,
 ) -> BackgroundRunner:
     from music_app.worker.instances import WorkerInstances
     from music_app.worker.listener import JobNotificationListener
@@ -136,6 +137,7 @@ def build_runner(
         instances=WorkerInstances(connect),
         listen=lambda runner: JobNotificationListener(runner, url).start(),
         announcements=announcements,
+        status_check=status_check,
         logger=logger,
     )
 

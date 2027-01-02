@@ -68,6 +68,9 @@ _OTHER_RECORDING = re.compile(
 _YEAR_EDITION = re.compile(
     r"\s*(?:[\(\[]|\s-\s)\s*((?:19|20)\d\d)\s+(?:re-?mix(?:ed)?|re-?master(?:ed)?|re-?record(?:ed|ing)?|mix|version|edition)"
     r"\b[^)\]]*[\)\]]?\s*$", re.I)
+_INITIALS = re.compile(r"(?<=\b[a-z]) (?=[a-z]\b)")
+# Letters that are no accented form of another one, by the Latin letters they are commonly written with ("Bjørn").
+_LATIN_LETTERS = str.maketrans({"ø": "o", "æ": "ae", "œ": "oe", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"})
 _NUMBERS = {word: str(number) for number, words in enumerate((
     "one i", "two ii", "three iii", "four iv", "five v", "six vi", "seven vii", "eight viii", "nine ix", "ten x"), 1)
     for word in words.split()}
@@ -132,7 +135,9 @@ class SongPlays:
 def name_key(value: object) -> str:
     """One spelling for a name: case, accents, punctuation, "&" and Cyrillic aside; other scripts stay."""
     text = unicodedata.normalize("NFKC", str(value or "")).replace("&", " and ").replace("'", "").replace("’", "")
-    folded = (text if text.isascii() else unicodedata.normalize("NFKD", transliterate_cyrillic(text))).casefold()
+    text = text.replace("`", "")
+    folded = (text if text.isascii() else unicodedata.normalize("NFKD", transliterate_cyrillic(text))).casefold(
+    ).translate(_LATIN_LETTERS)
     words = "".join(
         " " if not (char.isalnum() or unicodedata.combining(char)) else char
         for char in folded if not "\u0300" <= char <= "\u036f"
@@ -143,7 +148,8 @@ def name_key(value: object) -> str:
 
 @lru_cache(maxsize=262144)
 def artist_key(value: object) -> str:
-    key = name_key(value)
+    # Initials are one word: "U.K." and "J. S. Bach" are "UK" and "J.S. Bach".
+    key = _INITIALS.sub("", name_key(value))
     return key.removeprefix("the ") or key
 
 
@@ -151,6 +157,11 @@ def artist_key(value: object) -> str:
 def title_key(value: object) -> str:
     text = str(value or "")
     return name_key(_TITLE_LABEL.sub("", _FEATURED.sub("", text)).strip() or text)
+
+
+def is_other_recording(title: str) -> bool:
+    """Whether the title names a live, demo, instrumental or other recording of its song."""
+    return bool(_OTHER_RECORDING.search(title))
 
 
 def _song_title_key(song: "LocalSong") -> str:

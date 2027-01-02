@@ -1177,7 +1177,8 @@ test('album details show the applied value beside the tag, and the tag editor ke
   assert.equal(values.album_artist, 'fixture singer');
   assert.equal(values.album, 'lumor ivel');
   const table = read('music_app/static/js/runtime/tag-editor-and-optimistic-updates.js');
-  assert.match(table, /const displayTitle = String\(track\.display_title \|\| trackRow\?\.title \|\| track\.title \|\| ''\)\.trim\(\);/);
+  // The applied value first; for another copy's file, that of the album's own song; then the row's and the tag's.
+  assert.match(table, /const displayTitle = String\(track\.display_title \|\| copyCorrectedTitles\.get\(trackPath\) \|\| trackRow\?\.title\s+\|\| track\.title \|\| ''\)\.trim\(\);/);
   assert.match(table, /playbackTitle: String\(track\.title \|\| ''\)\.trim\(\),/);
 });
 

@@ -302,23 +302,95 @@ def _cover_of(connection, album):
                               (album["id"],)).fetchone()["cover_path"]
 
 
-@pytest.mark.parametrize(("chosen_main", "chosen_bonus", "joins"), [
-    (False, False, True), (True, True, False), (True, False, False), (False, True, False)])
-def test_live_differing_covers_keep_the_albums_apart_only_when_one_was_chosen_in_the_app(
-        pair, chosen_main, chosen_bonus, joins):
-    """The mark alone is also on covers nobody chose: two of those join, and each album's row keeps its own."""
+def _cover_state(connection, album):
+    """The album's cover and what its row says of how it got it."""
+    row = connection.execute(
+        "select cover_path, metadata ->> 'cover_selection_origin' as origin,"
+        " metadata ->> 'cover_selection_provenance' as provenance, metadata ? 'cover_before_join' as remembers"
+        " from library.local_albums where id = %s", (album["id"],)).fetchone()
+    return row["cover_path"], row["origin"], row["provenance"], row["remembers"]
+
+
+MAIN_COVER, BONUS_COVER = "/covers/main.jpg", "/covers/bonus.jpg"
+
+
+@pytest.mark.parametrize(("chosen_main", "chosen_bonus", "shown"), [
+    (True, False, MAIN_COVER), (False, True, BONUS_COVER), (False, False, MAIN_COVER)],
+    ids=["the main album's was chosen", "the bonus album's was chosen", "neither was chosen"])
+def test_live_albums_with_differing_covers_join_and_show_the_one_chosen_in_the_app_else_the_main_album_s(
+        pair, chosen_main, chosen_bonus, shown):
     setup_url, library_id, main, bonus = pair
     with isolatedPostgres._connect(setup_url) as connection:
-        _cover(connection, main, "/covers/main.jpg", chosen=chosen_main)
-        _cover(connection, bonus, "/covers/bonus.jpg", chosen=chosen_bonus)
+        _cover(connection, main, MAIN_COVER, chosen=chosen_main)
+        _cover(connection, bonus, BONUS_COVER, chosen=chosen_bonus)
+        before = _cover_state(connection, main), _cover_state(connection, bonus)
         _record(connection, library_id, main, bonus)
 
-        applied = apply_bonus_joins(connection, library_id, [bonus["id"]])
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) != ()
 
-        assert (applied != ()) is joins
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _cover_of(connection, main) == shown
+        # No cover is marked chosen that was not: the joined album's marks are those of the cover it shows.
+        assert _cover_state(connection, main)[1:3] == ("user", "explicit" if chosen_main or chosen_bonus else None)
+        assert _cover_state(connection, bonus) == before[1], "the bonus album's row keeps its own"
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert (_cover_state(connection, main), _cover_state(connection, bonus)) == before, "each cover as it was"
+        connection.rollback()
+
+
+def test_live_a_main_album_without_a_cover_shows_the_bonus_album_s_and_none_again_when_taken_apart(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, bonus, BONUS_COVER, chosen=False)
+        before = _cover_state(connection, main)
+        assert before[0] is None
+        _record(connection, library_id, main, bonus)
+
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert _cover_state(connection, main)[:3] == (BONUS_COVER, "user", None), "shown, and not marked chosen"
+        assert _cover_of(connection, bonus) == BONUS_COVER
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _cover_state(connection, main) == before
+        connection.rollback()
+
+
+def test_live_a_cover_given_the_joined_album_since_stays_when_the_join_is_taken_apart(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=False)
+        _cover(connection, bonus, BONUS_COVER, chosen=True)
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        assert _cover_of(connection, main) == BONUS_COVER
+        _cover(connection, main, "/covers/later.jpg", chosen=True)
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _cover_state(connection, main) == ("/covers/later.jpg", "user", "explicit", False)
+        connection.rollback()
+
+
+@pytest.mark.parametrize(("bonus_cover", "joins"), [(BONUS_COVER, False), (MAIN_COVER, True)],
+                         ids=["two covers", "the same cover"])
+def test_live_two_covers_chosen_in_the_app_keep_the_albums_apart_while_they_differ(pair, bonus_cover, joins):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, MAIN_COVER, chosen=True)
+        _cover(connection, bonus, bonus_cover, chosen=True)
+        _record(connection, library_id, main, bonus)
+
+        assert (apply_bonus_joins(connection, library_id, [bonus["id"]]) != ()) is joins
+
         assert _on(connection, bonus["track_ids"]) == {(main if joins else bonus)["album_key"]}
         assert (_stored(connection, library_id, bonus)["applied_at"] is not None) is joins
-        assert (_cover_of(connection, main), _cover_of(connection, bonus)) == ("/covers/main.jpg", "/covers/bonus.jpg")
+        assert (_cover_of(connection, main), _cover_of(connection, bonus)) == (MAIN_COVER, bonus_cover)
+        assert _cover_state(connection, main)[3] is False
         connection.rollback()
 
 

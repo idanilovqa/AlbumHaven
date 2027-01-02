@@ -37922,6 +37922,12 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
     if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getTrackFileName(proposal), reasons: [], ignorable_reasons: [] });
   });
 
+  (Array.isArray(album?.mixed_track_list?.songs) ? album.mixed_track_list.songs : []).forEach(song => {
+    const row = rows.find(item => item.path === song.path);
+    if (row) row.reasons = [...(row.reasons || []), MIXED_TRACK_LIST_LABEL];
+    else rows.push({ path: song.path, filename: String(song.path || '').split(/[\\/]/).pop(), reasons: [MIXED_TRACK_LIST_LABEL], ignorable_reasons: [] });
+  });
+
   (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
     .forEach(row => rows.push({ ...row, folderNeighbor: true }));
 
@@ -42061,14 +42067,16 @@ const MUSICBRAINZ_EDITION_WORDING = {
 
 
 
+const MIXED_TRACK_LIST_LABEL = 'Mixed track list';
 
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
-  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off', MIXED_TRACK_LIST_LABEL];
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
+  'MBID: Album name differs'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -42106,6 +42114,8 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
     album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
+    buildMixedTrackListHtml(album?.mixed_track_list),
+    buildMusicBrainzAlbumNameHtml(album?.musicbrainz_album_name),
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
@@ -42131,6 +42141,25 @@ function buildMusicBrainzBonusDiscHtml(bonus) {
   const discTitle = String(bonus.disc_title || '').trim();
   const link = `<button type="button" class="ui-text-link" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
   return `<p class="utility-detail-meta">Bonus disc of ${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}</p>`;
+}
+
+
+
+function buildMixedTrackListHtml(mixed) {
+  const titles = (Array.isArray(mixed?.albums) ? mixed.albums : [])
+    .map((album) => String(album?.title || '').trim()).filter(Boolean);
+  if (!titles.length) return '';
+  return `<p class="utility-detail-meta">${escapeHtml(titles.length === 1
+    ? `This album holds songs of another album: ${titles[0]}. Move them back to it with Edit Tags.`
+    : `This album holds songs of other albums: ${titles.join(', ')}. Move them back with Edit Tags.`)}</p>`;
+}
+
+
+function buildMusicBrainzAlbumNameHtml(name) {
+  const local = String(name?.local || '').trim();
+  const release = String(name?.release || '').trim();
+  if (!local || !release) return '';
+  return `<p class="utility-detail-meta">${escapeHtml(`Named “${local}”; its MusicBrainz release is “${release}”.`)}</p>`;
 }
 
 
@@ -46037,7 +46066,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
     const focusedReviewIndex = priorDetails.findIndex(detail => detail.contains?.(activeElement));
     const focusedReviewRef = priorDetails[focusedReviewIndex]?.getAttribute?.('data-copy-ref');
-    const retainReview = priorReviewForAlbum && priorReview.payload === selectedAlbum.duplicate_copy_review;
+
+
+    const retainReview = priorReviewForAlbum && selectedAlbum.duplicate_copy_review
+      && priorReview.payload === selectedAlbum.duplicate_copy_review;
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
     showProblematicDetail(els.detail, selectedAlbum.key, detailHtml);
@@ -65750,7 +65782,8 @@ function handleTagEditorMusicBrainzHintClick(event) {
 const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?', save: 'Yes, apply tags' };
 const TAG_EDIT_CONFIRM_MUSICBRAINZ = { title: 'This edit no longer matches MusicBrainz',
   text: 'Are you sure to apply these tag edits?', continue: 'Save, keep match', unlink: 'Save & unlink', save: 'Save',
-  leaves: (songs) => `${songs === 1 ? 'This song leaves' : 'These songs leave'} the album. The album keeps its MusicBrainz match.` };
+  leaves: (songs) => `${songs === 1 ? 'This song leaves' : 'These songs leave'} the album. The album keeps its MusicBrainz match.`,
+  joins: (name, artist, songs) => `“${name}” is already an album of ${artist}. ${songs === 1 ? 'This song' : 'These songs'} will join it.` };
 
 function tagEditMusicBrainzDifferences(updates) {
   const release = tagEditorMusicBrainzValues();
@@ -65799,8 +65832,12 @@ function syncTagEditConfirmMusicBrainz(updates) {
   modal.querySelector('#tag-edit-confirm-text').textContent = copy.text;
   const body = modal.querySelector('#tag-edit-musicbrainz-differs');
   body.hidden = !asking;
+
+  const joins = state.tagEditor?.joinsAlbum;
+  const joined = Boolean(joins) && differences.some((line) => line.field === 'album' && line.value === joins.title);
   body.innerHTML = asking ? `${tagEditMusicBrainzDifferencesHtml(differences)}${differences.some((line) => line.leaves)
-    ? `<p class="confirm-modal-text" data-musicbrainz-leaves>${escapeHtml(copy.leaves(Object.keys(updates).length))}</p>` : ''}` : '';
+    ? `<p class="confirm-modal-text" data-musicbrainz-leaves>${escapeHtml(copy.leaves(Object.keys(updates).length))}</p>` : ''}${joined
+    ? `<p class="confirm-modal-text" data-musicbrainz-joins>${escapeHtml(copy.joins(joins.title, joins.artist, Object.keys(updates).length))}</p>` : ''}` : '';
   const save = modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])');
   save.textContent = copy.save;
   save.hidden = answered;
@@ -65845,6 +65882,7 @@ async function askBeforeNewAlbum() {
   const edited = Object.entries(updates);
   const titles = new Set(edited.map(([, changes]) => changes?.album));
   const [title] = titles;
+  state.tagEditor.joinsAlbum = null;
   if (!albumKey || !edited.length || titles.size !== 1 || title === undefined
     || (edited.length === 1 && (state.tagEditor.tracks || []).length > 1)) return true;
   let answer;
@@ -65857,6 +65895,7 @@ async function askBeforeNewAlbum() {
   } catch (_error) {
     return true;
   }
+  if (answer?.joins_album === true) state.tagEditor.joinsAlbum = { title: String(title), artist: String(answer.artist_name || '') };
   if (answer?.new_album !== true) return true;
   const suggestions = Array.isArray(answer.suggestions) ? answer.suggestions : [];
   const rows = suggestions.map((item, index) => window.NavigationTree.renderItem({

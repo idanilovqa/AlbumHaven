@@ -7597,10 +7597,9 @@
     },
     {
       "id": "js:runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo",
-      "action": "MusicBrainz Info: the field, a candidate choice and an external link update only the modal's own nodes",
+      "action": "MusicBrainz Info: the field and a candidate choice update only the modal's own nodes",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:change",
-        "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:click",
         "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:input"
       ],
       "owners": [

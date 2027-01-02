@@ -470,8 +470,22 @@ _LINKS_SQL = (f"""with near_albums as materialized (
 # and the copies linked to them are relinked. The relink reads the classes counted here for those folders (the
 # statement's own write is not visible to it) and the stored ones elsewhere. ``copy_linked`` names the albums
 # whose links changed and the albums linked. It writes only folder classes and albums' links.
+# ``mine`` also carries what the relation pass's separation read needs of each song (MINE_BY_ALBUM_CTE), under
+# names of its own, so that the pass reads the given albums' songs once.
+_MINE_SEPARATION_COLUMNS = """,
+            tracks.library_id as song_library_id, tracks.title as song_title, tracks.disc_number as song_disc_number,
+            tracks.first_seen_at as song_first_seen_at"""
+# ``mine``, one row for each album with its songs as arrays: what album_separation_postgres's separation_tracks_sql
+# reads of an album's songs (``songs_read``). For the statement that holds COPY_LINK_CTES.
+MINE_BY_ALBUM_CTE = """mine_by_album as materialized (
+      select album_id, array_agg(id) as ids, array_agg(song_library_id) as library_ids,
+        array_agg(song_title) as titles, array_agg(song_disc_number) as disc_numbers,
+        array_agg(track_number) as track_numbers, array_agg(duration_seconds) as lengths,
+        array_agg(song_first_seen_at) as first_seen
+      from mine group by album_id
+    )"""
 COPY_LINK_CTES = (f"""
-    mine as materialized ({_PLACED_TRACKS.format(live="").replace(
+    mine as materialized ({_PLACED_TRACKS.format(live=_MINE_SEPARATION_COLUMNS).replace(
         '%(album_ids)s::bigint[]', 'array(select unnest(%(album_ids)s::bigint[]))')}
     ), mine_files as materialized (
       -- Each with its files, read once: the folders they are in, and which of the tracks are live. A track without

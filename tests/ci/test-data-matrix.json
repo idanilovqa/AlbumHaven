@@ -77061,7 +77061,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumDetailsShelf.spec.js",
-    "case": "pressing the shelf adds the album and puts it in its place; a refusal takes it out again",
+    "case": "pressing the shelf adds the album and puts it in its place, a second press takes it out; a refusal takes it out again",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

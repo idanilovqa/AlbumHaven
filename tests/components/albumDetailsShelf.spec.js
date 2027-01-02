@@ -7,7 +7,7 @@ const staticRoot = path.resolve(__dirname, '../../music_app/static');
 async function openStoreAlbum(page, { width, layout, title = 'Neverland II', added = false, answer = { ok: true, added: true, can_remove: true } }) {
   await page.setViewportSize({ width, height: 640 });
   await page.route('http://shelf.test/**', route => (route.request().url().includes('/home/releases/')
-    ? route.fulfill(answer ? { json: answer } : { status: 500, body: '' })
+    ? route.fulfill(!answer ? { status: 500, body: '' } : { json: route.request().method() === 'DELETE' ? { ok: true, added: false } : answer })
     : route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body style="margin:0;background:#111d2c"><main class="shell-main-surface">
       <header id="mobile-page-header" class="gallery-bar mobile-page-header" data-gallery-bar-layout="mobile-primary"><div class="gallery-bar__context"><h1 class="gallery-bar__title" id="mobile-page-title"></h1></div></header>
       <section id="track-modal"><div class="track-modal-dialog"><div class="track-modal-header"></div><div class="track-modal-body"><div id="track-modal-cover" class="track-modal-cover"><div class="track-modal-cover-shell" style="width:120px;height:120px"></div></div></div></div></section></main></body></html>` })));
@@ -89,18 +89,22 @@ for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
   });
 }
 
-test('pressing the shelf adds the album and puts it in its place; a refusal takes it out again', async ({ page }) => {
+test('pressing the shelf adds the album and puts it in its place, a second press takes it out; a refusal takes it out again', async ({ page }) => {
   await openStoreAlbum(page, { width: 1280, layout: 'classic_bar' });
   // Only the drawing answers the pointer: no box behind it.
   await page.getByRole('button', { name: 'Add to Library' }).hover();
   await expect(page.locator('.ui-shelf')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await page.getByRole('button', { name: 'Add to Library' }).click();
   await expect(page.locator('.ui-shelf')).toHaveClass(/is-in/);
-  await expect(page.locator('.ui-shelf')).toHaveAttribute('title', 'In your library');
+  await expect(page.locator('.ui-shelf')).toHaveAttribute('title', 'In your library. Remove');
   expect(await page.evaluate(() => window.toast)).toBe('Added to your library.');
   await page.evaluate(() => window.drawHeader(true));
-  await expect(page.getByRole('img', { name: 'In your library' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add to Library' })).toHaveCount(0);
+  // Owner 2027-01-01: the record on the shelf is the way to take the album out again.
+  await page.getByRole('button', { name: 'In your library. Remove' }).click();
+  await expect(page.locator('.ui-shelf')).not.toHaveClass(/is-in/);
+  await expect(page.getByRole('button', { name: 'Add to Library' })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.toast)).toMatch(/^Removed from your /);
 
   await openStoreAlbum(page, { width: 1280, layout: 'classic_bar', answer: null });
   await page.getByRole('button', { name: 'Add to Library' }).click();

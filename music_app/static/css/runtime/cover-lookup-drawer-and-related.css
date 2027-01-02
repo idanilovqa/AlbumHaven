@@ -389,6 +389,7 @@
   background: color-mix(in srgb, var(--appearance-error, #e77878) 9%, transparent);
 }
 .cover-lookup-task-elapsed {
+  white-space: nowrap;
   margin: 0;
   padding: 0;
   border: 0;

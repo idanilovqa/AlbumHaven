@@ -49,8 +49,7 @@ test.afterEach(async ({ appBarActions, galleryActions, librarySettingsActions, m
 
 async function expectAlbumUnderOwner({ galleryActions, navigationPanelActions, searchToolbarActions }) {
   const owner = ownedFixture.ownerName;
-  await galleryActions.goto('/');
-  await galleryActions.waitForGalleryReady();
+  await galleryActions.gotoAllArtistsFromHome();
   await searchToolbarActions.search(ownedFixture.album, { submitWithEnter: true });
   await navigationPanelActions.waitForSidebarSelection(owner);
   await galleryActions.waitForSelectedArtistGallery(owner, { queryValue: ownedFixture.album });

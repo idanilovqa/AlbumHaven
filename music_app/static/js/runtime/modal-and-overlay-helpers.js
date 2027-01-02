@@ -883,6 +883,8 @@ function openLooseTracksForLooseOnlySearch(matched = true) {
   const view = state.view || {};
   const query = String(view.query || '').trim();
   if (!query || state.ui?.looseOnlySearchSubmittedQuery !== query) return;
+  // A view the server did not answer holds no albums because none were read, not because none match.
+  if (state.ui?.galleryUnreachable) return;
   const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
   if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
     looseOnlySearchWithAlbums = search;
@@ -2487,6 +2489,7 @@ function getLightboxElements() {
     overlay: document.getElementById('image-lightbox'),
     image: document.getElementById('image-lightbox-image'),
     loading: document.getElementById('image-lightbox-loading'),
+    pending: document.getElementById('image-lightbox-pending'),
     error: document.getElementById('image-lightbox-error'),
     status: document.getElementById('image-lightbox-status'),
     retry: document.getElementById('image-lightbox-retry'),
@@ -3058,6 +3061,38 @@ function cancelActiveLightboxPreloader() {
   activePreloader.onload = null;
   activePreloader.onerror = null;
   state.lightbox.activePreloader = null;
+  // Closed or stepped on before the full size arrived: its download goes on, for the next time it is opened.
+  const fullSource = state.lightbox.activePreloaderFullSource;
+  state.lightbox.activePreloaderFullSource = '';
+  if (fullSource && typeof keepFullSizeArtDownload === 'function') keepFullSizeArtDownload(fullSource, activePreloader);
+}
+
+// Owner 2027-01-01: while a preview stands in for the full size still on its way, a small sign under it says so.
+function setLightboxFullSizePending(pending) {
+  const { pending: sign } = getLightboxElements();
+  if (sign) sign.hidden = !pending;
+}
+
+// Shows the full size whenever its running download ends, if its picture is still the one in the viewer.
+function showFullSizeWhenDownloaded(imageElement, loadToken, source, download) {
+  download.ready.then((decoded) => {
+    if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)) return;
+    if (decoded) {
+      cancelActiveLightboxPreloader();
+      state.lightbox.activeSourceIndex = 0;
+      showDecodedLightboxSource(imageElement, source, 0);
+      return;
+    }
+    // Its preload failed before anything else was tried: the viewer downloads it itself.
+    if (Number(state.lightbox.activeSourceIndex || 0) === 0) {
+      startLightboxSourcePreload(imageElement, loadToken);
+      return;
+    }
+    setLightboxFullSizePending(false);
+    if (!imageElement.hidden && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
+      showLightboxRetryControl('Retry full-size cover');
+    }
+  });
 }
 
 function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading, alt = '') {
@@ -3090,10 +3125,12 @@ function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
   state.lightbox.activeSourceShown = true;
   setLightboxImageSource(imageElement, source);
-  const { loading } = getLightboxElements();
+  if (sourceIndex === 0) setLightboxFullSizePending(false);
+  const { loading, pending } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
   if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
-  if (sourceIndex > 0 && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
+  // Nothing to retry while the full size is still on its way.
+  if (sourceIndex > 0 && (!pending || pending.hidden) && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
     showLightboxRetryControl('Retry full-size cover');
   }
 }
@@ -3106,12 +3143,15 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
   // The full-size art preloaded for this cover: its running download is awaited, never started a second time.
   if (preloadedFullSize && sourceIndex === 0 && expectedSource) {
     cancelActiveLightboxPreloader();
-    preloadedFullSize.ready.then((decoded) => {
-      if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)
-        || Number(state.lightbox.activeSourceIndex || 0) !== 0) return;
-      if (decoded) showDecodedLightboxSource(imageElement, expectedSource, 0);
-      else startLightboxSourcePreload(imageElement, loadToken);
-    });
+    showFullSizeWhenDownloaded(imageElement, loadToken, expectedSource, preloadedFullSize);
+    // Nothing on screen yet: a slow download gives way to the preview for the time being.
+    if (imageElement.hidden && sources.length > 1) {
+      state.lightbox.activeSourceTimeoutId = scheduleBrowserTimeout(() => {
+        if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)) return;
+        state.lightbox.activeSourceIndex = 1;
+        startLightboxSourcePreload(imageElement, loadToken);
+      }, LIGHTBOX_SOURCE_TIMEOUT_MS);
+    }
     return true;
   }
   if (!expectedSource) {
@@ -3136,6 +3176,9 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
   cancelActiveLightboxPreloader();
   const preloader = new Image();
   state.lightbox.activePreloader = preloader;
+  // The full size at its own address; a retry's address is used once and never kept.
+  const fullSource = sourceIndex === 0 && expectedSource === state.lightbox.activeFullSource ? expectedSource : '';
+  state.lightbox.activePreloaderFullSource = fullSource;
   const isCurrentLoad = () => (
     Number(loadToken || 0) === Number(state.lightbox.loadToken || 0)
     && state.lightbox.activePreloader === preloader
@@ -3148,6 +3191,11 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
     preloader.onload = null;
     preloader.onerror = null;
     state.lightbox.activePreloader = null;
+    state.lightbox.activePreloaderFullSource = '';
+    // Slow is not failed: the preview is shown meanwhile, and the full size takes its place when it arrives.
+    const download = reason === 'timeout' && fullSource && typeof keepFullSizeArtDownload === 'function'
+      ? keepFullSizeArtDownload(fullSource, preloader) : null;
+    if (download) showFullSizeWhenDownloaded(imageElement, loadToken, fullSource, download);
     if (
       reason === 'error'
       && sourceIndex === 0
@@ -3164,6 +3212,7 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
       }, LOCAL_FULL_SIZE_LIGHTBOX_RETRY_DELAY_MS);
       return;
     }
+    if (sourceIndex === 0) setLightboxFullSizePending(Boolean(download));
     state.lightbox.activeSourceIndex = sourceIndex + 1;
     startLightboxSourcePreload(imageElement, loadToken);
   };
@@ -3177,6 +3226,7 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
     Promise.resolve(decodeResult).then(() => {
       if (!isCurrentLoad()) return;
       state.lightbox.activePreloader = null;
+      state.lightbox.activePreloaderFullSource = '';
       // Its decoded full size is kept like a preloaded one, so stepping back to it shows it at once.
       if (sourceIndex === 0 && typeof adoptFullSizeArtPreload === 'function') {
         adoptFullSizeArtPreload(state.lightbox.activeFullSource, preloader);
@@ -3202,9 +3252,12 @@ function retryActiveLightboxImage() {
   if (!els.image || !Array.isArray(state.lightbox.activeSources) || !state.lightbox.activeSources.length) {
     return false;
   }
+  state.lightbox.activePreloaderFullSource = '';
   cancelActiveLightboxPreloader();
+  if (typeof dropFullSizeArtPreload === 'function') dropFullSizeArtPreload(state.lightbox.activeFullSource);
   const loadToken = Number(state.lightbox.loadToken || 0) + 1;
   state.lightbox.loadToken = loadToken;
+  setLightboxFullSizePending(true);
   state.lightbox.fullSizeRetryAttempted = true;
   state.lightbox.activeSourceIndex = 0;
   state.lightbox.activeSources[0] = buildLightboxCoverRetryUrl(state.lightbox.activeFullSource);
@@ -3298,6 +3351,7 @@ function applyLightboxImageItem(item) {
       }
     }
   }
+  setLightboxFullSizePending(true);
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
   return true;
 }

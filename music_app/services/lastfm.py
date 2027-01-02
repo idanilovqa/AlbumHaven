@@ -534,6 +534,7 @@ class LastfmScrobble:
     timestamp: int
     artist: str
     track: str
+    album: str = ""
 
 
 LASTFM_RECENT_TRACKS_PAGE_LIMIT = 200
@@ -572,6 +573,7 @@ def get_lastfm_scrobbles_between(
                 timestamp=int(uts),
                 artist=(track.findtext("artist") or "").strip(),
                 track=(track.findtext("name") or "").strip(),
+                album=(track.findtext("album") or "").strip(),
             ))
     return scrobbles, int(pages)
 

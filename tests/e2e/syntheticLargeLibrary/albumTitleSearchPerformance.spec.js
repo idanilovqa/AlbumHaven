@@ -32,6 +32,7 @@ test.describe(`${CASE_ID} synthetic-large album-title search performance`, () =>
 
     await stepLogger.step('Open the production app and wait for root readiness', async () => {
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 

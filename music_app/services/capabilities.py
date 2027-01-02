@@ -17,6 +17,8 @@ CAPABILITY_ACTIONS = MappingProxyType({
         "app.shell.read", "app.bootstrap.read", "app.status.read",
         "library.browse.read", "library.artwork.read",
         "library.virtual_discography.read", "library.virtual_discography.create",
+        # New and upcoming releases on Home: every member sees them and may add one to the library.
+        "library.releases.read", "library.releases.add",
     }),
     "play": frozenset({
         "library.media.read", "integration.lastfm.now_playing",
@@ -31,7 +33,8 @@ CAPABILITY_ACTIONS = MappingProxyType({
         "library.covers.upload", "library.covers.link",
         "library.covers.tasks.read", "library.covers.tasks.manage",
     }),
-    "delete": frozenset({"library.inventory.manage", "library.covers.delete"}),
+    # library.releases.remove: taking out an album only other members want (owner decision 2026-12-26).
+    "delete": frozenset({"library.inventory.manage", "library.covers.delete", "library.releases.remove"}),
     "admin": frozenset({
         "accounts.read", "accounts.create", "accounts.manage",
         "accounts.membership.manage", "accounts.capabilities.manage",

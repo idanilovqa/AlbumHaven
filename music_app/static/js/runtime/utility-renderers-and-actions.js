@@ -1149,6 +1149,8 @@ function renderUtilityModalContent(options = {}) {
     renderUtilityIntegrations();
   } else if (activeTab === 'appearance') {
     renderUtilityAppearance();
+  } else if (activeTab === 'release-sites') {
+    renderUtilityReleaseSites();
   } else if (activeTab === 'android') {
     renderUtilityAndroid();
   } else {

@@ -26,10 +26,12 @@ export class MobileLayoutPage {
     this.artistHeading = page.locator('#shell-navigation-rail :is(h2, .mobile-artists-mode-button[aria-pressed="true"]):visible');
     this.homeCards = this.home.locator('.album-card');
     this.homeAlbums = this.home.locator('[data-open-tracklist]');
-    this.homeTabs = this.home.getByRole('tablist', { name: 'Recent listening' });
-    this.homePanel = this.home.locator('.mobile-home-empty:visible');
+    this.homePanel = this.home.locator('#mobile-home-recent');
+    this.homePeriod = page.getByRole('button', { name: 'Recent period' });
+    this.homePeriodBox = page.locator('[data-extended-dropdown="home-recent-period"]');
     this.recentTab = page.getByRole('tab', { name: 'Recent', exact: true });
-    this.newsTab = page.getByRole('tab', { name: 'News', exact: true });
+    this.newReleasesTab = page.getByRole('tab', { name: 'New releases', exact: true });
+    this.reviewsTab = page.getByRole('tab', { name: 'Reviews', exact: true });
     this.searchInput = page.locator('#search-input');
     this.searchButton = page.locator('#mobile-search-button');
     this.libraryButton = page.locator('#mobile-library-button');
@@ -148,27 +150,14 @@ export class MobileLayoutPage {
     this.settingsSectionControl = page.locator('.mobile-settings-section-control');
   }
 
-  homeTab(key) {
-    if (!['tracks', 'albums', 'artists'].includes(key)) throw new TypeError('Unknown Home tab');
-    return this.page.locator(`#mobile-home-tabs-${key}`);
-  }
-
-  homePanelFor(key) {
-    if (!['tracks', 'albums', 'artists'].includes(key)) throw new TypeError('Unknown Home tab');
-    return this.page.locator(`#mobile-home-${key}`);
-  }
-
-  /** Frame-recorder probes for the phone Home tabs (NEW-001). */
-  get homeTabProbes() {
-    const tab = (key) => ({ selector: `#mobile-home-tabs-${key}`, properties: ['disabled'], attributes: ['aria-selected', 'aria-disabled'] });
+  /** Frame-recorder probes for Home's header and Recent list, and for the Top lists the owner removed (2026-12-29). */
+  get homeHeaderProbes() {
     return {
       home: { selector: '#mobile-home' },
-      tracks: tab('tracks'),
-      albums: tab('albums'),
-      artists: tab('artists'),
-      tracksPanel: { selector: '#mobile-home-tracks' },
-      albumsPanel: { selector: '#mobile-home-albums' },
-      artistsPanel: { selector: '#mobile-home-artists' },
+      recentTab: { selector: '#mobile-recents-navigation-recent', attributes: ['aria-selected'] },
+      period: { selector: '[data-extended-dropdown="home-recent-period"]' },
+      recentPanel: { selector: '#mobile-home-recent' },
+      topLists: { selector: '#mobile-home-tabs' },
     };
   }
 

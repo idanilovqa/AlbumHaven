@@ -39,6 +39,7 @@ test.describe('FTC-SCAN-PRESSES-001P synthetic-large presses during a full resca
 
     await stepLogger.step('Warm the real app root', async () => {
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
       // The searches are compared with the in-process target's, which start after the startup warmup.
       await waitForStartupWarmupComplete(galleryActions.galleryPage);

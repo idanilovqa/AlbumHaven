@@ -157,7 +157,8 @@ function albumDetailsCoverPreviewUrl(slot) {
 // The full-size address the viewer opens for an album's cover, and the one its art is preloaded at: the selected
 // cover shown, else the album's own cover.
 function albumFullSizeArtUrl(album, selectedCover = null) {
-  return String(selectedCover?.imageUrl || (typeof buildAlbumLightboxCoverUrl === 'function'
+  // A release that is not in the library names its own full-size picture, an app address.
+  return String(selectedCover?.imageUrl || album?.remote_release_cover_url || (typeof buildAlbumLightboxCoverUrl === 'function'
     ? buildAlbumLightboxCoverUrl(album) : '') || '').trim();
 }
 
@@ -666,7 +667,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
     const eyebrow = escapeHtml(config.eyebrow || '');
-    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3></div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
+    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3>${String(config.afterTitleHtml || '')}</div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
   const artist = escapeHtml(config.artist || '');
   const album = escapeHtml(config.album || 'Album');
@@ -679,7 +680,10 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<span class="album-details-header__tag${missingClass}">${escapeHtml(label)}</span>`;
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
-  const tagHtml = sourceMarkersHtml + tagParts.join('');
+  // A release's genres end the line, after all that names the album.
+  const genres = Array.isArray(config.genres) ? config.genres.filter(Boolean) : [];
+  const genreHtml = genres.length ? `<span class="album-details-header__genres ui-metadata-pill-list">${genres.map(genre => `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`).join('')}</span>` : '';
+  const tagHtml = sourceMarkersHtml + tagParts.join('') + genreHtml;
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const secondaryValues = layout === 'editorial_canvas'
@@ -688,9 +692,9 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryParts = secondaryValues
     .filter((part) => part.value)
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
-  const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
+  const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts, genreHtml].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
-  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3>${String(config.afterTitleHtml || '')}</div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
 }
 
 // The markup each header button block was built from: the page then writes the album's key on its buttons.
@@ -757,8 +761,10 @@ function buildAlbumServiceLinksHtml(links = []) {
 
 function buildAlbumDetailsHeaderActionsHtml(config = {}) {
   const missing = Boolean(config.missing);
+  // A release that is not in the library has no files: its header offers Close alone.
+  const hasFiles = config.remoteRelease !== true;
   const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
-  const canOpenFolder = !capabilities || capabilities.allows('library.files.open_location');
+  const canOpenFolder = hasFiles && (!capabilities || capabilities.allows('library.files.open_location'));
   const editLabel = missing ? 'Edit album tags unavailable while album is missing' : 'Edit album tags';
   const folderLabel = missing ? 'Open album folder unavailable while album is missing' : 'Open album in File Explorer';
   const editAttributes = { id: 'track-modal-edit-tags' };
@@ -768,7 +774,7 @@ function buildAlbumDetailsHeaderActionsHtml(config = {}) {
     if (canOpenFolder) folderAttributes['data-open-track-modal-folder'] = '1';
   }
   return [
-    ButtonComponent.renderActionButton({
+    !hasFiles ? '' : ButtonComponent.renderActionButton({
       presentation: 'bare',
       ariaLabel: editLabel,
       title: editLabel,
@@ -965,6 +971,7 @@ function syncMobileAlbumComposition(album) {
         title: album.display_name || album.name || 'Album',
         eyebrow: centered ? [artist, album.display_year || album.year].filter(Boolean).join(' • ') : artist,
         subtitle: centered ? '' : [album.display_year || album.year, album.total_duration_display].filter(Boolean).join(' • '),
+        afterTitleHtml: typeof homeReleaseShelfHtml === 'function' ? homeReleaseShelfHtml(album.key) : '',
       });
       // B has exactly two visible lines. Keep the shared header builder unchanged.
       identity.querySelector('.album-details-header__secondary').hidden = centered;

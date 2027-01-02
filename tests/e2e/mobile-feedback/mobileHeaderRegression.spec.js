@@ -1,12 +1,12 @@
 import { test } from '../fixtures/mobileFeedbackTest.js';
 import { MobileHeaderRegressionPage } from '../poms/mobileHeaderRegressionPage.js';
 
-test('FTC-PHONE-FEEDBACK-031 Home Top tracks row lines up under the Recent tab at narrow phone widths', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-031 Home period dropdown ends the name line above the Recent tab at narrow phone widths', async ({ page, app, snapshot }) => {
   const header = new MobileHeaderRegressionPage(page);
   for (const width of [320, 390, 430]) {
     await page.setViewportSize({ width, height: 844 });
-    await header.expectHomeSectionsUnderRecent();
-    await snapshot(`home-sections-under-recent-${width}`);
+    await header.expectHomePeriodOnNameLine();
+    await snapshot(`home-period-on-name-line-${width}`);
   }
 });
 

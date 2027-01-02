@@ -87,6 +87,15 @@ def test_one_private_address_among_public_ones_refuses_the_host(monkeypatch):
         fetch("http://covers.example/a.png")
 
 
+def test_a_connection_names_the_protocol_it_speaks():
+    """The Prog Mind's host answered 403 to every picture until the connection said so."""
+    hello = ssl.MemoryBIO()
+    connection = public_http.public_ssl_context().wrap_bio(ssl.MemoryBIO(), hello, server_hostname="covers.example")
+    with pytest.raises(ssl.SSLWantReadError):
+        connection.do_handshake()
+    assert b"\x08http/1.1" in hello.read()
+
+
 @pytest.mark.parametrize("scheme", ["http", "https"])
 def test_the_checked_address_is_the_one_connected_to(monkeypatch, scheme):
     connected = []

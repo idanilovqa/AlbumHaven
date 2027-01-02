@@ -181,6 +181,7 @@ async function measureStartup({ entry, fullTree, count, answerAfterMs = 0 }) {
   const galleryActions = {
     galleryPage,
     goto: async () => {},
+    switchToAllArtistsFromHome: async () => {},
     readInitialAllArtistsReadinessSnapshot: async () => ({}),
     waitForInitialAllArtistsSections: async () => {},
     waitForVisibleGalleryCoversLoaded: async () => {},

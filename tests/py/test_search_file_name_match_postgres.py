@@ -112,8 +112,9 @@ def test_live_a_file_name_match_reads_only_matching_names_at_library_scale(monke
             rows = repository._load_search_rows(
                 "neal morse", browse._root_sidebar_view_state({}), connection=Recording(connection),
             )
-            assert len(executed) == 1, "a search reads its rows in one statement"
+            assert len(executed) == 2, "a search reads its rows in one statement, and the few added albums in one more"
             sql, params = executed[0]
+            assert "library.added_releases" in executed[1][0]
             plan = connection.execute("explain (analyze, buffers, format json) " + sql, params).fetchone()["QUERY PLAN"][0]
 
         assert rows is not None

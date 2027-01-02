@@ -211,6 +211,39 @@ test('blank rows do not save or become policy targets and layout metadata surviv
   assert.equal(posted.new_arrivals_roots.length, 0);
 });
 
+// Owner (2027-01-02): "add exclude at the bottom of library Paths. Have it as a subsection, just like Main/Hoard/New Arrivals".
+test('Folders left out is the last list of paths: one row to fill, Add, browse, and only filled rows are saved', async () => {
+  const { context, calls } = loadHelpers();
+  context.state.utility.librarySettings.settings = context.normalizeLibrarySettingsPayload({
+    main_library_roots: [{ id: 'main', path: '/music' }], folders_left_out: [{ id: 'folder-left-out-1', path: '/music/Training data' }],
+  });
+  context.state.utility.librarySettings.loaded = true;
+  const draft = context.getLibrarySettingsDraft();
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.folders_left_out)), [{ id: 'folder-left-out-1', path: '/music/Training data' }]);
+  context.addLibraryRootDraftEntry('folders_left_out');
+  assert.equal(draft.folders_left_out.length, 2);
+  context.showAppFormDialog = async () => '/music/Samples';
+  assert.equal(await context.browseLibraryRootDraft('folders_left_out', 1), true);
+  context.addLibraryRootDraftEntry('folders_left_out');
+  const detail = context.buildUtilityLibrarySettingsDetail();
+  const order = ['Main Library', 'Hoard', 'New Arrivals', 'Folders left out', 'Move policy'].map(title => detail.indexOf(title));
+  assert.deepEqual(order, [...order].sort((left, right) => left - right));
+  assert.ok(order.every(at => at >= 0), 'every section is on the page');
+  assert.match(detail, /Folders inside the paths above that stay out of the library\. Their files are never read\./);
+  assert.equal((detail.match(/data-library-root-list="folders_left_out"/g) || []).length, 3);
+  assert.match(detail, /placeholder="Folder to leave out"/);
+  // A folder left out is no library path: it is not counted as one.
+  assert.equal(context.countConfiguredLibraryRoots(draft), 1);
+  await context.saveUtilityLibrarySettings();
+  assert.deepEqual(JSON.parse(calls.fetches.at(-1)[1].body).settings.folders_left_out, [
+    { id: 'folder-left-out-1', path: '/music/Training data' }, { id: 'folders_left_out-2', path: '/music/Samples' },
+  ]);
+  // Removing the last row leaves the empty one to fill, and saves an empty list.
+  for (let index = draft.folders_left_out.length - 1; index >= 0; index -= 1) context.removeLibraryRootDraftEntry('folders_left_out', index);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.getLibrarySettingsDraft().folders_left_out.map(row => row.path))), ['']);
+  assert.equal(JSON.stringify(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).folders_left_out), '[]');
+});
+
 test('folder browse fills the materialized empty row', async () => {
   const { context } = loadHelpers();
   context.fetch = async () => ({ ok: true, json: async () => ({ ok: true, entries: [] }) });

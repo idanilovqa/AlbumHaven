@@ -86,8 +86,12 @@ test('FTC-GALLERY-NAV-039 browser Back and Forward restore a cleared search and 
   for (const entry of SEARCH_ENTRIES) {
     let cleared = null;
     await stepLogger.step(`From ${entry.start}, search, then clear it with ${entry.clear}`, async () => {
-      await galleryActions.goto(entry.start);
-      await galleryActions.waitForGalleryReady();
+      if (entry.start === '/') {
+        await galleryActions.gotoAllArtistsFromHome();
+      } else {
+        await galleryActions.goto(entry.start);
+        await galleryActions.waitForGalleryReady();
+      }
       await searchToolbarActions.search(SEARCH_QUERY, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(SEARCH_QUERY);
       await expectSearchResults(page, actions);
@@ -276,17 +280,22 @@ test('FTC-GALLERY-EMPTY-001 Back to the root address, All artists and the logo e
   tag: '@area:gallery-search',
 }, async ({ galleryActions, navigationPanelActions, page, stepLogger }) => {
   const actions = { galleryActions, navigationPanelActions };
-  await stepLogger.step('Load the root address, then open an artist from the tree', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+  // Owner (2026-12-26): the root address and the logo open Home; All artists is the gallery level.
+  await stepLogger.step('Load the root address, switch to All artists, then open an artist from the tree', async () => {
+    await galleryActions.gotoAllArtistsFromHome();
     await expectGalleryLevelCards(page, actions);
     await navigationPanelActions.selectSidebarArtistByName(FIRST_ARTIST);
     await expectArtistPage(page, FIRST_ARTIST, actions);
   });
 
-  await stepLogger.step('Back to the root address shows the gallery cards', async () => {
+  await stepLogger.step('Back shows the gallery cards, Back again Home, Forward the gallery cards', async () => {
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/albums');
+    await expectGalleryLevelCards(page, actions);
     await page.goBack();
     await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+    await galleryActions.waitForHome();
+    await page.goForward();
     await expectGalleryLevelCards(page, actions);
   });
 
@@ -297,10 +306,11 @@ test('FTC-GALLERY-EMPTY-001 Back to the root address, All artists and the logo e
     await expectGalleryLevelCards(page, actions);
   });
 
-  await stepLogger.step('An artist, then the logo shows the gallery cards', async () => {
+  await stepLogger.step('An artist, then the logo shows Home and All artists the gallery cards', async () => {
     await navigationPanelActions.selectSidebarArtistByName(SECOND_ARTIST);
     await expectArtistPage(page, SECOND_ARTIST, actions);
     await page.getByRole('link', { name: 'Album Haven library', exact: true }).click();
+    await galleryActions.switchToAllArtistsFromHome();
     await expectGalleryLevelCards(page, actions);
   });
 });
@@ -435,8 +445,11 @@ test('FTC-GALLERY-NAV-045 the logo goes home from a page loaded from a search UR
       const url = new URL(page.url());
       return [url.searchParams.has('q'), url.searchParams.has('artist')];
     }).toEqual([false, false]);
-    await expectSearchEnded(page, actions);
-    await expect(navigationPanelActions.navigationPanel.activeAllArtistsLink).toHaveCount(1);
+    await galleryActions.waitForHome();
+    await expect(poms(page).search.input).toHaveValue('');
+    await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+    await expect(poms(page).tree.sidebarList).not.toContainText('No match found');
+    await expect.poll(async () => poms(page).tree.sidebarArtists.count()).toBeGreaterThan(5);
   };
   for (const search of DIRECT_SEARCHES) {
     await stepLogger.step(`Load ${directSearchUrl(search)}, then click the logo`, async () => {

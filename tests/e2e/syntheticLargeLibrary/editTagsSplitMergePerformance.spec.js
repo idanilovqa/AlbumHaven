@@ -216,6 +216,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
     try {
       await stepLogger.step(`Open the ten-track ${REMIXES_ALBUM} album in the DDT gallery`, async () => {
         await galleryActions.goto('/');
+        await galleryActions.switchToAllArtistsFromHome();
         await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
         await galleryActions.goto(ARTIST_VIEW_URL);
         await galleryActions.waitForSelectedArtistGallery(DDT_ARTIST, { timeout: 60000 });

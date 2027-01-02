@@ -61,6 +61,7 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
 
     await stepLogger.step('Warm the real app root', async () => {
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 
@@ -157,6 +158,7 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
     requirePostgresRuntimeEnv('the paged Loose Tracks header case');
     await stepLogger.step('Open library-wide Loose Tracks: its first page under the whole total', async () => {
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
       await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
       await artistPageSettingsActions.clickLibraryWideNonAlbumTracks();

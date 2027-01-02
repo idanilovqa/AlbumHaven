@@ -340,11 +340,8 @@ function handleGalleryBootstrapClick(event) {
   if (allArtistsLink) {
     event.preventDefault();
     const isLibraryHome = allArtistsLink.getAttribute?.('data-library-home') === '1';
-    const opensMobileHome = Boolean(
-      isLibraryHome
-      && typeof usesMobilePageLayout === 'function'
-      && usesMobilePageLayout()
-    );
+    // Owner (2026-12-26): the logo opens Home on every layout, phone and web.
+    const opensMobileHome = isLibraryHome;
     if (opensMobileHome && typeof prepareMobileGalleryNavigation === 'function') {
       prepareMobileGalleryNavigation();
     }
@@ -368,40 +365,6 @@ function handleGalleryBootstrapClick(event) {
       syncMobileSearchQueryIndicator();
     }
     closeRecentSearchPopover();
-    // A freshly loaded root gallery says all_artists_active: false yet shows exactly what Home shows;
-    // only the view's surface decides whether Home has anything to load.
-    const alreadyAtLibraryHome = Boolean(
-      isLibraryHome
-      && !opensMobileHome
-      && resolveViewSurface(state.view || {}) === 'albums'
-      && !String(state.view?.query || '').trim()
-      && !String(state.view?.selected_artist || '').trim()
-      && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
-      && !Boolean(state.view?.primary_filter_active)
-      && !Boolean(state.view?.gallery_page?.has_previous)
-      && !String(state.view?.gallery_page?.anchor_artist || '').trim()
-      && !Boolean(state.busy)
-      && !Boolean(state.ui?.activeViewRequestController)
-      && !Boolean(state.ui?.pendingViewRequest)
-      && !String(state.ui?.pendingSidebarSelectedArtist || '').trim()
-    );
-    if (alreadyAtLibraryHome) {
-      releasePendingGallerySearchSuspensions();
-      renderSidebar();
-      renderArtistGroups({ preserveScroll: true });
-      closeArtistsDrawer({ restoreFocus: false });
-      state.view.search_context = null;
-      pushBrowserViewState({
-        ...state.view,
-        query: '',
-        selected_artist: '',
-        all_artists_active: true,
-        related_filter_artists: [],
-        primary_filter_active: false,
-        search_context: null,
-      });
-      return;
-    }
     releasePendingGallerySearchSuspensions();
     let coverLoadSuspensionToken = 0;
     if (
@@ -3137,13 +3100,9 @@ function handleGalleryBootstrapPopState(options = {}) {
   updateGallerySearchDraftQuery(destination.query);
   showHistoryStepSearch(parentViewUrl);
   if (typeof syncGalleryMainStateFromLocation === 'function') syncGalleryMainStateFromLocation(options.parentViewUrl);
-  // Home is a phone page. On a wider screen the root address shows the library gallery, as it does when loaded:
-  // its Home answer carries no albums, so a Back to it showed an empty gallery (owner HISTORY-01, 2026-12-05).
-  const desktopRoot = typeof resolveViewSurface === 'function' && resolveViewSurface(destination) === 'home'
-    && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout());
   const requestUrl = options.galleryAnchorArtist
     ? buildApiUrl(destination, { galleryAnchorArtist: options.galleryAnchorArtist })
-    : desktopRoot ? buildApiUrl({ ...destination, surface_request: 'albums' }) : parentViewUrl;
+    : parentViewUrl;
   // Leaving a search for an artist page would keep the search's tree (owner 2026-11-21).
   const leavesSearchTree = Boolean(String(state.view?.query || '').trim()) && !String(destination.query || '').trim();
   const request = fetchAndRender(requestUrl, false, options);

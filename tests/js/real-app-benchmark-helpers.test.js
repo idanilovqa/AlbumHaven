@@ -9,6 +9,7 @@ test('startup hydration reports logical full sidebar count and preserves mounted
       albumCard: {},
     },
     goto: async () => {},
+    switchToAllArtistsFromHome: async () => {},
     readInitialAllArtistsReadinessSnapshot: async () => ({ ready: true }),
     waitForInitialAllArtistsSections: async () => {},
     waitForVisibleGalleryCoversLoaded: async () => {},

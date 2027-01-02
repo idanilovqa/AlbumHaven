@@ -44,8 +44,17 @@ transition: background 150ms ease, border-color 150ms ease, color 150ms ease, ou
    text, so that button lays out as a block, which a native button centres vertically by itself. Only the
    fixed-height sizes do, so trimming never changes a button's height. */
 button.ui-button:is(.ui-button--medium, .ui-button--small):not(.action-button, .ui-text-link):not(:has(> *)) { display: inline-block; text-box: trim-both cap alphabetic; }
+.ui-button__icon { flex: 0 0 auto; width: 16px; height: 16px; margin-right: 6px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .ui-button--medium { box-sizing: border-box; height: 34px; min-height: 34px; padding: 0 12px; }
 .ui-button--small { box-sizing: border-box; height: 26px; min-height: 26px; padding: 0 8px; font-size: 0.75rem; }
+/* Opens an album's page: a record sleeve with its disc half out; hover and focus pull the disc out further. */
+:root .ui-button.ui-button--sleeve { position: relative; isolation: isolate; height: 28px; min-height: 28px; margin-right: 16px; padding: 0 12px 0 10px; border: 0; background: transparent; box-shadow: none; color: #f3ead6; font-weight: 650; letter-spacing: .01em; }
+:root .ui-button.ui-button--sleeve:is(:hover, :active, :focus-visible) { border: 0; background: transparent; color: #fff8e8; }
+.ui-button--sleeve::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: 2px; background: linear-gradient(90deg, #0004 0 3px, transparent 3px), linear-gradient(135deg, #7a3b2e, #57261f 70%); box-shadow: inset 0 0 0 1px #ffffff1f, 2px 0 4px #0007; }
+.ui-button--sleeve::after { content: ''; position: absolute; top: 1px; right: -12px; z-index: -2; width: 26px; height: 26px; border-radius: 50%; background: radial-gradient(circle, #14100c 0 1.5px, #d8ae5e 2px 5px, #0b0b0d 5.6px 7.4px, #2c2c31 7.8px 8.2px, #0b0b0d 8.6px 10.2px, #2c2c31 10.6px 11px, #0b0b0d 11.4px); box-shadow: 0 0 0 1px #ffffff26; transition: transform .18s ease; }
+.ui-button--sleeve:is(:hover, :focus-visible)::after { transform: translateX(5px) rotate(40deg); }
+:root .ui-button.ui-button--sleeve:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .ui-button--sleeve::after { transition: none; } }
 .ui-button--primary {
 border-color: var(--appearance-primary-button, var(--accent));
 background: var(--appearance-primary-button, var(--accent));
@@ -68,12 +77,12 @@ color: #fff;
 outline-color: color-mix(in srgb, var(--appearance-error, #ef5350) 72%, white);
 }
 .ui-button--secondary {
-border-color: var(--appearance-line, var(--border));
+border-color: var(--button-resting-line, var(--appearance-line, var(--border)));
 background: var(--appearance-neutral-button-background, var(--appearance-control, var(--panel)));
 color: var(--appearance-ink, var(--text));
 }
 :root .ui-button.ui-button--quiet {
-border-color: var(--appearance-line, var(--border));
+border-color: var(--button-resting-line, var(--appearance-line, var(--border)));
 background: transparent;
 color: var(--appearance-ink, var(--text));
 }
@@ -115,6 +124,67 @@ user-select: none;
 }
 .ui-filter-pill__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* A row of filters: quiet grey words; the chosen one takes the suggested cover's thin green frame
+   and glow (.cover-lookup-art-card.is-suggested), at rest: a filter stays chosen, so it does not pulse. */
+:root .ui-filter-pill.ui-filter-pill--glow {
+--dropdown-item-hover-background: color-mix(in srgb, var(--text, #eee) 11%, transparent);
+--glow-tone: var(--appearance-success, var(--success, #52d7aa));
+position: relative; flex: 0 0 auto; width: auto; height: 28px; padding: 0 13px; border: 0; border-radius: 999px;
+background: color-mix(in srgb, var(--text, #eee) 6%, transparent);
+color: var(--muted, #9aa7b6);
+font-size: 12.5px; font-weight: 600;
+transition: color .16s ease, background-color .16s ease;
+}
+:root .ui-filter-pill.ui-filter-pill--glow:hover { color: var(--text, #eee); }
+:root .ui-filter-pill.ui-filter-pill--glow.is-active {
+color: var(--text, #fff);
+}
+/* On a layer of its own: shared menu entries, of which a filter is one, draw no shadow. */
+:root .ui-filter-pill.ui-filter-pill--glow::before {
+content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .2s ease;
+box-shadow: inset 0 0 0 1px var(--glow-tone), 0 0 16px color-mix(in srgb, var(--glow-tone) 58%, transparent);
+}
+:root .ui-filter-pill.ui-filter-pill--glow.is-active::before { opacity: 1; }
+@media (max-width: 900px) { :root .ui-filter-pill.ui-filter-pill--glow { height: 34px; padding: 0 15px; } }
+@media (prefers-reduced-motion: reduce) { :root .ui-filter-pill.ui-filter-pill--glow, :root .ui-filter-pill.ui-filter-pill--glow::before { transition: none; } }
+
+/* Shelf: Add to Library beside an album's name, no taller than the name's line. Coloured records with one empty place;
+   the album drops halfway in under the pointer and stands in its place once it is in the library. */
+.ui-button.ui-shelf, .ui-shelf {
+--shelf-gold: #e0b45c;
+position: relative; display: inline-block; flex: 0 0 auto; box-sizing: border-box;
+width: 36px; height: 22px; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 4px;
+background: none; box-shadow: none; -webkit-tap-highlight-color: transparent;
+}
+.ui-button.ui-shelf { cursor: pointer; touch-action: manipulation; }
+:root .button.ui-button.ui-shelf:is(:hover, :active, :focus) { background: none !important; border: 0; box-shadow: none; }
+.ui-button.ui-shelf:focus-visible { outline: 2px solid var(--shelf-gold); outline-offset: 3px; }
+:root .ui-shelf svg { display: block; width: 36px; height: 22px; overflow: visible; stroke: none; stroke-width: 1; stroke-linecap: butt; stroke-linejoin: miter; }
+.ui-shelf__place, .ui-shelf__plus { fill: none; stroke: var(--shelf-gold); stroke-linecap: round; transition: opacity .15s ease; }
+.ui-shelf__album { transform: translateY(-13px); opacity: 0; transition: transform .42s cubic-bezier(.3, 1.35, .5, 1), opacity .16s ease; }
+.ui-shelf__left, .ui-shelf__right { transition: transform .28s cubic-bezier(.2, .8, .2, 1); }
+@media (hover: hover) {
+.ui-shelf:not(.is-in):hover .ui-shelf__album { transform: translateY(-6px); opacity: 1; }
+.ui-shelf:not(.is-in):hover .ui-shelf__plus { opacity: 0; }
+.ui-shelf:not(.is-in):hover .ui-shelf__left { transform: translateX(-1px); }
+.ui-shelf:not(.is-in):hover .ui-shelf__right { transform: translateX(1px); }
+}
+.ui-shelf.is-in .ui-shelf__album { transform: none; opacity: 1; }
+.ui-shelf.is-in :is(.ui-shelf__place, .ui-shelf__plus) { opacity: 0; }
+/* In the library the record lifts halfway out of its place under the pointer: a press takes it off the shelf. */
+@media (hover: hover) {
+  .ui-button.ui-shelf.is-in:hover .ui-shelf__album { transform: translateY(-7px) rotate(7deg); transform-origin: 17px 19px; }
+  .ui-button.ui-shelf.is-in:hover .ui-shelf__place { opacity: .8; }
+}
+/* A finger's room around the small drawing. */
+@media (pointer: coarse) { .ui-button.ui-shelf::after { content: ''; position: absolute; inset: -11px -6px; } }
+@media (prefers-reduced-motion: reduce) { .ui-shelf svg * { transition: none; } }
+
+/* A filled square with a golden drawing, as the dropdowns beside it: its outline comes with the pointer. */
+:root .ui-button.action-button.action-button--tile { width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: var(--app-control, rgba(255, 255, 255, .06)); color: #d8ae5e; }
+:root .ui-button.action-button--tile svg { width: 20px; height: 20px; stroke: #d8ae5e; stroke-width: 1.6; }
+@media (hover: hover) { :root .ui-button.action-button.action-button--tile:hover:not(:disabled) { border-color: var(--appearance-item-action-hover-border, rgba(255, 255, 255, .24)); background: var(--app-control, rgba(255, 255, 255, .06)); } }
+
 /* Shared app-bar-style specialization for compact icon actions. */
 .action-button {
 box-sizing: border-box;
@@ -124,7 +194,7 @@ min-width: 34px;
 min-height: 34px;
 flex: 0 0 34px;
 padding: 0;
-border: 1px solid var(--appearance-line, #ffffff04);
+border: 1px solid var(--button-resting-line, var(--appearance-line, #ffffff04));
 border-radius: 8px;
 outline: 1px solid transparent;
 outline-offset: 1px;
@@ -352,6 +422,28 @@ color: var(--ui-metadata-pill-country-ink);
 --ui-metadata-pill-country-ink: #4a2e99;
 }
 
+/* Gold: every genre pill (gallery cards and header, Artist Info, Album Details, the phone album header). Its ink
+   and border are the Hoard source gold (--library-source-hoard, the gallery card's token); outside a card the same
+   values stand in. Text contrast 7.9:1 dark, 5.3:1 light. */
+.ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #1f1910;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #d5a757);
+background: var(--ui-metadata-pill-gold-fill);
+border: 1px solid var(--ui-metadata-pill-gold-ink);
+color: var(--ui-metadata-pill-gold-ink);
+}
+:root[data-appearance-mode='light'] .ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #f8f0e1;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #865b13);
+}
+
+/* Compact: the denser pill of a card's genre list, denser still on a phone's narrower cards. */
+.ui-metadata-pill.ui-metadata-pill--compact { box-sizing: border-box; min-height: 17px; padding: 0 6px; font-size: .68rem; line-height: 15px; }
+@media (max-width: 900px) {
+.ui-metadata-pill.ui-metadata-pill--compact { min-height: 15px; padding: 0 5px; font-size: .62rem; line-height: 13px; }
+}
+.ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+
 /* External service links: a small service icon and plain text, in one left-aligned row. */
 .ui-external-link-list { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 16px; }
 .ui-external-link {
@@ -502,6 +594,10 @@ color: var(--appearance-ink, var(--text));
   transform: translateY(-70%) rotate(45deg);
   pointer-events: none;
 }
+/* A header's dropdown: a drawing of what it changes, on a filled field without an outline, as the app bar's search. */
+.ui-dropdown-control--pictured > input { height: 34px; padding: 0 26px 0 33px; border-color: transparent; background: var(--app-control, rgba(255,255,255,0.06)); font-size: 12px; font-weight: 600; }
+:root .ui-dropdown-control--pictured > .ui-dropdown-control__picture { position: absolute; z-index: 3; top: 50%; left: 11px; width: 15px; height: 15px; fill: none; stroke: #d8ae5e; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; transform: translateY(-50%); pointer-events: none; }
+.ui-dropdown-control--pictured::after { right: 11px; }
 /* Text link: a button that reads as inline text and is underlined only on hover/focus. */
 .ui-text-link,
 .ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {

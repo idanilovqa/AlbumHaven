@@ -351,3 +351,9 @@ test('a surface acting on an album card frames that card by key until it closes'
   assert.match(css('gallery-main.css'), /\.album-card\[data-album-surface-open\] > \.gallery-card__hover-year/);
   for (const file of ['runtime/non-album-and-player.css', 'gallery-main.css']) assert.doesNotMatch(css(file), /data-context-menu-open/);
 });
+
+test('a card name may break after a slash, so it wraps by whole words', () => {
+  const context = loadGalleryCard();
+  const html = context.buildGalleryCardInfoHtml({ title: 'Uncomfortable/Unlovable <b> / AC/DC', artist: 'Winter Gardens' });
+  assert.match(html, /<h3 class="album-title">Uncomfortable\/<wbr>Unlovable &lt;b&gt; \/ AC\/<wbr>DC<\/h3>/);
+});

@@ -1971,6 +1971,10 @@ function loadActiveUtilityTab(force = false) {
     }
     return null;
   }
+  if (state.utility.activeTab === 'release-sites') {
+    loadUtilityReleaseSites();
+    return null;
+  }
   if (['appearance', 'android'].includes(state.utility.activeTab)) {
     renderUtilityModalContent();
     return null;

@@ -161,12 +161,12 @@ test('FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved edi
   await settingsModalAppBarActions.closeSettings();
 });
 
-test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit testing', { tag: '@area:settings' }, async ({
+test('FTC-SETTINGS-S01 seven tabs preserve keyboard wrapping and joined Close hit testing', { tag: '@area:settings' }, async ({
   page, freshBrowserSession, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions,
 }) => {
   const shell = await openProblems({ page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions });
-  const keys = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
-  await expect(shell.tabs).toHaveCount(6);
+  const keys = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance', 'release-sites'];
+  await expect(shell.tabs).toHaveCount(7);
   await expect(shell.androidTab).toBeHidden();
   for (const key of keys) {
     await shell.tab(key).click();
@@ -178,18 +178,18 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
         && Math.abs(bounds.joinedRight - (bounds.active.right - bounds.header.left)) <= 1;
     }).toBe(true);
   }
-  await shell.tab('appearance').press('ArrowRight');
+  await shell.tab('release-sites').press('ArrowRight');
   await expect(shell.tab('problematic-files')).toBeFocused();
   await expect(shell.tab('problematic-files')).toHaveAttribute('aria-selected', 'true');
   await shell.tab('problematic-files').press('ArrowLeft');
-  await expect(shell.tab('appearance')).toBeFocused();
+  await expect(shell.tab('release-sites')).toBeFocused();
   await shell.tab('appearance').press('Home');
   await expect(shell.tab('problematic-files')).toBeFocused();
   await shell.tab('problematic-files').press('End');
-  await expect(shell.tab('appearance')).toBeFocused();
-  await shell.tab('appearance').press('a');
-  await expect(shell.tab('appearance')).toBeFocused();
-  await expect(shell.tab('appearance')).toHaveAttribute('aria-selected', 'true');
+  await expect(shell.tab('release-sites')).toBeFocused();
+  await shell.tab('release-sites').press('a');
+  await expect(shell.tab('release-sites')).toBeFocused();
+  await expect(shell.tab('release-sites')).toHaveAttribute('aria-selected', 'true');
   await shell.close.click();
   await expect(shell.dialog).toBeHidden();
   // Owner (11-08 evening, UI-MOBILE-SETTINGS): opening Settings on a phone made the "Settings" page header flash.

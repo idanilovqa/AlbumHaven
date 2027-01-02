@@ -8,12 +8,13 @@ const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-hel
 // Each tab opens with its first section heading; the tab name is never a separate title line.
 const TABS = {
   // Owner (11-29): Move policy and Library data corrections are regular sections (Album ratings removed 2026-12-04).
-  library: { headings: ['Library', 'Move policy', 'Library data corrections'], labels: ['Main Library', 'Hoard', 'New Arrivals'] },
+  library: { headings: ['Library', 'Move policy', 'Library data corrections'], labels: ['Main Library', 'Hoard', 'New Arrivals', 'Folders left out'] },
   lastfm: { headings: ['Scrobbling', 'Playback statistics'], labels: [] },
   foobar: { headings: ['Foobar2000', 'Import playback history'], labels: [] },
   local_playlist_import: { headings: ['Import Local Playlist'], labels: [] },
 };
-const LIBRARY_COPY = ['Folders for the music you will never listen to. Probably.', 'New Releases folders.'];
+// Owner (2027-01-02): the folders left out are the last list of paths, under New Arrivals.
+const LIBRARY_COPY = ['Folders for the music you will never listen to. Probably.', 'New Releases folders.', 'Folders inside the paths above that stay out of the library. Their files are never read.'];
 const TYPE_PROPERTIES = ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'textTransform', 'color'];
 
 async function mountIntegrations(page, width, palette) {
@@ -161,7 +162,7 @@ for (const [label, width] of [['desktop', 1000], ['phone', 375]]) {
             expect(row.buttonLeft, `${row.label} Add path right of the name`).toBeGreaterThan(row.labelRight);
             if (row.descriptionTop !== null) expect(row.descriptionTop - row.headingBottom, `${row.label} description close under the name`).toBeLessThanOrEqual(4);
           }
-          expect(result.subsectionRows.map(row => row.label), 'root subsections').toEqual(['Main Library', 'Hoard', 'New Arrivals']);
+          expect(result.subsectionRows.map(row => row.label), 'root subsections').toEqual(['Main Library', 'Hoard', 'New Arrivals', 'Folders left out']);
         }
         if (key === 'library') for (const copy of LIBRARY_COPY) expect(result.text, `library copy ${copy}`).toContain(copy);
         if (key === 'lastfm') {

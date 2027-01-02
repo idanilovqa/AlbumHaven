@@ -18,3 +18,4 @@ argon2-cffi==25.1.0
 aiosmtplib==5.1.5
 cryptography==51.0.1
 watchdog==6.0.0
+anthropic==2.25.0

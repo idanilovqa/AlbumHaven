@@ -15,8 +15,7 @@ test('FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Correct
   page, freshBrowserSession, galleryActions, librarySettingsActions, settingsModalAppBarActions, stepLogger,
 }) => {
   test.setTimeout(300000);
-  await galleryActions.goto('/');
-  await galleryActions.waitForGalleryReady();
+  await galleryActions.gotoHome();
   await settingsModalAppBarActions.openSettings();
   await librarySettingsActions.open();
   const ownerChoice = (await librarySettingsActions.readDataCorrections()).options;
@@ -25,8 +24,7 @@ test('FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Correct
   for (const profile of MEMBERS) {
     await stepLogger.step(`A ${profile.name} is offered no Library settings and is refused them`, async () => {
       const member = await enrollMember(page, freshBrowserSession, profile);
-      await member.galleryActions.goto('/');
-      await member.galleryActions.waitForGalleryReady();
+      await member.galleryActions.gotoHome();
       await member.settingsModalAppBarActions.openSettings();
       const settings = new LibrarySettings(member.page);
       await expect(settings.libraryIntegration).toHaveCount(0);
@@ -39,8 +37,7 @@ test('FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Correct
 
   await stepLogger.step("The owner's choice is unchanged", async () => {
     // Enrolling left the owner's page in Users & access.
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoHome();
     await settingsModalAppBarActions.openSettings();
     await librarySettingsActions.open();
     expect((await librarySettingsActions.readDataCorrections()).options).toEqual(ownerChoice);

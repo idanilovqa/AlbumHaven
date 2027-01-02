@@ -52,8 +52,7 @@ test('FTC-TAGS-022 derives Start at from filename then deterministic editor posi
   utilityTabBarActions,
 }) => {
   await stepLogger.step('Use a leading filename number for one natural-order consecutive range', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await tagEditorActions.openForAlbum({
       album: NATURAL_ORDER_ALBUM,
       artist: ARTIST,
@@ -90,8 +89,7 @@ test('FTC-TAGS-022 derives Start at from filename then deterministic editor posi
   });
 
   await stepLogger.step('Use the deterministic editor position when filenames have no leading number', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await tagEditorActions.openForAlbum({
       album: NATURAL_ORDER_ALBUM,
       artist: ARTIST,
@@ -118,8 +116,7 @@ test('FTC-TAGS-022 restarts one consecutive selection for each disc', { tag: '@a
   trackModalActions,
 }, testInfo) => {
   await stepLogger.step('Create a second disc through the production tag-save path', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await tagEditorActions.openForAlbum({
       album: ALBUM,
       artist: ARTIST,
@@ -308,8 +305,7 @@ test('FTC-TAGS-022 restarts one consecutive selection for each disc', { tag: '@a
     await trackModalActions.close();
 
     const session = await freshBrowserSession.create();
-    await session.galleryActions.goto('/');
-    await session.galleryActions.waitForGalleryReady();
+    await session.galleryActions.gotoAllArtistsFromHome();
     await session.tagEditorActions.openForAlbum({
       album: ALBUM,
       artist: ARTIST,

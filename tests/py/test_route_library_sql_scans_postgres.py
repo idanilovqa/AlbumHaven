@@ -8,6 +8,7 @@ the reference stores are real.
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,6 +206,11 @@ REQUESTS = {
         "GET", "/playback/waveform", query={"path": library.track_paths[0], "cachedOnly": "1"}, expect=(200, 202, 204)),
     "py:routes/api_read_asgi_routes.py#status": lambda library: library.request("GET", "/status"),
     "py:routes/client_layout_asgi.py#recent_albums": lambda library: library.request("GET", "/home/recent-albums"),
+    "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": lambda library: library.request(
+        "POST", "/home/recent-albums/lastfm"),
+    "py:routes/home_releases_asgi.py#home_reviews": lambda library: _home_lists_the_local_album(library, "/home/reviews", "reviews"),
+    "py:routes/home_releases_asgi.py#home_shop_editions": lambda library: _home_lists_the_local_album(
+        library, "/home/shop-editions", "albums"),
     "py:routes/admin_asgi.py#get_preview_storage": lambda library: library.request("GET", "/admin/server/preview-storage"),
     "py:routes/admin_asgi.py#update_preview_storage": lambda library: library.request(
         "PUT", "/admin/server/preview-storage", expect=(200, 202), json_body={
@@ -406,8 +412,59 @@ def _repaired_artist_persisted(library) -> None:
 
 REQUESTS["py:routes/api_wave_a_asgi_routes.py#utilities_repair_album"] = _repair_artist
 
+
+def _new_scrobbles(library) -> None:
+    """Last.fm answers with one play of the selected song, spelled its own way, and one of a song not here."""
+    from music_app.services import recent_lastfm
+    from music_app.services.lastfm import LastfmScrobble
+
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("delete from integration.recent_lastfm_plays")
+        connection.execute("delete from integration.recent_lastfm_reads")
+        title = connection.execute("select title from library.local_tracks where id = %s", (library.track_id,)).fetchone()["title"]
+    now = int(time.time())
+    plays = [LastfmScrobble(now - 60, "SELECTED ARTIST", title.upper(), "Selected Album"),
+             LastfmScrobble(now - 400, "Nobody Here", "No Song", "")]
+    library.monkeypatch.setattr(recent_lastfm, "lastfm_api_enabled", lambda _config: True)
+    library.monkeypatch.setattr(recent_lastfm, "get_saved_lastfm_session", lambda _config, **_scope: object())
+    library.monkeypatch.setattr(recent_lastfm, "get_lastfm_scrobbles_between", lambda *_args, **_kwargs: (plays, 1))
+
+
+def _scrobble_is_recent(library) -> None:
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        rows = connection.execute("select track_id from integration.recent_lastfm_plays").fetchall()
+    assert [row["track_id"] for row in rows] == [library.track_id], "the library's own song is kept, the other play is not"
+
+
+def _home_lists_the_local_album(library, address: str, field: str) -> None:
+    """A review or a shop's edition of an album the library holds names the library's own album."""
+    _status, _headers, body = library.request("GET", address)
+    [listed] = [album for album in decode_json(body)[field] if album["title"] == "Selected Album"]
+    assert listed["album_key"] == library.album_key
+
+
+def _selected_album_in_the_news(library) -> None:
+    from datetime import date
+
+    from music_app.services.release_catalog import PostgresReleaseCatalog
+    from music_app.services.release_identity import release_identity_key
+    from music_app.services.release_reviews import Review
+
+    catalog = PostgresReleaseCatalog(library.app.state.auth_policy_config, connect=_connect)
+    library.app.state.release_catalog = catalog
+    catalog.upsert_reviews([Review("feed:Scans", "Scans", "https://scans.example/1", "Selected Artist", "Selected Album", "4 / 5", "", date.today())])
+    identity = release_identity_key("Selected Artist", "Selected Album")
+    catalog.upsert_shop_links([{
+        "edition_key": f"{identity}|scans", "shop": "Scans", "url": "https://scans.example/2", "identity_key": identity,
+        "artist": "Selected Artist", "title": "Selected Album", "format": "CD", "edition_name": "", "release_date": date.today(),
+        "listed_date": date.today(), "image_url": "", "preorder": False, "site_id": None}])
+
+
 # Uncounted setup before each measured request.
 SETUPS = {
+    "py:routes/home_releases_asgi.py#home_reviews": _selected_album_in_the_news,
+    "py:routes/home_releases_asgi.py#home_shop_editions": _selected_album_in_the_news,
+    "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": _new_scrobbles,
     "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album": _mis_decoded_first_track,
     "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote": lambda library: library.state.update(
         task_id=_add_remote(library)),
@@ -418,6 +475,7 @@ SETUPS = {
 
 # Uncounted checks after each measured request.
 CHECKS = {
+    "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": _scrobble_is_recent,
     "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album": _repaired_artist_persisted,
 }
 

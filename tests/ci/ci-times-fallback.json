@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075, FTC-GALLERY-PUBLICATION-003"
+    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075, FTC-GALLERY-PUBLICATION-003; FTC-RELEASES-001, alone in its file, its suite's median"
   },
   "units": {
     "performance:album-title-search": [
@@ -745,6 +745,9 @@
     ],
     "phase7-auth:tests/e2e/phase7/auth-lifecycle/authLifecycle.spec.js": [
       89.2
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/addedReleaseGallery.functional.spec.js|FTC-RELEASES-001 an album added on Home is a gallery album until it is removed from its card": [
+      7.3
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumDetailsComponents.functional.spec.js|FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover": [
       11.5
@@ -1601,7 +1604,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/phoneHeaderSlots.functional.spec.js|FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 412px": [
       3.8
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/phoneOwnerRegressions.functional.spec.js|FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/phoneOwnerRegressions.functional.spec.js|FTC-MOBILE-HOME-004 phone Home shows Recent selected and its period from its first frame and never the removed Top lists": [
       3.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/phoneOwnerRegressions.functional.spec.js|FTC-MOBILE-HOME-005 phone search shows its results dot with the first results frame and Home after the search clears it at once within budget": [
@@ -1946,7 +1949,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved editors": [
       4.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit testing": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S01 seven tabs preserve keyboard wrapping and joined Close hit testing": [
       9.4
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S02 combined search and Filters retain selection and keyboard anchor focus": [

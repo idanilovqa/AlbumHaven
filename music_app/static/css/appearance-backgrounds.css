@@ -930,6 +930,23 @@ html .cover-lookup-drawer {
 .appearance-album-layout-card__diagram--editorial_canvas em { top: 13px; height: 7px; }
 .appearance-album-motion { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 15px; border-top: 1px solid color-mix(in srgb, var(--appearance-line) 55%, transparent); }
 .appearance-album-motion .background-help { margin: 4px 0 0; font-size: 10px; }
+/* Upcoming release countdown (Album page): its style in a dropdown, its place on the card as the layouts above. */
+.appearance-release-countdown__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 13px; }
+.appearance-release-countdown__style { min-width: 190px; justify-content: flex-start; }
+.appearance-release-countdown__label { display: block; margin-top: 16px; }
+.appearance-release-countdown__label + .appearance-album-layout-grid { margin-top: 9px; }
+/* Each drawing is a card: its cover, its name, and the gold bar where the countdown stands. */
+.appearance-album-layout-card__diagram[class*="--countdown-"] > i { inset: 4px 22px auto; height: 21px; }
+.appearance-album-layout-card__diagram[class*="--countdown-"] > b { left: 22px; right: 22px; top: auto; bottom: 7px; width: auto; height: 3px; aspect-ratio: auto; border-radius: 1px; }
+.appearance-album-layout-card__diagram[class*="--countdown-"] > em { left: 22px; right: 32px; top: auto; bottom: 2px; height: 3px; opacity: .55; }
+.appearance-album-layout-card__diagram[class*="--countdown-"] > u { left: 22px; right: 22px; top: auto; height: 5px; background: #d8ae5e; opacity: 1; }
+.appearance-album-layout-card__diagram--countdown-over > u { bottom: 18px; }
+.appearance-album-layout-card__diagram--countdown-under > i, .appearance-album-layout-card__diagram--countdown-bottom > i { height: 18px; }
+.appearance-album-layout-card__diagram--countdown-under > u { bottom: 13px; }
+.appearance-album-layout-card__diagram--countdown-bottom > b { bottom: 14px; }
+.appearance-album-layout-card__diagram--countdown-bottom > em { bottom: 10px; }
+.appearance-album-layout-card__diagram--countdown-bottom > u { bottom: 2px; }
+.appearance-release-countdown__preview { grid-template-columns: minmax(0, 230px); justify-content: center; }
 /* Library source and cover samples are real GalleryCard, AlbumArtbox and CoverSourceBadge components; the
    draft switches drive them through [data-library-source-scope] and the local-badge attribute below. */
 /* The real cards read the app's content tokens; resolve them here from the sample's own draft palette. */

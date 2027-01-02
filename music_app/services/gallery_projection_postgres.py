@@ -194,7 +194,7 @@ def patch_gallery_membership_in_transaction(
 
 
 def _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
-                                 resolved_alias_names=None, change_log=None):
+                                 resolved_alias_names=None, change_log=None, publish=None):
     """Patches the affected albums into many headers at once, each from its own expected generation to the
     current one. Five statements at any header count (6.5, 11-23): the missing-album rows and the candidate
     rows once, every header's visibility in one statement, the aliases once, every header's patch in one
@@ -206,7 +206,12 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
     they were read, and the database would raise.
 
     With ``change_log`` (a relation publication's ``change_log_params``), the patch statement also writes the
-    gallery change log, and ``change_log["written"]`` says it did."""
+    gallery change log, and ``change_log["written"]`` says it did.
+
+    Added albums (added_release_gallery) are published with them: the ones named in ``keys``, and those a change
+    of the affected albums can hide or show again. ``publish`` takes the built patches in place of the patch
+    statement and returns the refused scope keys."""
+    from music_app.services import added_release_gallery
     from music_app.services import library_browse_postgres as browse
     from music_app.services.scoped_relation_projection import published_aliases
 
@@ -214,7 +219,12 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
     aliases = browse._root_browse_alias_to_canonical(alias_to_canonical)
     album_ids = sorted(set(affected_album_ids))
     # The affected albums' missing-album rows are the same for every header: loaded once per publication.
-    missing_rows = repository._read_missing_album_rows(connection, album_keys=keys) if keys else []
+    local_keys, _added_keys = added_release_gallery.split_added_keys(keys)
+    missing_rows = repository._read_missing_album_rows(connection, album_keys=local_keys) if local_keys else []
+    if keys:
+        keys = sorted({*keys, *added_release_gallery.added_keys_of_changed_albums(
+            connection, context, album_ids=album_ids, album_keys=local_keys)})
+        missing_rows = [*missing_rows, *added_release_gallery.load_publishable_added_rows(connection, keys)]
 
     def publish_all(targets, *, refuse_other_keys=False):
         targets = [(header, expected, dict(header["view_state"])) for header, expected in targets]
@@ -264,6 +274,8 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
                 "revision": hashlib.sha256(f'{header["revision"]}:{snapshot["revision"]}'.encode()).hexdigest(),
                 "rows": membership_rows(snapshot),
             })
+        if publish is not None:
+            return publish(patches)
         # One statement patches every header; a refusal is that header's false, never an abort of the others.
         # A publication's change log rides in it (gallery_membership_catch_up.CHANGE_LOG_CTES).
         from music_app.services.gallery_membership_catch_up import CHANGE_LOG_CTES
@@ -385,7 +397,7 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     from music_app.services import library_browse_postgres as browse
     from music_app.services.relation_projection_postgres import json_by_item
 
-    missing_rows = repository._load_missing_album_rows(connection=connection)
+    missing_rows = _every_file_less_album_row(repository, connection, context)
     differing = []
     for header in headers:
         state = dict(header["view_state"])
@@ -421,6 +433,14 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     _LOGGER.info("Gallery scopes published again: %s; albums that differed in each: %s", len(headers), differing)
 
 
+def _every_file_less_album_row(repository, connection, context):
+    """A whole scope's albums without a file card: the missing ones and the added ones (added_release_gallery)."""
+    from music_app.services.added_release_gallery import load_publishable_added_rows
+
+    missing = repository._load_missing_album_rows(connection=connection)
+    return [*missing, *load_publishable_added_rows(connection)] if context.get("has_added_releases") else missing
+
+
 def _first(cursor):
     if callable(getattr(cursor, "fetchone", None)):
         return cursor.fetchone()
@@ -436,7 +456,9 @@ def gallery_projection_context(connection):
     incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
         select state.library_id, state.generation, state.publication_revision,
-          to_regclass('library.gallery_membership_headers') is not null as incremental_membership
+          to_regclass('library.gallery_membership_headers') is not null as incremental_membership,
+          exists (select 1 from library.added_releases added where added.library_id = library.id)
+            as has_added_releases
         from app.bootstrap_owners owner
         join library.libraries library on library.owner_account_id = owner.account_id
           and library.name = 'Local Library' and library.library_kind = 'local'
@@ -1347,7 +1369,7 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
                 if not browse._relation_aliases_servable(aliases):
                     break
                 root_aliases = browse._root_browse_alias_to_canonical(aliases["alias_to_canonical"])
-                missing_rows = repository._load_missing_album_rows(connection=connection)
+                missing_rows = _every_file_less_album_row(repository, connection, context)
                 rows = connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall()
                 missing = browse._missing_album_projection_payloads(missing_rows, view_state=state)
             # After the read's connection is back in the pool: the preparation steps aside for requests.

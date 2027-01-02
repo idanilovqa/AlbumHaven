@@ -19,6 +19,7 @@ UTILITY_TAB_ACTIONS = MappingProxyType({
     "log-history": "library.logs.read",
     "integrations": "integration.settings.read",
     "appearance": "account.self.appearance.read",
+    "release-sites": "library.releases.read",
 })
 ACTION_SELECTORS = MappingProxyType({
     "library.media.read": (

@@ -71,6 +71,7 @@
         "gallery-info-button__glyph",
         "gallery-menu-action",
         "gallery-view-choice",
+        "home-shop-album__open",
         "image-lightbox-close",
         "image-lightbox-retry",
         "library-loader-back-button",
@@ -87,6 +88,7 @@
         "page-gallery-bar__back--narrow-only",
         "player-collapse-button",
         "player-transport-icon",
+        "release-site__remove",
         "settings-button__icon",
         "shell-navigation-compact-action",
         "shell-navigation-rail-toggle",
@@ -385,6 +387,23 @@
         "data-gallery-context-mobile-summary",
         "data-gallery-context-summary"
       ]
+    },
+    {
+      "id": "floating-window",
+      "name": "FloatingWindow",
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "css": [
+        "music_app/static/css/floating-window.css"
+      ],
+      "classes": [
+        "floating-window",
+        "floating-window-backdrop",
+        "choice-select"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
     }
   ]
 }

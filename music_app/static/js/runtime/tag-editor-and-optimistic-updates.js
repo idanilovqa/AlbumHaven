@@ -1893,7 +1893,9 @@ function getAlbumReleaseRules(album) {
 }
 
 function getAlbumReleaseSet(album) {
-  const visibleAlbums = flattenVisibleAlbums();
+  // A release that is not in the library has no editions, and is never an edition of a library album (owner, 2026-12-29).
+  if (album.remote_release === true) return { releases: [{ ...album, tabLabel: album.name || 'Album' }], selectedIndex: 0 };
+  const visibleAlbums = flattenVisibleAlbums().filter(item => item?.inventory_status !== 'added');
   const candidates = Array.isArray(album.release_candidates) ? album.release_candidates : visibleAlbums;
   const sameArtistAlbums = candidates.filter((item) => String(item.album_artist || '') === String(album.album_artist || ''));
   const rules = getAlbumReleaseRules(album);
@@ -2693,8 +2695,10 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     releaseType: album.release_type || 'ALBUM',
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
+    genres: album.remote_release === true ? album.musicbrainz_genres : [],
     poorArtQuality: album.poor_art_quality === true,
-    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
+    afterTitleHtml: typeof homeReleaseShelfHtml === 'function' ? homeReleaseShelfHtml(album.key) : '',
+    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }
 
@@ -2792,7 +2796,8 @@ function renderTrackModalRelease(album) {
   const coverLookupLabel = hasUnseenAutomaticImprovement
     ? 'Open cover art look up gallery; new automatic cover candidate available'
     : 'Open cover art look up gallery';
-  const coverToolsHtml = `
+  // A release that is not in the library (Home's release tabs) has no cover to look up or files to act on.
+  const coverToolsHtml = album?.remote_release === true ? '' : `
     ${ButtonComponent.renderActionButton({
       icon: 'search',
       ariaLabel: coverLookupLabel,
@@ -3084,6 +3089,7 @@ function renderTrackModalRelease(album) {
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
   }
+  if (typeof syncAlbumDetailsReviews === 'function') syncAlbumDetailsReviews(album);
   if (coverOnly) return;
   // Moving to another album keeps Album Details open, so the tab title is renamed here too.
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
@@ -3340,6 +3346,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
+  // A release no service has yet: the links of its songs that are out, by the song's name.
+  const songListenLinks = album?.listen_links?.songs || {};
   const componentGroups = grouped.groups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
@@ -3397,6 +3405,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
+        playable: album?.remote_release !== true,
+        listenLinks: Object.hasOwn(songListenLinks, String(track.title || '')) ? songListenLinks[String(track.title || '')] : null,
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
@@ -3431,6 +3441,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   return buildAlbumTrackTableHtml({
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
+    listenLinks: album?.listen_links?.album,
 
     multiDisc: grouped.multiDisc,
     perDiscLengths: hasNamedLaterDisc,

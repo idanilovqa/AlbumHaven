@@ -245,6 +245,7 @@ async function syncCustomCollectionSearchIndicator() {
   // Owner 2026-11-18: a search with no artist match must not flash the Artists tree's empty result before its best
   // collection opens; the tree keeps saying "Searching" until that choice is made.
   const deciding = state.ui.customCollectionSearchAutoOpenQuery === query && !state.ui.pendingViewTransition
+    && !state.ui.galleryUnreachable
     && !(Array.isArray(state.view?.artists_sidebar) && state.view.artists_sidebar.length);
   if (deciding) setLibraryTreeSearchLoading(true);
   try {
@@ -274,7 +275,9 @@ function openBestCustomCollectionForSearch(query) {
   const pending = state.ui.customCollectionSearchAutoOpenQuery;
   // A settled view for another search (Home, Back, a newer search) ends an older pending choice (audit 2026-11-18).
   if (pending && pending !== query && !state.ui.pendingViewTransition) state.ui.customCollectionSearchAutoOpenQuery = '';
-  if (pending !== query || state.ui.pendingViewTransition) return;
+  // Owner 2027-01-02 ("Neal Morse" opened a collection): the empty view of a search the server did not answer
+  // (applyUnreachableView) is no search result. The choice waits for the answer, which may name the artist.
+  if (pending !== query || state.ui.pendingViewTransition || state.ui.galleryUnreachable) return;
   state.ui.customCollectionSearchAutoOpenQuery = '';
   openBestCustomCollection();
   // A loose-only match keeps the loader searching until this choice (isLibraryLooseTracksSearchPending); it is

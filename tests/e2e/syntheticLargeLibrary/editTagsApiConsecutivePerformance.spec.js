@@ -207,6 +207,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
     try {
       await stepLogger.step('Open the app and read the released album through the API', async () => {
         await galleryActions.goto('/');
+        await galleryActions.switchToAllArtistsFromHome();
         await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
         // The first save must not compete with the start-up relation warm-up, or it alone is slow.
         await waitForStartupWarmupComplete(galleryActions.galleryPage);

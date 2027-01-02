@@ -3,8 +3,10 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from types import SimpleNamespace
 
 from config import Config
 from music_app.services import cover_provider_http
@@ -19,6 +21,12 @@ from music_app.services.cover_provider_candidates import (
 
 _LOGGER = logging.getLogger(__name__)
 _DISCOGS_RATE_LIMIT_LOCAL = threading.local()
+# Discogs allows this address 60 requests a minute, shared with the matching and the live app.
+_BACKGROUND_INTERVAL_SECONDS = 1.05
+_BACKGROUND_REST_SECONDS = 60.0  # after a refusal
+_BACKGROUND_PACE = threading.Lock()
+_BACKGROUND_NEXT_AT = [0.0]
+_BACKGROUND_CLOSED_UNTIL = [0.0]
 
 JsonGetter = Callable[..., dict | None]
 LogEvent = Callable[..., None]
@@ -143,6 +151,29 @@ def discogs_api_get_json(
         app_event_logger=app_event_logger or log_provider_event,
         mark_discogs_rate_limited=mark_rate_limited or mark_discogs_rate_limited,
     )
+
+
+def background_discogs_json(
+    path: str, user_agent: str, params: Mapping[str, object] | None, config: Mapping[str, object],
+) -> dict | None:
+    """One Discogs request of a background job, however many of its threads ask: they take turns at the allowed pace,
+    and after a refusal nobody asks for a minute. None then, and whenever Discogs gives no answer."""
+    with _BACKGROUND_PACE:
+        now = time.monotonic()
+        if now < _BACKGROUND_CLOSED_UNTIL[0]:
+            return None
+        if now < _BACKGROUND_NEXT_AT[0]:
+            time.sleep(_BACKGROUND_NEXT_AT[0] - now)
+
+        def refused() -> None:
+            _BACKGROUND_CLOSED_UNTIL[0] = time.monotonic() + _BACKGROUND_REST_SECONDS
+
+        try:
+            return discogs_api_get_json(
+                path, user_agent, params=dict(params or {}), context="release-catalog", config=SimpleNamespace(**config),
+                mark_rate_limited=refused)
+        finally:
+            _BACKGROUND_NEXT_AT[0] = time.monotonic() + _BACKGROUND_INTERVAL_SECONDS
 
 
 def discogs_release_images(

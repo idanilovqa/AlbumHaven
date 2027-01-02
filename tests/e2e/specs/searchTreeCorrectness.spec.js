@@ -144,8 +144,7 @@ test('FTC-SEARCH-NAV-002 keeps every projected family artist in the tree for a n
   stepLogger,
 }) => {
   await stepLogger.step('Search without the leading article and auto-select The Flower Kings', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.moveSidebarArtistOutsideViewport(FLOWER_KINGS_ARTIST);
     await searchToolbarActions.search(FLOWER_KINGS_QUERY, { submitWithEnter: true });
     await searchToolbarActions.waitForQuery(FLOWER_KINGS_QUERY);
@@ -335,8 +334,7 @@ test('FTC-SEARCH-NAV-026 clears Neal Morse search without remounting the selecte
   stepLogger,
 }) => {
   const rootArtistNames = await stepLogger.step('Capture the complete pre-search artist tree', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     const names = await navigationPanelActions.readSidebarArtistNames();
     expect(names.length).toBeGreaterThan(EXPECTED_NEAL_FAMILY_ARTISTS.length);
@@ -417,8 +415,7 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
   stepLogger,
 }) => {
   const rootSnapshot = await stepLogger.step('Open the canonical root and capture its complete artist context', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     const names = await navigationPanelActions.readSidebarArtistNames();
     const count = await navigationPanelActions.readAllArtistsVisibleCount();
@@ -650,11 +647,13 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     await searchToolbarActions.waitForDefaultRootUrl();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     await navigationPanelActions.waitForSidebarArtistNames(rootSnapshot.names);
+    expect(searchToolbarActions.readLocation()).toEqual({ pathname: '/', search: '' });
+    // Home is the root page (owner, 2026-12-26): the gallery is read from All Artists.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
     await galleryActions.waitForGalleryScrollAtStart();
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe('');
     expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
-    expect(searchToolbarActions.readLocation()).toEqual({ pathname: '/', search: '' });
   });
 });
 
@@ -808,8 +807,7 @@ test('FTC-SEARCH-NAV-003 finds accented artist names through visible search and 
   stepLogger,
 }) => {
   const artist = 'Onségen Ensemble';
-  await galleryActions.goto('/');
-  await galleryActions.waitForGalleryReady();
+  await galleryActions.gotoAllArtistsFromHome();
   for (const query of ['Onsegen', 'Onségen', 'Onse\u0301gen']) {
     await stepLogger.step(`Search ${query} and retain the accented artist display name`, async () => {
       await searchToolbarActions.search(query, { submitWithEnter: true });
@@ -901,8 +899,7 @@ test('FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Fam
   stepLogger,
 }) => {
   await stepLogger.step('Open a Neal-family artist through the production sidebar', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
     await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
     await artistFamilyActions.waitForViewReady(FAMILY_ARTIST);
@@ -921,8 +918,7 @@ test('FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Fam
   });
 
   await stepLogger.step('Restore the Neal-family starting point for the sidebar-navigation contract', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
     await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
     await artistFamilyActions.waitForViewReady(FAMILY_ARTIST);

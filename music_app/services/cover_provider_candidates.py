@@ -424,6 +424,17 @@ def dedupe_cover_candidates(candidates: list[CoverCandidate]) -> list[CoverCandi
     return cover_provider_matching.dedupe_candidates(candidates)
 
 
+def matched_artist_name(meta: Mapping[str, object]) -> str:
+    """The artist a provider's answer names: a plain name, Deezer's record with a name, or YouTube Music's list."""
+    artist = meta.get("artist") or meta.get("artistName") or ""
+    if isinstance(artist, Mapping):
+        return str(artist.get("name") or "")
+    credited = meta.get("artists")
+    if artist or not isinstance(credited, list):
+        return str(artist)
+    return ", ".join(str(item["name"]) for item in credited if isinstance(item, Mapping) and item.get("name"))
+
+
 def cover_candidate_to_lookup_match(candidate: CoverCandidate, *, lookup_group: str) -> dict[str, object]:
     debug_payload = candidate.debug_payload if isinstance(candidate.debug_payload, dict) else {}
     album_url = str(debug_payload.get("album_url") or "")

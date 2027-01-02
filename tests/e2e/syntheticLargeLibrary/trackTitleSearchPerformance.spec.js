@@ -42,6 +42,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
 
     await stepLogger.step('Open the production app and wait for root readiness', async () => {
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
     const rootSidebarArtistNames = await navigationPanelActions.readHydratedSidebarArtistNames();
@@ -172,6 +173,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
     await stepLogger.step('Restore the complete root gallery and Artist Tree through Home', async () => {
       await trackModalActions.close();
       await appBarActions.openLibraryHome();
+      await galleryActions.switchToAllArtistsFromHome();
       await searchToolbarActions.waitForQuery('', { timeout: 120000 });
       await navigationPanelActions.waitForAllArtistsVisibility(true, { timeout: 120000 });
       await galleryActions.waitForGalleryReady({ timeout: 120000 });

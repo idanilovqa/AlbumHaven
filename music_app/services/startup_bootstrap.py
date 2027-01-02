@@ -110,7 +110,9 @@ def _build_initial_album_preview(album: dict[str, object], *, public_safe: bool 
         else max(0, safe_int(source_album.get("track_count_preview"), 0))
     )
     cover_path = str(source_album.get("cover_path") or "").strip()
-    cover_preview_url = build_startup_cover_url(source_album) if cover_path else ""
+    # An added album has no cover file; its picture is the release catalogue's.
+    has_preview = bool(cover_path) or source_album.get("inventory_status") == "added"
+    cover_preview_url = build_startup_cover_url(source_album) if has_preview else ""
     root_provenance = source_album.get("root_provenance")
     return {
         "album_id": source_album.get("album_id"),

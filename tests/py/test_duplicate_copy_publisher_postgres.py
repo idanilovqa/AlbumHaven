@@ -36,6 +36,8 @@ def publisher_schema(retirement_database):
           create unique index on library.local_album_featured_artists(library_id,album_id,artist_id,featured_kind);
           create table library.separate_releases(library_id bigint, release_key text, metadata jsonb not null default '{}'::jsonb);
           grant select on library.separate_releases to album_haven_app;
+          create table library.added_releases(library_id bigint, release_id bigint);
+          grant select on library.added_releases to album_haven_app;
           -- As production has it: 0034's runtime album delete (the shared schema has 0001's updated_at).
           grant delete on library.local_albums to album_haven_app;
         """)

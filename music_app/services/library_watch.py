@@ -12,6 +12,7 @@ import sys
 from threading import Event, Lock
 from typing import Protocol
 
+from music_app.services.folders_left_out import FoldersLeftOut
 from music_app.services.generated_preview_storage import is_managed_preview_path
 from music_app.services.library_watch_suppression import (
     is_library_watch_event_suppressed,
@@ -98,8 +99,15 @@ def normalize_library_event(
         except ValueError:
             return None
     source_path = _lexical_path(path)
+    roots = tuple(roots)
     root_definitions = _resolved_roots(roots)
-    source_root = _root_for_path(source_path, root_definitions)
+    # A folder left out is outside the library: a move into it is a deletion, out of it a creation.
+    left_out = FoldersLeftOut.of_roots(roots)
+
+    def root_of(event_path: Path):
+        return None if left_out.covers(event_path) else _root_for_path(event_path, root_definitions)
+
+    source_root = root_of(source_path)
     destination_path = (
         _lexical_path(destination)
         if destination is not None
@@ -108,7 +116,7 @@ def normalize_library_event(
     if normalized_kind is LibraryEventKind.MOVED:
         if destination_path is None:
             return None
-        destination_root = _root_for_path(destination_path, root_definitions)
+        destination_root = root_of(destination_path)
         if source_root is None and destination_root is None:
             return None
         if source_root is None:

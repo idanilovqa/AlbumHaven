@@ -326,6 +326,8 @@ export async function collectRootBrowseStartupAuthorityEvidence(page, action) {
   const collectResponse = (response) => {
     if (isRootAlbumsViewDataResponse(response)
       && !new URL(response.url()).searchParams.has('gallery_cursor')
+      // All Artists pressed on Home omits the tree the root document already delivered: the document is the authority.
+      && new URL(response.url()).searchParams.get('omit_sidebar') !== '1'
       && response.ok()) {
       rootBrowsePayloadPromises.push(response.json());
     }

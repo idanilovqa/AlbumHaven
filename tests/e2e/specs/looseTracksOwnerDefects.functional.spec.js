@@ -339,6 +339,7 @@ test.describe('Loose Tracks owner defects on the web', () => {
 
     await stepLogger.step('SIDEBAR-RETRIGGER-01: the logo back to the whole library leaves it hidden', async () => {
       await appBarActions.openLibraryHome();
+      await galleryActions.switchToAllArtistsFromHome();
       await galleryActions.waitForGalleryReady();
       await expect.poll(() => new URL(page.url()).searchParams.get('artist')).toBeNull();
       await expectViewRailHidden('the logo back to the whole library');

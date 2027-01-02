@@ -263,12 +263,15 @@ def test_missing_album_sql_requires_every_known_file_to_be_stale():
     assert "bool_and" in sql
 
 
-def test_search_loader_keeps_sql_wildcard_escape_semantics_and_alias_scope():
+def test_search_loader_keeps_sql_wildcard_escape_semantics_and_alias_scope(monkeypatch):
+    from music_app.services import added_release_gallery
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository,
         _root_sidebar_view_state,
     )
 
+    # Counted here: the search's own statement. The added albums' is test_added_release_gallery.py's.
+    monkeypatch.setattr(added_release_gallery, "load_scope_added_rows", lambda *_args, **_kwargs: [])
     calls = []
 
     class Cursor:

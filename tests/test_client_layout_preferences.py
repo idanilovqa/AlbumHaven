@@ -1,4 +1,6 @@
 """Account/client presentation contracts; no live database required for validation."""
+from datetime import date
+
 import pytest
 from music_app.services.client_layout_preferences import default_preferences, normalize_changes, normalize_profile, PostgresClientLayoutPreferences
 from music_app.services.recent_albums import PostgresRecentAlbums
@@ -52,11 +54,13 @@ class Connection:
         return self
     def __exit__(self, *_):
         pass
-    def execute(self, sql, params):
+    def execute(self, sql, params=None):
         self.calls.append((sql, params))
         return self
     def fetchall(self):
         return self.rows
+    def fetchone(self):
+        return {'present': False, 'plays_from': date(2026, 12, 2)}
 
 
 def test_loading_preferences_requires_and_queries_exact_account():
@@ -83,9 +87,16 @@ def test_page_render_reads_lease_the_shared_pool_instead_of_opening_a_connection
 def test_recent_albums_query_scopes_account_and_library_and_bounds_work():
     connection = Connection([])
     repository = PostgresRecentAlbums({'ALBUM_HAVEN_APP_DATABASE_URL': 'test'}, connect=lambda _: connection)
-    assert repository.load(account_id=17, library_id=23) == []
-    sql, parameters = connection.calls[0]
-    assert parameters == (17, 23, 24, 23)
-    assert 'h.account_id = %s and h.library_id = %s' in sql
+    assert repository.load(account_id=17, library_id=23) == {
+        'albums': [], 'album_count': 0, 'artist_count': 0, 'plays_from': '2026-12-02'}
+    sql, parameters = connection.calls[1]
+    assert parameters == {'account_id': 17, 'library_id': 23, 'days': 7, 'limit': 24}
+    assert 'h.played_at >= now() - make_interval(days => %(days)s)' in sql
+    assert 'integration.lastfm_plays' not in sql  # without the Last.fm history table, only the plays kept here
+    with pytest.raises(ValueError):
+        repository.load(account_id=17, library_id=23, period='decade')
+    with pytest.raises(ValueError):
+        repository.load(account_id=17, library_id=23, order='; drop table')
+    assert 'h.account_id = %(account_id)s and h.library_id = %(library_id)s' in sql
     with pytest.raises(ValueError):
         repository.load(account_id=17, library_id=23, limit=10000)

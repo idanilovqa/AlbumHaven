@@ -211,6 +211,8 @@ test('vertical continuation follows either popup edge and avoids a detached midd
   assert.equal(context.getTriggerAnchorGeometry(anchor(0), surface).side, 'left');
   assert.equal(context.getTriggerAnchorGeometry(anchor(266), surface).side, 'right');
   assert.equal(context.getTriggerAnchorGeometry(anchor(120), surface).side, 'none');
+  // A dropdown as wide as its field: the outline fades down both edges, it does not stop at the join.
+  assert.equal(context.getTriggerAnchorGeometry({ left: 0, right: 300, width: 300, top: 10, bottom: 44 }, surface).side, 'both');
 });
 
 test('shared popup ownership closes the previous surface before opening another', () => {

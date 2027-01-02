@@ -28,6 +28,7 @@ test(`FTC-IAR-W12 signed in and offline at once, a new tab shows the saved libra
   const tab = await page.context().newPage();
   const library = new GalleryActions(new GalleryPage(tab, testInfo));
   await tab.goto('/');
+  await library.switchToAllArtistsFromHome();
   await library.waitForGalleryReady();
   const { galleryPage } = library;
   await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');

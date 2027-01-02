@@ -1,0 +1,51 @@
+/* FloatingWindow: a small titled window over the page. Desktop: dragged by its bar. Phone width: a bottom sheet
+   that ends at the top of the player. It sits above Album Details and below confirmation dialogs. */
+.floating-window {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, calc(100vw - 16px));
+  max-height: min(560px, calc(100vh - 120px));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  outline: none;
+}
+.floating-window__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--border);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.floating-window__bar:active { cursor: grabbing; }
+.floating-window__after-title { display: flex; flex: 0 0 auto; align-items: center; }
+.floating-window__title { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.floating-window__end { display: flex; flex: 0 0 auto; margin-left: auto; align-items: center; gap: 4px; }
+.floating-window__body { display: flex; flex: 1 1 auto; flex-direction: column; gap: 10px; min-height: 0; padding: 12px; overflow: hidden; }
+.floating-window-backdrop { position: fixed; inset: 0; z-index: 119; background: rgba(0, 0, 0, 0.5); }
+.floating-window--sheet {
+  left: 0;
+  right: 0;
+  width: auto;
+  max-height: 78vh;
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+}
+.floating-window--sheet .floating-window__bar { cursor: default; touch-action: auto; }
+
+/* ChoiceSelect: the shared dropdown control; its list is the shared anchored menu. */
+.choice-select { min-width: 0; }
+/* Above the window its field sits in (120). */
+.gallery-anchored-menu.choice-select-menu { box-sizing: border-box; display: flex; flex-direction: column; z-index: 121; }
+/* The placed menu's max-height bounds the list; the list scrolls, not the anchored menu. */
+:root .choice-select-menu .gallery-menu-action { gap: 6px; padding-left: 4px; }
+.choice-select-menu > .trigger-anchor-scroll { min-height: 0; max-height: none; overflow-x: hidden; }
+:root[data-appearance-mode='light'] .floating-window { background: var(--panel); box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22); }

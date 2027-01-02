@@ -36,7 +36,7 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 169],
+  ['gallery-search-visual', 170],
   ['cover-providers', 76],
   ['metadata-mutations', 64],
   ['playback-utilities', 123],
@@ -1283,28 +1283,27 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   const validator = loadValidator();
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
-  const sourceShard = planLanes()[0];
-  const readOnlyCases = sourceShard.invocations
-    .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
-    .filter(({ ownedCase }) => {
+  // Two readers the runner puts in one invocation that starts on the settled image. Which lane holds such a pair
+  // changes with the packing, so the runner's own grouping is asked, lane by lane.
+  const firstStartCases = validator.loadFirstStartCases();
+  const readersOf = (lane) => lane.invocations.flatMap((invocation) => invocation.cases
+    .filter((ownedCase) => {
       const row = matrixByCase.get(ownedCase.case);
       return row.setupScope === 'suite' && row.stateMode === 'read-only';
     })
-    // Two readers that share one invocation: the same config, project and app environment.
-    .filter(({ invocation, ownedCase }, _, readers) => (
-      invocation === readers[0].invocation
-      && JSON.stringify(ownedCase.appEnvironment || {}) === JSON.stringify(readers[0].ownedCase.appEnvironment || {})
-    ))
-    .slice(0, 2);
-  const shard = {
-    ...sourceShard,
-    invocations: readOnlyCases.map(({ invocation, ownedCase }) => ({
-      config: invocation.config,
-      project: invocation.project,
-      workers: 1,
-      cases: [ownedCase],
-    })),
+    .map((ownedCase) => ({ config: invocation.config, project: invocation.project, workers: 1, cases: [ownedCase] })));
+  const sharedReaders = (lane) => {
+    const readers = readersOf(lane);
+    const shared = validator.executionWavesForShard({ ...lane, invocations: readers }, matrix, firstStartCases)
+      .flatMap((wave) => wave.invocations)
+      .find((invocation) => invocation.cases.length > 1 && validator.startsSettled(invocation, firstStartCases));
+    const names = new Set((shared?.cases || []).slice(0, 2).map((ownedCase) => ownedCase.case));
+    return readers.filter((reader) => names.has(reader.cases[0].case));
   };
+  const shard = planLanes().map((lane) => ({ ...lane, invocations: sharedReaders(lane) }))
+    .find((lane) => lane.invocations.length === 2);
+  assert.ok(shard, 'a lane with two readers to share the fixture');
+  const readOnlyCases = shard.invocations.flatMap((invocation) => invocation.cases);
   const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-functional-read-only-'));
   const fixtureWorkRoot = path.join(runnerTemp, 'fixture-work');
   const fixtureRoot = path.join(fixtureWorkRoot, 'shared');
@@ -1372,13 +1371,13 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     assert.equal(playwrightCalls[0].options.env.ALBUM_HAVEN_FIXTURE_ROOT, fixtureRoot);
     assert.deepEqual(
       playwrightCalls[0].args.filter((arg) => arg.startsWith('tests/e2e/')),
-      [...new Set(readOnlyCases.map(({ ownedCase }) => ownedCase.test))],
+      [...new Set(readOnlyCases.map((ownedCase) => ownedCase.test))],
     );
     const grepIndex = playwrightCalls[0].args.indexOf('--grep');
     assert.notEqual(grepIndex, -1);
     const titlePattern = playwrightCalls[0].args[grepIndex + 1];
-    assert.ok(readOnlyCases.every(({ ownedCase }) => new RegExp(titlePattern).test(ownedCase.case)));
-    assert.ok(readOnlyCases.every(({ ownedCase }) => new RegExp(titlePattern).test(
+    assert.ok(readOnlyCases.every((ownedCase) => new RegExp(titlePattern).test(ownedCase.case)));
+    assert.ok(readOnlyCases.every((ownedCase) => new RegExp(titlePattern).test(
       `functional ${ownedCase.test} nested describe ${ownedCase.case} @area:${ownedCase.area}`,
     )), 'leaf selection must match Playwright space-delimited nested titles and area tags');
   } finally {

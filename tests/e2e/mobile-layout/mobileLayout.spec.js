@@ -16,7 +16,7 @@ async function capture(page, name) {
 async function login(app) {
   await app.signIn('rendref', 'Phase Seven Owner Passphrase 2026!');
   await expect(app.galleryContextName).toHaveText('Rendref');
-  await expect(app.homePanel).toHaveText('Nothing to show yet. Work in progress.');
+  await expect(app.homePanel).toBeVisible();
 }
 
 test.beforeEach(async () => {
@@ -67,7 +67,7 @@ test('FTC-PHONE-LAYOUT-002 mobile login, Home rows, artist drawer, search and ri
   await login(app);
   await expect(app.searchInput).not.toBeVisible();
   await expect(app.recentTab).toHaveAttribute('aria-selected', 'true');
-  await expect(app.newsTab).toBeDisabled();
+  await expect(app.newReleasesTab).toBeEnabled();
   await capture(page, '02-home-rows');
   await app.libraryButton.click();
   await expect(app.artistRail).toHaveClass(/is-mobile-drawer-open/);

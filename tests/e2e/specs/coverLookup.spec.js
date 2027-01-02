@@ -4561,8 +4561,7 @@ test('FTC-COVERS-059 a notification card opens Cover Look Up within the Album De
   let taskId = '';
   try {
     await stepLogger.step('Finish a lookup so its notification card exists', async () => {
-      await galleryActions.goto('/');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.gotoAllArtistsFromHome();
       expect(await galleryActions.selectAlbumDetailsByIdentity(PROVIDER_STORAGE_POLICY_TARGET))
         .toEqual(PROVIDER_STORAGE_POLICY_TARGET);
       await trackModalActions.waitForLoadedSummary();

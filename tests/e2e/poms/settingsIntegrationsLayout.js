@@ -158,7 +158,7 @@ export function expectIntegrationsLayout(name, result, expected, reference) {
 }
 
 export function expectLibraryRows(result) {
-  expect(result.subsectionRows.map(row => row.label), 'root subsections').toEqual(['Main Library', 'Hoard', 'New Arrivals']);
+  expect(result.subsectionRows.map(row => row.label), 'root subsections').toEqual(['Main Library', 'Hoard', 'New Arrivals', 'Folders left out']);
   expect(result.subsectionRows[0].row.top - result.headings[0].titleBox.bottom, 'MAIN LIBRARY sits close under LIBRARY')
     .toBeLessThanOrEqual(6);
   for (const row of result.subsectionRows) {

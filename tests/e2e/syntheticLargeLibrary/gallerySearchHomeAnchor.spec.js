@@ -48,6 +48,7 @@ test.describe('FTC-GALLERY-NAV-037 synthetic-large desktop search and Home ancho
     expect(new URL(page.url()).searchParams.get('q')).toBe(SEARCH_ARTIST);
 
     await appBarActions.openLibraryHome();
+    await galleryActions.switchToAllArtistsFromHome();
     await searchToolbarActions.waitForQuery('', { timeout: 60000 });
     await navigationPanelActions.waitForAllArtistsVisibility(true, { timeout: 60000 });
     await galleryActions.waitForGalleryReady({ timeout: 60000 });

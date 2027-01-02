@@ -55,8 +55,7 @@ test(
     const session = { galleryActions, navigationPanelActions, searchToolbarActions };
 
     await stepLogger.step('Search the compilation title and select its owner, not a track artist', async () => {
-      await galleryActions.goto('/');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.gotoAllArtistsFromHome();
       await searchToolbarActions.search(query, { submitWithEnter: true });
       await expectOwnerGalleryWithEveryPart(session, query);
     });

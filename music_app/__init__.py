@@ -336,6 +336,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.routes.account_asgi import router as account_asgi_router
     from music_app.routes.appearance_asgi import router as appearance_asgi_router
     from music_app.routes.client_layout_asgi import router as client_layout_asgi_router
+    from music_app.routes.home_releases_asgi import router as home_releases_asgi_router
     from music_app.routes.selection_accent_asgi import router as selection_accent_asgi_router
     from music_app.routes.musicbrainz_enrichment_asgi import (
         router as musicbrainz_enrichment_asgi_router,
@@ -504,6 +505,7 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(account_asgi_router)
     app.include_router(appearance_asgi_router)
     app.include_router(client_layout_asgi_router)
+    app.include_router(home_releases_asgi_router)
     app.include_router(selection_accent_asgi_router)
     app.include_router(musicbrainz_enrichment_asgi_router)
     app.include_router(admin_asgi_router)
@@ -1084,6 +1086,20 @@ def create_asgi_app():
                                           runtime.library_state, state_cache_lock, runtime.logger))
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
+                try:  # the daily release refresh: one waiting job from the first start on
+                    from music_app.services.release_covers import ensure_release_covers_queued
+                    from music_app.services.release_refresh import ensure_release_refresh_queued
+
+                    await run_in_threadpool(ensure_release_refresh_queued, runtime.config)
+                    await run_in_threadpool(ensure_release_covers_queued, runtime.config)
+                except Exception as error:
+                    runtime.logger.warning("Release refresh was not queued: %s", type(error).__name__)
+                try:  # Home's Recent follows Last.fm in the background too
+                    from music_app.services.recent_lastfm import ensure_recent_lastfm_queued
+
+                    await run_in_threadpool(ensure_recent_lastfm_queued, runtime.config)
+                except Exception as error:
+                    runtime.logger.warning("The Last.fm read for Recent was not queued: %s", type(error).__name__)
             except Exception:
                 runtime.logger.exception("The background runner could not start; background jobs wait for it.")
         _startup_timing(runtime.logger, "ready")

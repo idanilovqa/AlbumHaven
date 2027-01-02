@@ -398,6 +398,8 @@ export class GalleryPage extends BasePage {
     this.gallerySurface = page.locator('.shell-main-surface:has(> [data-gallery-bar-instance="gallery"])');
     this.galleryScroll = page.locator(this.galleryScrollSelector);
     this.allArtistsActiveLink = page.locator(this.allArtistsActiveSelector);
+    this.allArtistsLink = page.locator('#sidebar-list [data-sidebar-all-artists="1"]');
+    this.home = page.locator('#mobile-home');
     this.sidebarArtists = page.locator(this.sidebarArtistSelector);
     this.coverReadyStates = page.locator(this.coverReadyStateSelector);
     this.galleryOptionsButton = page.locator('[data-gallery-bar-action="album-types"]');

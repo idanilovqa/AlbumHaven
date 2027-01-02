@@ -925,6 +925,12 @@ def _view_data_response(request: Request) -> JSONResponse:
         mark_request_step("handler_finished")
 
 
+def _member_browse_repository(request: Request) -> PostgresLibraryBrowseRepository:
+    """The library as this member reads it: a search for the want list shows their own."""
+    actor = getattr(request.state, "current_actor", None)
+    return PostgresLibraryBrowseRepository(_app_config(request), account_id=getattr(actor, "account_id", None))
+
+
 def _build_view_data_payload(request: Request) -> dict[str, object] | JSONResponse:
     library_state = _library_state(request)
     request_inventory_mutation_revision = int(
@@ -992,7 +998,7 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
         return payload
     if _is_postgres_selected_artist_request(request):
-        repository = PostgresLibraryBrowseRepository(_app_config(request))
+        repository = _member_browse_repository(request)
         payload = repository.build_selected_artist_payload(
             query_params=request.query_params,
             library_state=_postgres_browse_library_state(request),
@@ -1039,7 +1045,7 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
             query=query,
         )
         try:
-            payload = PostgresLibraryBrowseRepository(_app_config(request)).build_search_payload(
+            payload = _member_browse_repository(request).build_search_payload(
                 query_params=request.query_params,
                 library_state=_postgres_browse_library_state(request),
             )

@@ -17,6 +17,7 @@ export async function prepareDesktopCoverCandidates(page, testInfo) {
   const lookup = new CapabilityCoverLookup(page, testInfo);
   const actions = new CoverLookupActions(lookup);
   await page.goto('/');
+  await gallery.switchToAllArtistsFromHome();
   await openCapabilityFixtureAlbum(gallery);
   await tracks.openCoverLookup();
   await expect(lookup.activeLocalCoverCard).toBeVisible();

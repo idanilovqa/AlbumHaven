@@ -10,6 +10,7 @@ document.querySelectorAll('[data-account-menu-component]').forEach((component) =
 attachCoverLookupModalEvents();
 attachCoverLookupDeleteConfirmEvents();
 if (typeof startPreviewMoveAttention === 'function') startPreviewMoveAttention();
+if (typeof startReleasedAlbumsNotice === 'function') startReleasedAlbumsNotice();
 if (typeof loadCoverLookupNotificationCounts === 'function') {
   void loadCoverLookupNotificationCounts({ toast: false });
 }
@@ -25,6 +26,7 @@ if (typeof initCompactPlayer === 'function') initCompactPlayer();
 if (typeof initPlaybackOwnershipCoordinator === 'function') {
   initPlaybackOwnershipCoordinator();
   if (typeof initAndroidSettings === 'function') initAndroidSettings();
+  if (typeof initReleaseSites === 'function') initReleaseSites();
 }
 let idlePlaybackPreparationCancelled = false;
 if (typeof prepareIdleStreamingPlayback === 'function'

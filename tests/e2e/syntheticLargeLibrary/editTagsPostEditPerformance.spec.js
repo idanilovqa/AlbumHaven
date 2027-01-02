@@ -227,6 +227,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           await managedAppLifecycle.restart();
         }
         await galleryActions.goto('/');
+        await galleryActions.switchToAllArtistsFromHome();
         await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
         await galleryActions.goto(
           `/?surface=albums&artist=${encodeURIComponent(TYPO_ARTIST)}`,
@@ -581,6 +582,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           await trackModalActions.close();
 
           await appBarActions.openLibraryHome();
+          await galleryActions.switchToAllArtistsFromHome();
           await searchToolbarActions.waitForQuery('', { timeout: 60000 });
           await navigationPanelActions.waitForAllArtistsVisibility(true, { timeout: 60000 });
           await galleryActions.waitForGalleryReady({ timeout: 60000 });
@@ -744,6 +746,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
 
       await stepLogger.step('Measure direct artist jump after the long session', async () => {
         await appBarActions.openLibraryHome();
+        await galleryActions.switchToAllArtistsFromHome();
         await searchToolbarActions.waitForQuery('', { timeout: 60000 });
         await navigationPanelActions.waitForSidebarFullyHydrated({ timeout: 60000 });
         await galleryActions.waitForGalleryReady({ timeout: 60000 });
@@ -761,6 +764,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
 
       await stepLogger.step('Measure root pagination after the long session', async () => {
         await appBarActions.openLibraryHome();
+        await galleryActions.switchToAllArtistsFromHome();
         await searchToolbarActions.waitForQuery('', { timeout: 60000 });
         await galleryActions.waitForGalleryReady({ timeout: 60000 });
         // parity-check: allow-read-only-measurement-evaluate -- snapshot root identities before pagination.

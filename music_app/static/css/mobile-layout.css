@@ -36,7 +36,6 @@
 .mobile-home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
 .mobile-home-grid[data-view="list"] { grid-template-columns: 1fr; }
 .shell-main-surface.has-mobile-home > #albums-scroll { display: none !important; }
-.mobile-home-empty { padding: 32px 14px; text-align: center; }
 .mobile-preference-status { position: fixed; bottom: calc(var(--player-height) + 8px); left: 16px; right: 16px; z-index: 6500; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 13px; }
 /* File mutations are unsupported in the phone layout only (shown at 900 px and narrower, live with the
    window): a desktop or wide-tablet window keeps Edit Tags and the folder buttons, whatever its device. */
@@ -202,7 +201,7 @@
   .is-mobile-page .utility-modal-body { display: flex; flex-direction: column; min-height: 0; overflow: visible; }
   .is-mobile-page .utility-problem-filter-menu { left: 0; }
   .is-mobile-page .utility-sidebar { width: 100%; min-width: 0; max-height: 170px; border-right: 0; border-bottom: 1px solid var(--border); }
-  .is-mobile-page:is([data-active-tab="appearance"], [data-active-tab="integrations"], [data-active-tab="rules"], [data-active-tab="android"]) .utility-sidebar { display: none; }
+  .is-mobile-page:is([data-active-tab="appearance"], [data-active-tab="integrations"], [data-active-tab="rules"], [data-active-tab="android"], [data-active-tab="release-sites"]) .utility-sidebar { display: none; }
   .is-mobile-page .utility-detail { padding: 0 0 16px; width: 100%; min-width: 0; overflow: visible; }
   .is-mobile-page .utility-modal-footer { position: sticky; bottom: 0; z-index: 3; background: var(--appearance-main-surface, var(--bg)); padding: 12px 0; }
   .is-mobile-page :is(.background-editor-columns, .appearance-album-page__panel, .selection-hover-workspace, .player-style-workspace) { grid-template-columns: minmax(0, 1fr) !important; min-width: 0; }
@@ -299,16 +298,43 @@
 :root .in-page-tabs > [role="tab"]:not(:disabled):not([aria-selected="true"]):is(:hover, :active) { color: var(--text, currentColor); border-color: transparent transparent color-mix(in srgb, var(--text, currentColor) 45%, transparent) !important; }
 :root .in-page-tabs > [aria-selected="true"]:is(:hover, :active) { border-color: transparent transparent var(--appearance-selected-accent, currentColor) !important; }
 .mobile-album-identity, .gallery-bar__home-tabs { display: none; }
+/* Home's section tabs: a row under the name on a phone, on the name's own line on web (owner, 2026-12-29). */
+.gallery-bar__home-tabs:not([hidden]) { display: block; grid-column: 1 / -1; flex: 0 0 100%; min-width: 0; }
+/* Home's tabs end with "Add a site" (release-sites.js). */
+.gallery-bar__home-tabs:not([hidden]):has(.home-add-site) { display: flex; align-items: center; gap: 12px; }
+.gallery-bar__home-tabs > .in-page-tabs { flex: 1 1 auto; }
+.home-add-site { flex: 0 0 auto; margin-left: auto; }
+/* Sites feed every section but Recent. */
+.gallery-bar__home-tabs:has([data-in-page-tab="recent"][aria-selected="true"]) > .home-add-site { display: none; }
+.mobile-home > [data-gallery-bar-instance="gallery"] { flex-wrap: wrap; }
+.mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
+.mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; overflow-x: auto; scrollbar-width: none; }
+/* Recent's period and the other sections' search, sort and filters (owner, 2026-12-29) stand in the header, to the right of the
+   tabs, each only while its section is shown. On a phone the period takes the name line and Shop's a line of its own. */
+.gallery-bar__home-period { display: none; }
+.gallery-bar:has([data-in-page-tab="recent"][aria-selected="true"]) > .gallery-bar__home-period:not([hidden]) { display: flex; flex: 0 0 auto; align-items: center; }
+.home-section-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }
+@media (min-width: 901px) {
+  .mobile-home > .gallery-bar { align-items: center; column-gap: 28px; min-height: 0; padding-block: 4px; }
+  .mobile-home > .gallery-bar > .gallery-bar__context { flex: 0 1 auto; max-width: 22%; }
+  .mobile-home > .gallery-bar .gallery-bar__summary:empty { display: none; }
+  .mobile-home > .gallery-bar > .gallery-bar__home-tabs:not([hidden]) { position: relative; flex: 1 1 0; }
+  /* Whose page it is stands apart from its tabs (owner, 2027-01-01). */
+  .mobile-home > .gallery-bar > .gallery-bar__home-tabs::before { content: ''; position: absolute; inset-block: 2px; left: -14px; width: 1px; background: linear-gradient(transparent, var(--border) 25% 75%, transparent); }
+  .mobile-home > .gallery-bar > .gallery-bar__home-period { order: 1; }
+}
+/* Too narrow for one row: the section's controls take the next one (fitHomeControls). */
+.mobile-home .gallery-bar__home-tabs:not([hidden]) { flex-wrap: wrap; row-gap: 10px; }
+.mobile-home .gallery-bar__home-tabs > .in-page-tabs { flex: 1 1 0; min-width: 0; }
+.gallery-bar__home-tabs > .home-section-controls.takes-row { order: 1; flex: 0 0 100%; min-width: 0; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
 @media (max-width: 900px) {
-  .gallery-bar__home-tabs:not([hidden]) { display: block; grid-column: 1 / -1; }
-  .mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
-  .mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; }
-  .mobile-home #mobile-home-tabs { justify-content: space-between; gap: 12px; }
-  /* Owner (2026-11-30): Top tracks and the sections beside it line up under the Recent tab, at the bar's edge, so
-     this row leaves the 2 px inset Home gives its other content. */
-  .mobile-home #mobile-home-tabs { margin-inline-start: -2px; }
-  .mobile-home-empty { padding: 34px 12px; font-size: 14px; color: var(--muted, currentColor); }
-  .mobile-home [hidden] { display: none !important; }
+  /* As the Gallery's buttons: on the title line, without making it taller. */
+  .mobile-home .gallery-bar__home-period { grid-column: actions; grid-row: 1; align-self: start; block-size: var(--gallery-bar-title-line); margin-block: 5px -5px; }
+}
+.mobile-home .in-page-tabs > [role="tab"] { flex: 0 0 auto; white-space: nowrap; }
+.mobile-home [hidden] { display: none !important; }
+@media (max-width: 900px) {
+  .mobile-home .in-page-tabs { gap: 18px; }
   .mobile-album-identity:not([hidden]) { display: block; min-width: 0; }
   .mobile-album-identity[aria-hidden="true"] { visibility: hidden; }
   .mobile-album-identity .album-details-header { display: block; padding: 0; border: 0; }
@@ -849,6 +875,7 @@
   }
   /* A long title ends in an ellipsis, which a flex title cannot draw. */
   .mobile-page-header[data-gallery-bar-layout="mobile-primary"] .gallery-bar__title { display: block; }
+  .mobile-page-header[data-gallery-bar-layout="mobile-primary"] .gallery-bar__title:has(> .ui-shelf) { display: flex; gap: 10px; overflow: visible; }
 
   .album-card .gallery-card-info { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-content: start; align-items: center; }
   .album-card .gallery-card-info > .album-title { grid-column: 1 / -1; grid-row: 1; margin: 0; min-width: 0; }
@@ -858,6 +885,22 @@
   .album-card .rating-row::after { display: none; }
   .album-card .gallery-card-info > .album-meta-row { grid-column: 1 / -1; grid-row: 2; }
   .album-card .gallery-card-info > .chip-row { display: contents; }
+  /* A card's genres sit on its bottom line, left of the length, in the room the track count, the length and the rating
+     leave. Where one card of a row cannot hold its first genre there, every card of the row has a genre line below
+     (fitGalleryCardGenres). A phone list row puts its genres at the right of its tracks line and keeps its height. */
+  .album-card .gallery-card-info > .chip-row > .gallery-card__genre { min-width: 0; }
+  .album-card[data-gallery-display="list"] .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 2; grid-row: 3; justify-self: end; max-width: 65%; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 3; grid-row: 3; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres .album-length { grid-column: 4; }
+  /* Cards in a row keep their genres at the same level (row 32): the bottom line takes the card's spare height and
+     its items sit on its bottom edge. The line is as high as its genre label, whose width never widens a column.
+     A line of genres below others stands 6 px from them: a framed label needs more air than the text lines' 3 px. */
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres { grid-template-rows: auto 1fr auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres > .album-meta-row { align-self: start; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres :is(.track-count, .album-length, .gallery-card__status-group, .rating-row) { align-self: end; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { align-self: end; height: auto; contain: inline-size; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row[data-gallery-genre-line] > .gallery-card__genre { grid-column: 1 / -1; grid-row: 4; margin-top: 3px; }
   .album-card .gallery-card-info .track-count { grid-column: 2; grid-row: 3; }
   .album-card .gallery-card-info .album-length { grid-column: 3; grid-row: 3; justify-self: end; }
   .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))):not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .track-count { grid-column: 1 / 3; }
@@ -875,6 +918,7 @@
     .album-card .gallery-card-info .album-length { grid-column: 2 / -1; grid-row: 4; }
     .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .album-length,
     :is(:root[data-library-source-icons="false"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-icons="false"] .album-card) .gallery-card-info .album-length { grid-column: 1 / -1; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 1 / 4; grid-row: 4; margin-top: 3px; }
   }
 
   /* Keep gutter width stable; only its initial paint is hidden, for touch and mouse alike, until the first touch,

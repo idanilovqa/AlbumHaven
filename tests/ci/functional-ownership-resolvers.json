@@ -154,6 +154,9 @@
     "app.virtual_artist_snapshots": {
       "account": "account_id"
     },
+    "integration.exchange_rates": {
+      "kind": "global"
+    },
     "integration.lastfm_loved_tracks": {
       "owner": [
         [
@@ -199,8 +202,62 @@
       ],
       "account": "account_id"
     },
+    "integration.recent_lastfm_plays": {
+      "account": "account_id"
+    },
+    "integration.recent_lastfm_reads": {
+      "account": "account_id"
+    },
+    "integration.release_artists": {
+      "kind": "global"
+    },
+    "integration.release_catalog": {
+      "kind": "global"
+    },
+    "integration.release_covers": {
+      "kind": "global"
+    },
+    "integration.release_member_site_members": {
+      "account": "account_id"
+    },
+    "integration.release_member_sites": {
+      "kind": "global"
+    },
+    "integration.release_names": {
+      "kind": "global"
+    },
+    "integration.release_newsletter_mail": {
+      "kind": "global"
+    },
+    "integration.release_refresh_state": {
+      "kind": "global"
+    },
+    "integration.release_review_archives": {
+      "kind": "global"
+    },
+    "integration.release_review_year_requests": {
+      "account": "account_id"
+    },
+    "integration.release_reviews": {
+      "kind": "global"
+    },
+    "integration.release_shop_links": {
+      "kind": "global"
+    },
+    "integration.release_listen_links": {
+      "kind": "global"
+    },
+    "integration.release_member_genres": {
+      "account": "account_id"
+    },
+    "integration.release_site_switches": {
+      "account": "account_id"
+    },
     "integration.scrobble_retry_state": {
       "kind": "ephemeral"
+    },
+    "integration.similar_artists": {
+      "kind": "global"
     },
     "library.album_cover_save_orders": {
       "owner": [
@@ -394,6 +451,12 @@
     },
     "library.library_folder_checks": {
       "kind": "global"
+    },
+    "library.added_releases": {
+      "account": "added_by_account_id"
+    },
+    "library.release_wants": {
+      "account": "account_id"
     },
     "library.library_memberships": {
       "account": "account_id"

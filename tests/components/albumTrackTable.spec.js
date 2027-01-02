@@ -739,3 +739,81 @@ test('a phone pinch size grows the whole track table at the page width, ellipsiz
   expect(large.titleEllipsized).toBe(true);
   await page.setContent('<div id="table"></div>');
 });
+
+// "Listen on" (owner, 2027-01-01): signs only, named on hover; the title is not gold; the row ends with the table
+// header's line; a song carries signs only on a release no service has as a whole.
+test('Listen on shows each service as a sign above the table, and a song out before its album carries its own signs left of its length', async ({ page }, testInfo) => {
+  await mountAlbumDetailsComponents(page);
+  await page.route('**/static/images/icons/*', (route) => route.fulfill({
+    path: path.join(repositoryRoot, 'music_app', new URL(route.request().url()).pathname),
+  }));
+  const tracks = (links = {}) => ['Overture', 'Heart Like a Whirlwind', 'Higher Than the Morning'].map((title, index) => ({
+    path: '', title, trackNumber: index + 1, duration: `${5 + index}:11`, playable: false, listenLinks: links[title] || null,
+  }));
+  const draw = (config) => page.locator('#table-host').evaluate((host, tableConfig) => {
+    host.innerHTML = buildAlbumTrackTableHtml({ totalLength: '18m', ...tableConfig });
+  }, config);
+
+  await draw({ groups: [{ discNumber: 1, tracks: tracks() }], listenLinks: [
+    { service: 'spotify', url: 'https://open.spotify.com/album/1' },
+    { service: 'apple', url: 'https://music.apple.com/us/album/the-whirlwind/2' },
+    { service: 'deezer', url: 'https://www.deezer.com/album/3' },
+    { service: 'bandcamp', url: 'https://transatlantic.bandcamp.com/album/the-whirlwind' },
+    { service: 'youtube', url: 'https://music.youtube.com/playlist?list=OLAK5' },
+    // None of these is a service's own HTTPS page.
+    { service: 'spotify', url: 'https://open.spotify.com.example.test/album/1' },
+    { service: 'deezer', url: 'http://www.deezer.com/album/3' },
+    { service: 'elsewhere', url: 'https://example.test/album' },
+  ] });
+  const row = page.getByRole('group', { name: 'Listen on' });
+  const signs = row.getByRole('link');
+  await expect(signs).toHaveCount(5);
+  await expect(row).toHaveText('Listen on');  // no service is named in words
+  for (const [name, host] of [['Spotify', 'open.spotify.com'], ['Apple Music', 'music.apple.com'], ['Deezer', 'www.deezer.com'],
+    ['Bandcamp', 'transatlantic.bandcamp.com'], ['YouTube Music', 'music.youtube.com']]) {
+    const sign = row.getByRole('link', { name: `Listen on ${name}`, exact: true });
+    await expect(sign).toHaveAttribute('title', name);
+    await expect(sign).toHaveAttribute('target', '_blank');
+    expect(new URL(await sign.getAttribute('href')).hostname).toBe(host);
+    await expect.poll(() => sign.locator('img').evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
+  }
+  // The title takes the muted ink, not the cards' gold; the row ends with the line the table's header ends with.
+  const look = await page.evaluate(() => {
+    const listen = document.querySelector('.album-track-table__listen');
+    const muted = document.createElement('span');
+    muted.style.color = 'var(--appearance-muted)';
+    listen.append(muted);
+    const found = {
+      title: getComputedStyle(listen.querySelector('.album-track-table__listen-title')).color, muted: getComputedStyle(muted).color,
+      line: getComputedStyle(listen).borderBottom,
+      headerLine: getComputedStyle(document.querySelector('.album-track-table .compact-data-table-header')).borderBottom,
+      bottom: listen.getBoundingClientRect().bottom, tableTop: document.querySelector('.album-track-table .compact-data-table').getBoundingClientRect().top,
+    };
+    muted.remove();
+    return found;
+  });
+  expect(look.title).toBe(look.muted);
+  expect(look.line).toBe(look.headerLine);
+  expect(look.bottom).toBeLessThanOrEqual(look.tableTop);
+  await expect(page.locator('.album-track-table__listen-badges')).toHaveCount(0);
+  await testInfo.attach('listen-on-album', { body: await page.locator('.track-modal-main').screenshot(), contentType: 'image/png' });
+
+  // A release no service has yet: no row above the table; the song that is out carries its signs left of its length.
+  await draw({ groups: [{ discNumber: 1, tracks: tracks({ 'Heart Like a Whirlwind': [
+    { service: 'apple', url: 'https://music.apple.com/us/album/heart/8?i=9' }, { service: 'deezer', url: 'https://www.deezer.com/track/5' }] }) }] });
+  await expect(page.getByRole('group', { name: 'Listen on' })).toHaveCount(0);
+  const table = page.getByRole('table', { name: /Album tracks/ });
+  const songSigns = table.getByRole('link');
+  await expect(songSigns).toHaveCount(2);
+  const song = table.getByRole('link', { name: 'Listen to Heart Like a Whirlwind on Apple Music', exact: true });
+  await expect(song).toHaveAttribute('title', 'Apple Music');
+  const cell = page.locator('[data-cdt-row-key] [data-cdt-column="duration"]').nth(1);
+  const [lastSign, length, otherLength] = await Promise.all([
+    songSigns.last().boundingBox(), cell.locator('.track-duration').boundingBox(),
+    page.locator('[data-cdt-row-key] [data-cdt-column="duration"]').first().locator('.track-duration').boundingBox()]);
+  expect(lastSign.x + lastSign.width).toBeLessThanOrEqual(length.x);
+  expect(Math.abs((lastSign.y + lastSign.height / 2) - (length.y + length.height / 2))).toBeLessThanOrEqual(2);
+  // The lengths stay in one column, with or without signs.
+  expect(length.x + length.width).toBeCloseTo(otherLength.x + otherLength.width, 0);
+  await testInfo.attach('listen-on-songs', { body: await page.locator('.track-modal-main').screenshot(), contentType: 'image/png' });
+});

@@ -64,6 +64,7 @@ NOT_THE_USERS = {
     "library.local_track_files": "the record", "library.cue_track_segments": "read from the sheet",
     "library.local_track_waveform_peaks": "derived", "library.local_track_file_text_corrections": "derived from tags",
     "library.prevented_file_aliases": "found again", "library.local_track_decoded_lengths": "derived",
+    "integration.recent_lastfm_plays": "a copy of Last.fm's own plays, for Home's Recent only",
 }
 
 

@@ -6,7 +6,7 @@ const SETTINGS_PAGES = [['Password', '/account'], ['Users & access', '/admin/mem
 // Owner (2026-12-01, admin-members mockup v010): desktop Users & access keeps Back to library, where the Gallery
 // title starts; the other account and admin pages have no Back on web.
 const DESKTOP_BACK_PAGES = new Set(['/admin/members']);
-const UTILITY_TABS = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
+const UTILITY_TABS = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance', 'release-sites'];
 
 // Owner (UI-9, ADMIN-HEADERS, NEW-ADMIN-HEADERS-01): the Password, Users & access and Server headers are the
 // Gallery header: the same height, title and subtitle sizes, title position and padding, no Back on web, and
@@ -15,8 +15,7 @@ test('FTC-PAGE-HEADERS-001 desktop account and admin page headers are the Galler
   tag: '@area:settings',
 }, async ({ page, galleryActions, stepLogger }) => {
   const headers = new PageHeaders(page);
-  await galleryActions.goto('/');
-  await galleryActions.waitForGalleryReady();
+  await galleryActions.gotoAllArtistsFromHome();
   await expect(headers.galleryName).toBeVisible();
   const gallery = await headers.readHeader();
   await stepLogger.step('Gallery header subtitle and navigation-tree header', async () => {

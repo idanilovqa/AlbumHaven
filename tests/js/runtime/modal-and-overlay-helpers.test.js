@@ -2309,6 +2309,42 @@ test('a full-size preload that fails falls back to the viewer download of that p
   assert.equal(image.hidden, false);
 });
 
+// Owner 2027-01-01: "if I don't do anything, at some point preview will change into full size".
+test('a slow full size keeps downloading behind the preview, says so, and takes its place when it arrives', async () => {
+  const { context, image } = loadLightboxForPreloads();
+  const pending = new FakeElement('image-lightbox-pending');
+  const retry = new FakeElement('image-lightbox-retry');
+  pending.hidden = true;
+  retry.hidden = true;
+  const elements = context.getLightboxElements();
+  context.getLightboxElements = () => ({ ...elements, pending, retry });
+  const kept = [];
+  let arrive;
+  context.keepFullSizeArtDownload = (url, download) => {
+    kept.push([url, download]);
+    return { ready: new Promise((resolve) => { arrive = resolve; }) };
+  };
+  const timers = [];
+  context.scheduleBrowserTimeout = (callback) => timers.push(callback);
+  const source = 'https://covers.example/full.jpg';
+  context.state.lightbox.openingPreview = { src: source, preview: 'blob:shown-preview' };
+  context.showStandaloneLightboxItem({ src: source, previewSrc: 'https://covers.example/small.jpg' });
+  assert.equal(pending.hidden, false, 'the preview says that the full size is on its way');
+  timers[0]();
+  assert.deepEqual(kept, [[source, context.__preloaders[0]]], 'the same download goes on');
+  context.__preloaders[1].onload();
+  context.__preloaders[1].resolveDecode();
+  await flushLightboxPromises();
+  assert.equal(image.src, 'https://covers.example/small.jpg');
+  assert.equal(pending.hidden, false);
+  assert.equal(retry.hidden, true, 'nothing to retry while it is still coming');
+  arrive(true);
+  await flushLightboxPromises();
+  assert.equal(image.src, source);
+  assert.equal(pending.hidden, true);
+  assert.equal(context.__preloaders.length, 2, 'the full size was asked for once');
+});
+
 // Offline, a cover the player alone has shown is kept only at the display size.
 for (const opened of ['from its decoded picture in Album Details', 'with no picture on the page']) {
   test(`with only the small cover kept, Album Details and the full-size viewer show it, opened ${opened}`, async () => {

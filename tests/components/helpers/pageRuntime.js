@@ -15,7 +15,7 @@ const markup = plain(`
   <div id="scan-indicator"></div>
   <main class="main shell-main-surface" id="shell-main-surface" style="height: 800px">
     ${between('<section class="library-loader', '<section class="mobile-home')}
-    <div class="albums-scroll" id="albums-scroll"><div class="albums-viewport" id="albums-viewport"><div id="artist-groups"></div></div></div>
+    <div class="albums-scroll" id="albums-scroll"><div class="albums-viewport" id="albums-viewport"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div></div>
   </main>
   <button type="button" id="cover-lookup-drawer-button" data-toggle-cover-lookup-drawer="1">Cover art lookups<span id="cover-lookup-drawer-badge" hidden></span></button>
   ${between('<aside class="cover-lookup-drawer', '</aside>')}</aside>
@@ -25,13 +25,13 @@ const markup = plain(`
 
 /**
  * The library page's own markup, styles, modules and click handlers. `answer({ path, method, body })` stands in
- * for the server; the page's clock stands still, so only `page.clock.runFor` lets a wait or a poll come due.
+ * for the server, and may take its time (a promise); the page's clock stands still, so only `page.clock.runFor` lets a wait or a poll come due.
  */
 async function mountPageRuntime(page, answer) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.route(`${ORIGIN}/**`, (route) => {
+  await page.route(`${ORIGIN}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.pathname === '/') {
@@ -39,7 +39,7 @@ async function mountPageRuntime(page, answer) {
     }
     const body = request.method() === 'POST' ? request.postDataJSON() : null;
     return route.fulfill({ contentType: 'application/json',
-      body: JSON.stringify(answer({ path: url.pathname, query: url.searchParams, method: request.method(), body }) || { ok: true }) });
+      body: JSON.stringify(await answer({ path: url.pathname, query: url.searchParams, method: request.method(), body }) || { ok: true }) });
   });
   await page.clock.install({ time: new Date('2026-01-05T10:00:00Z') });
   await page.goto(`${ORIGIN}/`);

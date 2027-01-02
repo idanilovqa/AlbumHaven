@@ -133,6 +133,7 @@ async function waitForSyntheticRoot(
     body: JSON.stringify({ label, ...htmlTiming }, null, 2), contentType: 'application/json',
   });
   console.log(formatTimingBudgetOutcome(label, htmlTiming));
+  await galleryActions.switchToAllArtistsFromHome();
   await waitForLibraryStartupEntryVisible(page, galleryActions, navigationPanelActions, {
     timeout: 120000,
   });

@@ -20,6 +20,7 @@ from music_app.services.cover_provider_candidates import (
     current_use_candidate_debug_payload,
     dedupe_cover_candidates,
     manual_source_details,
+    matched_artist_name,
     normalize_remote_image_url,
     normalize_pasted_cover_urls,
     selected_remote_image_from_lookup_match,
@@ -820,3 +821,12 @@ def test_tv_candidate_provenance_uses_registry_group_not_provider_label(group, a
     from music_app.services.cover_provider_candidates import is_provider_lookup_match
     assert is_provider_lookup_match({"lookup_group": group, "source": "spotify", "source_label": "Spotify"}) is allowed
     assert not is_provider_lookup_match({"source": "spotify", "image_url": "https://i.scdn.co/image/a"})
+
+
+def test_the_artist_is_read_from_each_provider_s_own_shape():
+    named = matched_artist_name
+
+    assert named({"artistName": "Staind"}) == "Staind"
+    assert named({"artist": {"id": 47, "name": "Indochine"}}) == "Indochine"
+    assert named({"artists": [{"name": "Tina Arena"}, {"name": "Guest"}]}) == "Tina Arena, Guest"
+    assert named({"artists": []}) == ""

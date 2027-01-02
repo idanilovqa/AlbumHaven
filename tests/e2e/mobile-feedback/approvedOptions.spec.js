@@ -2,28 +2,23 @@ import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 
-test('FTC-PHONE-FEEDBACK-003 approved Home A has account identity, disabled News, keyboard tabs and no gallery controls', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-003 approved Home A has account identity, keyboard tabs, one period dropdown and no gallery controls', async ({ page, app, snapshot }) => {
   await expect(app.galleryContextName).toHaveText('Rendref');
   await expect(app.recentTab).toHaveAttribute('aria-selected', 'true');
-  await expect(app.newsTab).toBeDisabled();
+  await expect(app.newReleasesTab).toBeEnabled();
   await expect(app.viewCluster).not.toBeVisible();
   await expect(app.zoomButton).not.toBeVisible();
   await expect(app.libraryButton).toBeVisible();
   await app.expectHeaderNavigationBeforeTitle('gallery');
   await snapshot('40-approved-home-a-dark');
-  // NEW-001 (owner-approved, 11-04): Top albums and Top Artists are disabled; only Top tracks is usable.
-  const topTracks = app.homeTabs.getByRole('tab', { name: 'Top tracks', exact: true });
-  await topTracks.click();
-  await expect(topTracks).toHaveAttribute('aria-selected', 'true');
-  await expect(app.homePanel).toHaveText('Nothing to show yet. Work in progress.');
-  for (const name of ['Top albums', 'Top Artists']) {
-    const tab = app.homeTabs.getByRole('tab', { name, exact: true });
-    await expect(tab).toBeDisabled();
-    await expect(tab).toHaveAttribute('aria-selected', 'false');
-  }
-  await topTracks.press('End');
-  await expect(topTracks).toBeFocused();
-  await expect(topTracks).toHaveAttribute('aria-selected', 'true');
+  // Owner (2026-12-29): no Top lists and no "Nothing to show yet"; the period is one small dropdown in the header.
+  await expect(app.home.getByText(/Top (tracks|albums|artists)|Nothing to show yet/i)).toHaveCount(0);
+  await expect(app.homePeriod).toHaveText('Last 7 days');
+  await app.recentTab.press('End');
+  await expect(app.reviewsTab).toBeFocused();
+  await app.reviewsTab.press('Home');
+  await expect(app.recentTab).toBeFocused();
+  await expect(app.recentTab).toHaveAttribute('aria-selected', 'true');
   await app.openSettings();
   await app.customAppearance.click();
   await new UtilityAppearanceTab(page).paletteButton('parchment-pine').click();

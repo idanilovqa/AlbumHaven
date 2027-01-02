@@ -37,6 +37,7 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
 
     await stepLogger.step('Warm the real app root', async () => {
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
       // The idle baseline is a search with nothing else running: on a slower runner it otherwise lands inside
       // the server's startup warmup (relations, gallery projection, cover cache import) and competes with it.

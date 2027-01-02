@@ -6,10 +6,12 @@
   const types = new Set(['button', 'submit', 'reset']);
   const actionButtonShapes = new Set(['default', 'round']);
   const actionButtonSemantics = new Set(['default', 'destructive']);
-  const actionButtonPresentations = new Set(['outlined', 'bare']);
+  const actionButtonPresentations = new Set(['outlined', 'bare', 'tile']);
   // small: an icon beside a label inside one control (a duplicate copy's tab), no taller than the label.
   const actionButtonSizes = new Set(['medium', 'small']);
   const iconPaths = Object.freeze({
+    add: 'M12 5v14M5 12h14',
+    addSite: 'M12.5 20H5V4h11v7.5M8 8h5M8 11.5h5M8 15h2.5M18 14.5v7M14.5 18h7',
     calendar: 'M4 5h16v15H4V5ZM8 3v4M16 3v4M4 10h16',
     copy: 'M8 8h12v12H8V8ZM4 16H3V3h13v1M8 4H4v4',
     cover: 'M5 5h14v14H5V5Zm0 10 4-4 4 4 2-2 4 4M14.5 8.5h.01',
@@ -18,6 +20,9 @@
     play: 'M9 6.4v11.2l9-5.6-9-5.6Z',
     pause: 'M7.5 6.5h3.25v11H7.5v-11Zm5.75 0h3.25v11h-3.25v-11Z',
     edit: 'm6.5 16.6.55-3.15L15.9 4.6a1.65 1.65 0 0 1 2.35 0l1.15 1.15a1.65 1.65 0 0 1 0 2.35l-8.85 8.85-3.15.55-.9-.9Zm8.3-9.9 2.5 2.5',
+    // A record on its sleeve: an album's own page.
+    album: 'M4 4h16v16H4V4ZM7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0ZM11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0Z',
+    sort: 'M4 7h16M4 12h11M4 17h6',
     close: 'm7 7 10 10M17 7 7 17',
     more: 'M6.5 12h.01M12 12h.01M17.5 12h.01',
     delete: 'M8 8.5v9M12 8.5v9M16 8.5v9M5.5 6h13M9 6V4.5h6V6M7 6l.75 14h8.5L17 6',
@@ -71,7 +76,7 @@
   function renderButton(options = {}) {
     return renderButtonMarkup(
       options,
-      `<span class="ui-button__content">${escape(options.label || '')}</span>`,
+      `${options.icon ? renderIconSvg(options.icon, { className: 'ui-button__icon' }) : ''}<span class="ui-button__content">${escape(options.label || '')}</span>`,
     );
   }
 
@@ -112,6 +117,27 @@
       actionOptions,
       `<span class="ui-button__content action-button__content">${iconMarkup}${badgeMarkup}</span>`,
     );
+  }
+
+  // Add to Library, beside an album's name: a shelf with one empty place. In the library its golden record is taken out again.
+  const shelfDrawing = '<svg viewBox="0 0 36 22" aria-hidden="true">'
+    + '<g class="ui-shelf__left"><rect x="2.5" y="6" width="4" height="13.6" rx=".8" fill="#4d9a94"/><rect x="7.4" y="3" width="5" height="16.6" rx=".8" fill="#b4574c"/><path d="M8.6 6.2h2.6M8.6 16.4h2.6" stroke="#f3dcc0" stroke-width=".8"/></g>'
+    + '<rect class="ui-shelf__place" x="14.2" y="3.9" width="6" height="15.2" rx="1" stroke-width=".9" stroke-dasharray="1.8 1.7"/><path class="ui-shelf__plus" d="M17.2 9.3v4.4M15 11.5h4.4" stroke-width="1.2"/>'
+    + '<g class="ui-shelf__album"><rect x="13.9" y="3.4" width="6.6" height="16.2" rx="1" fill="#e0b45c"/><path d="M15.4 6.3h3.6M15.4 16.7h3.6" stroke="#5d4519" stroke-width=".9"/><path d="M17.2 9.8l1.6 1.7-1.6 1.7-1.6-1.7z" fill="#5d4519"/></g>'
+    + '<g class="ui-shelf__right"><rect x="21.9" y="5" width="4.4" height="14.6" rx=".8" fill="#5f7fc0"/><path d="M23 8h2.2" stroke="#dfe7fb" stroke-width=".8"/><rect x="28.1" y="6.2" width="3.6" height="13.6" rx=".8" fill="#8b6cb5" transform="rotate(-9 29.9 19.8)"/></g>'
+    + '<path d="M1 20.7h34" stroke="#e0b45c" stroke-width="1.1" stroke-linecap="round"/></svg>';
+  function renderShelf(options = {}) {
+    const { inLibrary = false, removable = false, attributes } = options;
+    if (inLibrary && !removable) return `<span class="ui-shelf is-in" role="img" aria-label="In your library" title="In your library">${shelfDrawing}</span>`;
+    const label = shelfLabel(inLibrary);
+    return renderButtonMarkup({ ariaLabel: label, title: label, className: `ui-shelf${inLibrary ? ' is-in' : ''}`, attributes }, shelfDrawing);
+  }
+  function shelfLabel(inLibrary) { return inLibrary ? 'In your library. Remove' : 'Add to Library'; }
+  // A shelf on the page after its press: the record slides in, or out.
+  function markShelf(button, { inLibrary, removable }) {
+    button.classList.toggle('is-in', inLibrary);
+    button.title = inLibrary && !removable ? 'In your library' : shelfLabel(inLibrary);
+    button.setAttribute('aria-label', button.title);
   }
 
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
@@ -201,7 +227,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderShelf, markShelf, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

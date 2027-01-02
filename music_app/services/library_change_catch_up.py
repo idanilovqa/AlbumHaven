@@ -23,6 +23,7 @@ from time import monotonic, thread_time
 
 from music_app.services.app_logging import log_app_message
 from music_app.services.catch_up_progress import CatchUpProgress
+from music_app.services.folders_left_out import FoldersLeftOut
 from music_app.services.foreground_requests import counting_steps_aside
 from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
 from music_app.services.ntfs_change_journal import (
@@ -105,11 +106,14 @@ class LibraryChangeCatchUp:
     def _run(self, progress: CatchUpProgress, *, include_journal_less_roots: bool) -> CatchUpReport:
         report = CatchUpReport()
         progress.phase("journal")
+        root_definitions = list(self._roots_provider())
         roots = [
             (str(root.get("id") or ""), Path(str(root.get("path") or "")))
-            for root in self._roots_provider()
+            for root in root_definitions
         ]
         roots = [(root_id, path) for root_id, path in roots if root_id and str(path)]
+        # A change inside a folder left out is no library change: it is neither looked up nor reconciled.
+        left_out = FoldersLeftOut.of_roots(root_definitions)
         # Every pass logs one INFO line when it ends, with how long it ran (owner, 2026-12-10), so a pass that
         # only read the journal is visible next to the requests it ran beside. A pass runs once at startup,
         # then every 15 minutes and after a watcher restart: one line per pass.
@@ -164,6 +168,9 @@ class LibraryChangeCatchUp:
                 continue
             removals = {_as_configured(folder, resolved_roots) for folder in changed.folders_with_removals}
             folders = {_as_configured(folder, resolved_roots) for folder in changed.folders}
+            if left_out:
+                removals = {folder for folder in removals if not left_out.covers(folder)}
+                folders = {folder for folder in folders if not left_out.covers(folder)}
             look_up_started = monotonic()
             plans = {
                 root_id: [self._plan(folder, folder in removals) for folder in root_folders]

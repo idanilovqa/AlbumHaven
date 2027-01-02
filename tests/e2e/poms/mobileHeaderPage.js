@@ -27,14 +27,14 @@ export class MobileHeaderPage extends MobilePolishPage {
 
   async expectHomeTabsTogether() {
     await expect(this.recentTab).toHaveAttribute('aria-selected', 'true');
-    await expect(this.newsTab).toBeDisabled();
+    await expect(this.newReleasesTab).toBeEnabled();
     const recent = await this.recentTab.boundingBox();
-    const news = await this.newsTab.boundingBox();
+    const releases = await this.newReleasesTab.boundingBox();
     const bar = await this.mainGalleryBar.boundingBox();
     expect(recent.x).toBeCloseTo(bar.x, 0);
-    expect(news.y).toBeCloseTo(recent.y, 0);
-    expect(news.x - recent.x - recent.width).toBeGreaterThanOrEqual(12);
-    expect(news.x - recent.x - recent.width).toBeLessThanOrEqual(28);
+    expect(releases.y).toBeCloseTo(recent.y, 0);
+    expect(releases.x - recent.x - recent.width).toBeGreaterThanOrEqual(12);
+    expect(releases.x - recent.x - recent.width).toBeLessThanOrEqual(28);
     await this.expectBorderlessNavigation();
   }
 

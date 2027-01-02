@@ -29,8 +29,7 @@ test('FTC-SEARCH-NAV-050 an emptied search applies only on a click outside and r
   const frames = new NavigationFrameActions(page, testInfo);
 
   const root = await stepLogger.step('Open the library and record its complete Artist Tree', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     const settled = await frames.readSettled();
     expect(settled.tree.length).toBeGreaterThan(CLEAR_ROUNDS.length);
@@ -111,8 +110,7 @@ test('FTC-SEARCH-NAV-051 a typed search a search link and a reload show the same
   const frames = new NavigationFrameActions(page, testInfo);
 
   const root = await stepLogger.step('Open the library and record its complete Artist Tree', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     return frames.readSettled();
   });
@@ -184,8 +182,7 @@ test('FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gall
   const frames = new NavigationFrameActions(page, testInfo);
 
   await stepLogger.step('SMALL-10 and UI-STICKY-TREE: select an artist with a family, open Artist Family, and scroll the tree', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
     await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
     await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST);
@@ -217,6 +214,7 @@ test('FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gall
   const home = await stepLogger.step('SMALL-10: Home resets the tree, the gallery, Artist Family and the search', async () => {
     const recording = await frames.record();
     await appBarActions.openLibraryHome();
+    await galleryActions.switchToAllArtistsFromHome();
     await searchToolbarActions.waitForQuery('');
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     await galleryActions.waitForGalleryReady();
@@ -247,8 +245,7 @@ test('FTC-UTIL-PROBLEMS-050 a Problematic Files search with no match says Nothin
   const frames = new NavigationFrameActions(page, testInfo);
 
   await stepLogger.step('Open Problematic Files with its first page listed', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
@@ -279,8 +276,7 @@ test('FTC-GALLERY-NAV-051 context menus opened just above the player open above 
   const { pointerMenus } = menus;
 
   await stepLogger.step('Open the library', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await expect(pointerMenus.player).toBeVisible();
   });
 
@@ -305,8 +301,7 @@ test('FTC-SEARCH-NAV-054 a dropped connection keeps the selected artist its moun
   const selected = CLEAR_ROUNDS[0].selected;
 
   const before = await stepLogger.step('Select an artist', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await navigationPanelActions.selectSidebarArtistByName(selected);
     await navigationPanelActions.waitForSidebarSelection(selected);
     await galleryActions.waitForSelectedArtistGallery(selected);

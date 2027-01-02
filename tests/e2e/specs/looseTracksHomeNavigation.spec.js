@@ -175,6 +175,8 @@ test.describe('desktop library navigation inactivity', () => {
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
       page.getByRole('button', { name: 'Sign in' }).click(),
     ]);
+    // Owner (2026-12-26): sign-in opens Home.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
 
     const navigation = navigationPanelActions.navigationPanel;
@@ -183,6 +185,8 @@ test.describe('desktop library navigation inactivity', () => {
     const edge = navigation.libraryViewsEdge;
     const initialTreeLeft = await navigation.readSidebarListLeft();
     await expect(viewBar).toBeVisible();
+    // The rail stays while one of its rows has the focus; leaving Home clicked All Artists.
+    await galleryActions.galleryPage.allArtistsLink.blur();
     await page.mouse.move(700, 300);
     await page.clock.fastForward(30_001);
     await expect(viewBar).toBeHidden();
@@ -220,6 +224,8 @@ test.describe('desktop library navigation inactivity', () => {
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
       page.getByRole('button', { name: 'Sign in' }).click(),
     ]);
+    // Owner (2026-12-26): sign-in opens Home.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
     // The Artist Tree fold is saved per account; this case needs the expanded tree whatever an earlier test left.
     const navigation = navigationPanelActions.navigationPanel;
@@ -231,6 +237,8 @@ test.describe('desktop library navigation inactivity', () => {
     const rail = navigation.artistRail;
     const viewBar = navigation.libraryViewsBar;
     const albumDetails = trackModalActions.trackModal.dialog;
+    // The rail stays while one of its rows has the focus; leaving Home clicked All Artists.
+    await galleryActions.galleryPage.allArtistsLink.blur();
     await page.mouse.move(700, 300);
     await page.clock.fastForward(30_001);
     await expect(viewBar).toBeHidden();
@@ -264,6 +272,8 @@ test.describe('desktop library navigation inactivity', () => {
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
       page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
+    // Owner (2026-12-26): sign-in opens Home.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
 
     // All Loose Tracks shows its track count in its name (owner 2026-11-16), so the POM finds the row itself.

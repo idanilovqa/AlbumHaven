@@ -663,6 +663,27 @@ test('the viewer takes over a running or planned full-size preload instead of do
   assert.equal(context.claimFullSizeArtPreload('/cover/never-planned'), null);
 });
 
+test('a full-size picture opened and closed before it arrived keeps its one download, at most four of them', async () => {
+  const { context } = loadHelper();
+  installFullSizeArtFakes(context);
+  const download = (url) => ({ src: url, complete: false, removeAttribute() { this.src = ''; }, decode: () => Promise.resolve() });
+  const pictures = ['a', 'b', 'c', 'd', 'e'].map((name) => download(`/cover/${name}`));
+  const first = context.keepFullSizeArtDownload('/cover/a', pictures[0]);
+  context.planFullSizeArtPreload([]);
+  assert.equal(pictures[0].src, '/cover/a', 'closing the viewer does not cancel it');
+  assert.equal(context.claimFullSizeArtPreload('/cover/a'), first, 'opening again waits for the same download');
+  pictures.slice(1).forEach((picture) => context.keepFullSizeArtDownload(picture.src, picture));
+  assert.deepEqual(pictures.map((picture) => picture.src), ['', '/cover/b', '/cover/c', '/cover/d', '/cover/e']);
+  assert.equal(await first.ready, false);
+  pictures[4].onload();
+  const last = context.claimFullSizeArtPreload('/cover/e');
+  assert.equal(await last.ready, true);
+  assert.equal(last.decoded, true);
+  const loaded = download('/cover/f');
+  loaded.complete = true;
+  assert.equal(await context.keepFullSizeArtDownload('/cover/f', loaded).ready, true, 'closed while it was being decoded');
+});
+
 test('leaving Album Details cancels its full-size downloads; a Save-Data connection preloads nothing', async () => {
   const { context } = loadHelper();
   const { images, runIdle } = installFullSizeArtFakes(context);
@@ -4261,6 +4282,31 @@ test('request capture: Album Details opens fetch /album-details once per album',
       return { requests: urls };
     },
   });
+});
+
+test('a release of Home opens at once, is read once however often it is asked for, and a failed read can be asked again', async () => {
+  const { context } = loadHelper({});
+  const answers = [];
+  context.HOME_RELEASE_KEY = /^home-release:(\d+)$/;
+  context.loadHomeReleaseDetails = id => new Promise((resolve, reject) => { answers.push({ id, resolve, reject }); });
+  const card = { key: 'home-release:7', name: 'Wanted', album_artist: 'The Artist', remote_release: true, preview_only: true, tracks: [] };
+  const elements = context.getTrackModalElements();
+
+  context.openTrackModal(card);
+  assert.equal(elements.overlay.hidden, false, 'open before any answer');
+  context.openTrackModal(card);
+  assert.deepEqual(answers.map(answer => answer.id), ['7']);
+  answers[0].reject(new Error('Request failed (503)'));
+  await flushMicrotasks();
+
+  context.openTrackModal(card);
+  assert.equal(answers.length, 2);
+  answers[1].resolve({ ...card, preview_only: undefined, tracks: [{ title: 'One' }], track_count: 1 });
+  await flushMicrotasks();
+  assert.equal(context.trackModalAlbumDetailsAtOnce('home-release:7').tracks.length, 1);
+  context.openTrackModal(card);
+  assert.equal(answers.length, 2, 'kept once read');
+  assert.equal(context.fetchCalls.filter(call => call.url.startsWith('/album-details')).length, 0);
 });
 
 // With the server down, Album Details kept "Loading album details..." forever.

@@ -10,7 +10,7 @@ export const test = base.extend({
     const app = new MobileTouchFeedbackPage(page);
     await app.signIn('rendref', 'Phase Seven Owner Passphrase 2026!');
     await expect(app.galleryContextName).toHaveText('Rendref');
-    await expect(app.homePanel).toHaveText('Nothing to show yet. Work in progress.');
+    await expect(app.homePanel).toBeVisible();
     await use(app);
   },
   snapshot: async ({ page }, use) => {

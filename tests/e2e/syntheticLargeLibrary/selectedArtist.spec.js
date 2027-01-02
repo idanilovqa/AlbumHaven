@@ -255,6 +255,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
         await waitForStartupWarmupComplete(galleryActions.galleryPage);
         await galleryActions.goto('/');
       }
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 

@@ -52856,6 +52856,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "Listen on shows each service as a sign above the table, and a song out before its album carries its own signs left of its length",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "listen-on-shows-each-service-as-a-sign-above-the-table-and-a-song-out-before-its-album-carries-its-own-signs-left-of-its-length"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/appearanceWorkspace.spec.js",
     "case": "Album page group panels fit the production Utilities shell at 1024px",
     "profile": null,
@@ -54209,7 +54224,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/settingsRefactorShell.spec.js",
-    "case": "FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit testing",
+    "case": "FTC-SETTINGS-S01 seven tabs preserve keyboard wrapping and joined Close hit testing",
     "profile": "functional-core",
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -59950,7 +59965,7 @@
     "config": "playwright.mobile-feedback.config.js",
     "project": "",
     "test": "tests/e2e/mobile-feedback/approvedOptions.spec.js",
-    "case": "FTC-PHONE-FEEDBACK-003 approved Home A has account identity, disabled News, keyboard tabs and no gallery controls",
+    "case": "FTC-PHONE-FEEDBACK-003 approved Home A has account identity, keyboard tabs, one period dropdown and no gallery controls",
     "profile": null,
     "setupScope": "isolated",
     "stateMode": "global-mutation",
@@ -59961,7 +59976,7 @@
       "generated:extended-mobile-media"
     ],
     "expectedContracts": [
-      "approved Home A has account identity, disabled News, keyboard tabs and no gallery controls"
+      "approved Home A has account identity, keyboard tabs, one period dropdown and no gallery controls"
     ],
     "ownerApproval": "approved",
     "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case.",
@@ -63268,7 +63283,7 @@
     "config": "playwright.mobile-feedback.config.js",
     "project": "",
     "test": "tests/e2e/mobile-feedback/mobileHeaderRegression.spec.js",
-    "case": "FTC-PHONE-FEEDBACK-031 Home Top tracks row lines up under the Recent tab at narrow phone widths",
+    "case": "FTC-PHONE-FEEDBACK-031 Home period dropdown ends the name line above the Recent tab at narrow phone widths",
     "profile": null,
     "setupScope": "isolated",
     "stateMode": "global-mutation",
@@ -63279,7 +63294,7 @@
       "generated:extended-mobile-media"
     ],
     "expectedContracts": [
-      "Home Top tracks row lines up under the Recent tab at narrow phone widths"
+      "Home period dropdown ends the name line above the Recent tab at narrow phone widths"
     ],
     "ownerApproval": "approved",
     "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case.",
@@ -63318,7 +63333,7 @@
         "provesConsistency": true,
         "evidence": "database rows and in-memory app state are rebuilt from the seed before every case (app process restarted, phase7AuthApp.py:602-607); the only file writes are idempotent preview caches no case asserts on"
       },
-      "integrity": "Top tracks tab under the Recent tab at 320/390/430 px asserted (mobileHeaderRegressionPage.js:5-18)",
+      "integrity": "The period dropdown ends the name line above the Recent tab at 320/390/430 px (mobileHeaderRegressionPage.js expectHomePeriodOnNameLine)",
       "processGroup": "config:playwright.mobile-feedback.config.js phase7AuthApp.py --mobile-layout-media --extended-mobile-media on its own isolated database; /reset restarts the app before every case",
       "boundary": {
         "kind": "shared-read-only",
@@ -71781,6 +71796,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: the release countdown shows in its preview at once, and only Save keeps it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-release-countdown-through-save"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/libraryStatusPage.spec.js",
     "case": "gallery resize and search updates preserve the Library Status bar",
     "profile": null,
@@ -77071,6 +77101,426 @@
         "process": "config:playwright.mobile-feedback.config.js"
       }
     }
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the classic_bar album window has Add to Library right after the name, in a header no taller than before",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the stacked_bar album window has Add to Library right after the name, in a header no taller than before",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the editorial_canvas album window has Add to Library right after the name, in a header no taller than before",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "a long name ends in an ellipsis before the shelf, which stays whole beside Close",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the phone's classic_bar album page has one shelf, beside the album's name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the phone's stacked_bar album page has one shelf, beside the album's name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the phone's editorial_canvas album page has one shelf, beside the album's name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "pressing the shelf adds the album and puts it in its place, a second press takes it out; a refusal takes it out again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-add"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Home's Recent period is a small dropdown in the header at 1660 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-period"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Home's Recent period is a small dropdown in the header at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-period"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Home's Recent period is a small dropdown in the header at 320 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-period"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "a Recent card shows its length in hours from one hour on, and its plays under a separator",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-recent-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Reviews keeps its search, site, year and order in the header at 1660 px, and shows only the site's own rating",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-review-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Reviews keeps its search, site, year and order in the header at 1100 px, and shows only the site's own rating",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-review-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Reviews keeps its search, site, year and order in the header at 390 px, and shows only the site's own rating",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-review-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions has a search that stays in view at 1660 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-shop-search"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions has a search that stays in view at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-shop-search"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "a shop edition offers its album page only where there is one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-shop-album-page"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions keeps its filters and order in the header on one line, without their words where they do not fit, at 1660 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-shop-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions keeps its filters and order in the header on one line, without their words where they do not fit, at 1100 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-shop-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions keeps its filters and order in the header on one line, without their words where they do not fit, at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-shop-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "every dropdown opens under its own trigger at 1660 px, and closes with its tab",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-dropdown-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "every dropdown opens under its own trigger at 390 px, and closes with its tab",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-dropdown-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Recent is sorted by a button beside its period, searched in the header and counted under the name at 1660 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-recent-order"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Recent is sorted by a button beside its period, searched in the header and counted under the name at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-recent-order"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "a site switched off in Settings is no longer the chosen filter",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-review-site-reset"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "a card name too long for its card wraps by whole words, never one letter alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-card-name-wraps-by-words"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "an older year of reviews is asked for from the year list, is read in the background, and opens from its notification",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-reviews-older-year-asked-for"
+    ],
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -84088,6 +84538,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "Log History connected filter visibly outlines only the funnel and keeps its icon stationary"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search opens the library's artist although loose tracks and collections answer first, from Home",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search opens the library's artist although loose tracks and collections answer first, from a collection",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search opens the library's artist although loose tracks and collections answer first, from its own address",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search the server is too busy to answer opens no collection and no loose tracks; its artist opens once the answer comes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
     ],
     "ownerApproval": "approved"
   },
@@ -114766,7 +115276,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
-    "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
+    "case": "FTC-MOBILE-HOME-004 phone Home shows Recent selected and its period from its first frame and never the removed Top lists",
     "profile": "functional-core",
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -114778,9 +115288,9 @@
       "media:synthetic-functional-core"
     ],
     "expectedContracts": [
-      "phone-home-top-albums-disabled-every-frame",
-      "phone-home-top-artists-disabled-every-frame",
-      "phone-home-top-tracks-only-selectable"
+      "phone-home-recent-selected-every-frame",
+      "phone-home-period-in-header-every-frame",
+      "phone-home-no-top-lists"
     ],
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -114806,11 +115316,11 @@
         "provesConsistency": true,
         "evidence": "Only GET routes and browser-context state; nothing to undo server-side."
       },
-      "integrity": "Frame recorder asserts Top albums/Top Artists disabled and Top tracks selected in every frame and the static \"Nothing to show yet\" panel.",
+      "integrity": "Frame recorder asserts Recent selected, the period dropdown in the header and no Top lists in every frame of Home.",
       "processGroup": "compatible-shared-app",
       "boundary": {
         "kind": "shared-read-only",
-        "reason": "Artist page and Home loads are GET only; the Top tracks panel is static text (no listen-history read asserted)."
+        "reason": "Artist page and Home loads are GET only; no count or album of the Recent list is asserted."
       },
       "evidence": [
         "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js:25-67",
@@ -120662,6 +121172,31 @@
     "expectedContracts": [
       "poll-and-locator-state-look-per-frame-and-topass-is-refused"
     ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/addedReleaseGallery.functional.spec.js",
+    "case": "FTC-RELEASES-001 an album added on Home is a gallery album until it is removed from its card",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "release-catalog:owned-upcoming-album"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "added-album-in-gallery-and-artist-tree",
+      "added-album-card-has-countdown-and-no-play",
+      "added-album-opens-details",
+      "removed-album-leaves-gallery-and-artist-tree"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:added-release-gallery",
+      "filesystemCopy": "none"
+    },
     "ownerApproval": "approved"
   }
 ]

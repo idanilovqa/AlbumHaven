@@ -1,18 +1,22 @@
 """Authenticated, CSRF-protected account presentation preferences."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
-from music_app.services.recent_albums import PostgresRecentAlbums
+from music_app.services.recent_albums import RECENT_ALBUM_LIMIT, PostgresRecentAlbums
+from music_app.services.recent_lastfm import RecentLastfmPlays
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
 from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
 from music_app.services.client_layout_preferences import (
     PROFILES, PostgresClientLayoutPreferences, default_preferences, normalize_changes, normalize_profile,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 _NO_STORE = {"Cache-Control": "no-store, max-age=0"}
 
@@ -75,16 +79,41 @@ async def recent_albums(request: Request) -> JSONResponse:
     actor = request.state.current_actor
     library_id = _library_scope(actor, "library.browse.read", None)
     if library_id is None:
-        return JSONResponse({"albums": []}, headers=_NO_STORE)
+        return JSONResponse({"albums": [], "album_count": 0, "artist_count": 0}, headers=_NO_STORE)
     repository = getattr(request.app.state, "recent_albums_repository", None) or PostgresRecentAlbums(_policy_config(request))
     try:
-        albums = await run_in_threadpool(repository.load, account_id=actor.account_id, library_id=library_id)
+        recent = await run_in_threadpool(
+            repository.load, account_id=actor.account_id, library_id=library_id,
+            period=request.query_params.get("period") or "week", limit=RECENT_ALBUM_LIMIT,
+            order=request.query_params.get("order") or "plays",
+            turned=request.query_params.get("turned") == "1", query=(request.query_params.get("q") or "")[:200],
+        )
+    except ValueError:
+        return JSONResponse({"error": "invalid_recent_albums_choice"}, status_code=400, headers=_NO_STORE)
     except Exception:
         return JSONResponse({"error": "recent_albums_unavailable"}, status_code=503, headers=_NO_STORE)
     actions = allowed_actions_for_request(request, (
         "library.inventory.manage", "library.files.edit_tags", "library.rules.manage",
         "library.files.open_location", "library.covers.fetch",
     )).as_payload()
-    for album in albums:
+    for album in recent["albums"]:
         album["allowed_actions"] = actions
-    return JSONResponse({"albums": albums}, headers=_NO_STORE)
+    return JSONResponse(recent, headers=_NO_STORE)
+
+
+@router.post("/home/recent-albums/lastfm")
+def refresh_recent_from_lastfm(request: Request) -> JSONResponse:
+    """Reads the account's new Last.fm plays; Recent is asked for again only when there are any."""
+    actor = request.state.current_actor
+    library_id = _library_scope(actor, "library.browse.read", None)
+    if library_id is None or actor.account_id is None:
+        return JSONResponse({"new_plays": 0}, headers=_NO_STORE)
+    # The sign-in settings alone know nothing of Last.fm: its keys are in the app's own.
+    reader = getattr(request.app.state, "recent_lastfm_plays", None) or RecentLastfmPlays(
+        {**request.app.state.config, **_policy_config(request)})
+    try:
+        new_plays = reader.refresh(account_id=actor.account_id, library_id=library_id)
+    except Exception as error:
+        logger.warning("[Home] Last.fm plays could not be read (%s).", type(error).__name__)
+        return JSONResponse({"error": "lastfm_unavailable"}, status_code=502, headers=_NO_STORE)
+    return JSONResponse({"new_plays": new_plays}, headers=_NO_STORE)

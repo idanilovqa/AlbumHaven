@@ -12,10 +12,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
+from music_app.services.folders_left_out import FoldersLeftOut
 
-def root_change_targets(root_path: Path) -> list[Path]:
-    """The folders directly under the root in name order, then the root itself."""
-    return [*sorted((path for path in root_path.iterdir() if path.is_dir()), key=lambda path: path.name.casefold()),
+
+def root_change_targets(root_path: Path, left_out: FoldersLeftOut = FoldersLeftOut()) -> list[Path]:
+    """The folders directly under the root in name order, then the root itself; none that is left out."""
+    return [*sorted((path for path in root_path.iterdir() if path.is_dir() and not left_out.covers(path)),
+                    key=lambda path: path.name.casefold()),
             root_path]
 
 
@@ -57,16 +60,23 @@ def reconcile_root_changes(
     if not added and not removed:
         return reconciled
     replay_journal()
-    readable: list[tuple[str, Path]] = []
+    # A folder left out or taken back in (``changed_folder``) is one pass over that folder of a root that
+    # stays: it publishes what is read there now and removes its stored files that are not.
+    changed_folders = [(str(root.get("id") or ""), Path(str(root.get("path") or "")))
+                       for root in added if root.get("changed_folder")]
+    readable: list[tuple[str, Path, FoldersLeftOut]] = []
     for root in added:
+        if root.get("changed_folder"):
+            continue
         root_id, root_path = str(root.get("id") or ""), Path(str(root.get("path") or ""))
         if folder_is_readable(root_path):
-            readable.append((root_id, root_path))
+            readable.append((root_id, root_path, FoldersLeftOut.of_roots((root,))))
         else:
             reconcile_unreachable_root(root_id)
-    passes = [(root_id, folder, False) for root_id, root_path in readable
-              for folder in root_change_targets(root_path)[:-1]]
-    passes += [(root_id, root_path, True) for root_id, root_path in readable]
+    passes = [(root_id, folder, False) for root_id, root_path, left_out in readable
+              for folder in root_change_targets(root_path, left_out)[:-1]]
+    passes += [(root_id, root_path, True) for root_id, root_path, _left_out in readable]
+    passes += [(root_id, folder, True) for root_id, folder in changed_folders]
     for root_id, target, whole_root in passes:
         if stop_requested():
             return reconciled

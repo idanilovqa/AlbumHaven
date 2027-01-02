@@ -33,6 +33,8 @@ async function provesRecovery({ page, galleryActions, navigationPanelActions, tr
   const { galleryPage } = galleryActions;
   const { trackModal } = trackModalActions;
   await galleryActions.goto(`${origin}/`);
+  // Home is the root page (owner, 2026-12-26): the gallery is read from All Artists.
+  await galleryActions.switchToAllArtistsFromHome();
   await galleryActions.waitForGalleryReady();
   // Full page loads: recovering must never reload the page.
   let loads = 0;
@@ -80,6 +82,8 @@ async function provesRecovery({ page, galleryActions, navigationPanelActions, tr
 
   // The end of the gallery.
   await galleryActions.goto(`${origin}/`);
+  // Home is the root page (owner, 2026-12-26): the gallery is read from All Artists.
+  await galleryActions.switchToAllArtistsFromHome();
   await galleryActions.waitForGalleryReady();
   await cutOff();
   const loadedBefore = await galleryPage.albumCards.count();

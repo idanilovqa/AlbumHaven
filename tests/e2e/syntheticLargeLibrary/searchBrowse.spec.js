@@ -120,6 +120,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
 
     await stepLogger.step('Warm the real app root before exercising the visible search path', async () => {
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
       await waitForStartupWarmupComplete(galleryActions.galleryPage);
     });

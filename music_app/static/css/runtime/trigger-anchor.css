@@ -193,6 +193,19 @@
 :root .trigger-anchor-surface[data-trigger-anchor-side="right"]:not([data-trigger-anchor-side="none"])::before {
   left: auto; right: var(--trigger-anchor-side-right, -1px);
 }
+/* A panel as wide as its trigger carries both side lines, each fading down its own edge. */
+:root .trigger-anchor-surface[data-trigger-anchor-side="both"]:not([data-trigger-anchor-side="none"])::before {
+  right: var(--trigger-anchor-side-right, -1px); width: auto; pointer-events: none;
+  --trigger-edge-fade: linear-gradient(var(--trigger-edge-direction),
+    var(--trigger-anchor-accent) 0,
+    var(--trigger-anchor-accent) 5px,
+    color-mix(in srgb, var(--trigger-anchor-accent) 65%, transparent) 17%,
+    color-mix(in srgb, var(--trigger-anchor-accent) 25%, transparent) 43%,
+    color-mix(in srgb, var(--trigger-anchor-accent) 5%, transparent) 71%,
+    transparent 100%);
+  background: var(--trigger-edge-fade) left / var(--trigger-anchor-line, 2px) 100% no-repeat,
+    var(--trigger-edge-fade) right / var(--trigger-anchor-line, 2px) 100% no-repeat;
+}
 :root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"][data-trigger-anchor-side]::before {
   top: auto; bottom: 0;
   --trigger-edge-direction: to top;

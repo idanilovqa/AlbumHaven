@@ -34,10 +34,10 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   await page.goto('/login');
   await page.getByLabel('Username').fill(PERFORMANCE_AUTH_USERNAME);
   await page.getByLabel('Password', { exact: true }).fill(PERFORMANCE_AUTH_PASSWORD);
-  const documentResponse = page.waitForResponse(response => response.request().isNavigationRequest()
-    && new URL(response.url()).pathname === '/' && response.ok());
   await page.getByRole('button', { name: 'Sign in' }).click();
-  const html = await (await documentResponse).text();
+  await page.waitForURL(url => url.pathname === '/');
+  // Home is the root page (owner, 2026-12-26): the gallery's first page comes with the gallery's own document.
+  const html = await (await page.goto('/?surface=albums')).text();
   const bootstrap = parseProductionBootstrapPayloadScriptSources(
     [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1]),
   );
@@ -414,6 +414,8 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
     ));
     await page.getByRole('button', { name: /sign in/i }).click();
     await navigation;
+    // Home is the root page (owner, 2026-12-26): the gallery is read from All Artists.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
     await galleryActions.waitForInitialRefreshCompleted();
 

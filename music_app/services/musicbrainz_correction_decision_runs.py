@@ -18,6 +18,7 @@ from music_app.services.edits_queue_states import (
     DECIDED_FROM, LEFT_SECTION_SQL, READY_SQL, SECTION_OF, STORED_STATES, UNDONE_WAITED, WRITTEN, QueueFilter,
     in_queue_sql, left_section)
 from music_app.services.loose_track_states import keys_of, listed_keys
+from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND, BONUS_DISC_KIND, RELEASE_FOLDER_KIND
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
@@ -41,6 +42,8 @@ RUN_CHANGES = 500
 RUN_LOOSE_TRACKS = RUN_CHANGES // 4
 # An album in one file is approved alone, from its own dialog: Approve all passes it by.
 _ALONE = [CUE_KIND, SPLIT_KIND, CONVERT_KIND]
+# What moves files when written: passed by where the run's request may not move files (0965).
+_MOVES_FILES = [ALBUM_FOLDER_KIND, RELEASE_FOLDER_KIND, BONUS_DISC_KIND]
 
 # The totals a run counts by: the sections', and for a filtered queue the states' (0961).
 _COUNTS_SQL = "(" + " union all ".join(
@@ -91,10 +94,10 @@ _START_RUN_SQL = _active_library_cte() + f"""
     )
     insert into library.musicbrainz_correction_decision_runs (
       library_id, action, sections, account_id, last_row_id, total_changes, started_at, rests,
-      states, states_left, kinds)
+      states, states_left, kinds, passes_file_moves)
     select active_library.library_id, %(action)s, %(sections)s::text[], %(account_id)s, least(newest.id, %(seen_row_id)s::bigint),
            case when %(rests)s::jsonb is null then counted.changes else coalesce(rested.changes, 0) end, %(now)s,
-           %(rests)s::jsonb, %(states)s::text[], %(states_left)s::text[], %(kinds)s::text[]
+           %(rests)s::jsonb, %(states)s::text[], %(states_left)s::text[], %(kinds)s::text[], %(passes_file_moves)s
     from active_library cross join newest cross join counted cross join rested
     where counted.changes > 0
     on conflict (library_id) where completed_at is null do nothing
@@ -187,8 +190,12 @@ _FAIL_RUN_SQL = _active_library_cte() + """
 """
 
 
-def _passed_by(action: str) -> list[str]:
-    return [] if action == "undo" else _ALONE
+def _passed_by(action: str, passes_file_moves: bool = False) -> list[str]:
+    """The kinds a run of ``action`` never decides: an album in one file (approved alone), and for an approval started
+    where moving files is not allowed the changes that move files."""
+    if action == "undo":
+        return []
+    return [*_ALONE, *_MOVES_FILES] if action == "approve" and passes_file_moves else _ALONE
 
 
 class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository):
@@ -196,7 +203,8 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
 
     def start(self, *, action: str, sections: Iterable[str], actor_account_id: int | None,
               observed_at: datetime, rests: list[Mapping[str, object]] | None = None,
-              queue_filter: QueueFilter | None = None, seen: tuple[int, datetime] | None = None) -> dict[str, object] | None:
+              queue_filter: QueueFilter | None = None, seen: tuple[int, datetime] | None = None,
+              may_move_files: bool = True) -> dict[str, object] | None:
         """Record a run of ``action`` over every change of ``sections``, or of ``rests`` (each section, kind, after_title,
         after_key, after_track, how many before it the action still decides, and how many changes follow) as the page had
         ``seen`` them (the newest change's id, and when); None while one goes, or with none to decide. With
@@ -216,7 +224,8 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 row = connection.execute(_START_RUN_SQL, {
-                    "action": action, "sections": sections, "passed_by": _passed_by(action),
+                    "action": action, "sections": sections, "passed_by": _passed_by(action, not may_move_files),
+                    "passes_file_moves": action == "approve" and not may_move_files,
                     "states": states, "kinds": kinds, "stored": _stored(sections, states, left),
                     "counted": _to_decide(action, sections, states, left),
                     "states_left": left, "loose_sections": _to_decide(action, sections, states, left, loose=True),
@@ -238,7 +247,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                 decision, states = ROW_ACTIONS[run["action"]]
                 if run["loose_track_id"] is not None:
                     return self._decide_loose_tracks(connection, run, now, decision=decision, states=states)
-                passed_by = _passed_by(run["action"])
+                passed_by = _passed_by(run["action"], bool(run.get("passes_file_moves")))
                 albums = [_row_mapping(album) for album in connection.execute(_NEXT_ALBUMS_SQL, {
                     "library_id": run["library_id"], "cursor": run["cursor_album_key"], "kinds": run["kinds"],
                     "states_left": run["states_left"],

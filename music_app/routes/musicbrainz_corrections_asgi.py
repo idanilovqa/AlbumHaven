@@ -445,6 +445,9 @@ async def _start_decision_run(request: Request, action: str, section: str | None
     runner = decision_runner(request.app)
     if runner is None:
         raise _unavailable()
+    # Approve all where moving files is not allowed approves the rest and passes the changes that move files by.
+    if action == "approve" and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
+        selected["may_move_files"] = False
     run = await _call(request, "start_decision_run", action=action, section=section, actor_account_id=account_id,
                       **selected)
     if run is None:

@@ -639,6 +639,7 @@ class FileStepsPostgres:
         Raises FileStepFailed with the readable reason when the list cannot move: files already moved are put
         back and nothing is published. Should putting one back fail, or the process stop part-way, the step stays
         planned and recovery publishes the files that did move and leaves the others where they are."""
+        from music_app.services.disc_folder_moves import carry_moved_covers, read_moved_covers
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.library_file_changes import begin_file_change
         from music_app.services.save_tasks import (
@@ -684,10 +685,15 @@ class FileStepsPostgres:
                     raise
                 sheets = carry_moved_sheets(self._config, planned, self._root_of)
                 with self._connect(self._database_url) as connection:
+                    # A folder moved whole took its pictures along: a chosen cover among them follows (read before
+                    # the publication's lock).
+                    covers = read_moved_covers(connection, planned)
                     begin_file_change(connection, library_id)
                     record_moved_sheets(self._config, connection, library_id, sheets)
                     finish_relocations(connection, step, planned, library_id=library_id, config=self._config,
                                        **({} if publish else {"publish": False}))
+                    if covers is not None:
+                        carry_moved_covers(connection, covers)
         finally:
             if reservation is not None:
                 reservation.release()

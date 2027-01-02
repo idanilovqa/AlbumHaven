@@ -1,5 +1,7 @@
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { contrastRatio, palettes, resolveAppearance } = require('../../music_app/static/js/appearance-backgrounds.js');
+const { applyFixtureAppearance } = require('./appearanceFixture.js');
 const { expandTemplate } = require('./templateSource.js');
 
 // Owner (2026-12-09): "Why is there text shifted to the bottom? it does not look centered? check all the buttons".
@@ -30,6 +32,8 @@ const hosts = [
   { name: 'log-history', template: 'index.html', open: '<section class="utility-detail"><div class="utility-log-toolbar" data-variants>', close: '</div></section>' },
 ];
 
+// Dark is the app as it comes, with no palette. Light is a light palette as the app applies it, its colours with it:
+// the mode attribute alone leaves every surface dark.
 const themes = ['dark', 'light'];
 
 // Every Button variant and state. Labels hold no descenders, so the label's capitals are its whole glyph box.
@@ -59,9 +63,10 @@ function renderVariants() {
 }
 
 async function mountHost(page, host, theme) {
-  await page.setContent(`<!doctype html><html${theme === 'light' ? ' data-appearance-mode="light"' : ''}><body>${host.open}${host.close}</body></html>`);
+  await page.setContent(`<!doctype html><html><body>${host.open}${host.close}</body></html>`);
   for (const file of stylesheets(host.template)) await page.addStyleTag({ path: path.join(staticRoot, file) });
   for (const file of ['button-component.js', 'editor-page.js']) await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
+  if (theme === 'light') await applyFixtureAppearance(page, { palette_id: 'paper', panel_index: 0 });
   const variants = await page.evaluate(renderVariants);
   await page.evaluate((html) => {
     document.querySelector('[data-variants]').innerHTML = html;
@@ -153,3 +158,54 @@ for (const host of hosts) {
     });
   }
 }
+
+// The Text Switch as drawn: its unselected word, the track behind it, and what the switch lies on.
+async function switchColours(page) {
+  const places = await page.evaluate(() => {
+    const option = document.querySelector('.ui-text-switch--full .ui-text-switch__option--off').getBoundingClientRect();
+    const track = document.querySelector('.ui-text-switch--full').getBoundingClientRect();
+    // Between the two options, and just under the switch.
+    return [{ x: option.left - 2, y: track.top + track.height / 2 }, { x: track.left + track.width / 2, y: track.bottom + 3 }];
+  });
+  const picture = (await page.screenshot({ animations: 'disabled' })).toString('base64');
+  return page.evaluate(async ([held, [track, ground]]) => {
+    const drawing = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const shown = () => `#${[...drawing.getImageData(0, 0, 1, 1).data].slice(0, 3).map(value => value.toString(16).padStart(2, '0')).join('')}`;
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(held), letter => letter.charCodeAt(0))]));
+    const at = ({ x, y }) => { drawing.drawImage(image, -Math.floor(x), -Math.floor(y)); return shown(); };
+    const word = (selector) => {
+      drawing.fillStyle = getComputedStyle(document.querySelector(selector)).color;
+      drawing.fillRect(0, 0, 1, 1);
+      return shown();
+    };
+    return { track: at(track), ground: at(ground), off: word('.ui-text-switch__option--off'), compactOff: word('.ui-text-switch--compact') };
+  }, [picture, [places[0], places[1]]]);
+}
+
+test('the unselected word of a text switch is readable in every light palette, on a page, in a dialog and on a phone', async ({ page }) => {
+  const settings = hosts.find(host => host.name === 'settings');
+  const places = [hosts.find(host => host.name === 'log-history'), settings, {
+    ...settings,
+    name: 'phone page',
+    size: { width: 390, height: 844 },
+    // As the app hosts it: on a phone Settings is a page in the page outlet, with no dialog backdrop.
+    open: `<main class="shell-main-surface has-mobile-page"><div class="mobile-page-outlet">${settings.open.replace('class="utility-modal"', 'class="utility-modal is-mobile-page"')}`,
+    close: `${settings.close}</div></main>`,
+  }];
+  const light = palettes.filter(palette => resolveAppearance({ palette_id: palette.id, panel_index: 0 }).mode === 'light');
+  expect(light.length, 'the light palettes').toBe(5);
+  for (const host of places) {
+    await page.setViewportSize(host.size || { width: 900, height: 420 });
+    await mountHost(page, host, 'light');
+    await page.evaluate(() => window.ButtonComponent.syncTextSwitch(document.querySelector('.ui-text-switch--compact'), false));
+    for (const palette of light) {
+      await applyFixtureAppearance(page, { palette_id: palette.id, panel_index: 0 });
+      await expect(page.locator('.ui-text-switch--full')).toBeInViewport({ ratio: 1 });
+      const drawn = await switchColours(page);
+      const where = `${palette.id}, ${host.name}: ${JSON.stringify(drawn)}`;
+      expect.soft(contrastRatio(drawn.off, drawn.track), `${where}: Off on its track`).toBeGreaterThanOrEqual(4.5);
+      expect.soft(contrastRatio(drawn.compactOff, drawn.ground), `${where}: the one-button switch's Off`).toBeGreaterThanOrEqual(4.5);
+      expect.soft(contrastRatio(drawn.track, drawn.ground), `${where}: the track stands out from what it lies on`).toBeGreaterThanOrEqual(1.1);
+    }
+  }
+});

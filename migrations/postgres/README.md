@@ -1090,3 +1090,8 @@ the join in the definition the database holds (the text-correction function is w
 alone), leaves a function
 that already matches this way as it is, and stops at one it does not recognise. It changes no rows. Rollback: the
 functions of 0321 and 0360.
+
+Migration `0985_write_only_the_gallery_rows_that_differ.sql` replaces the body of `library.patch_gallery_membership`:
+it compares the stored gallery rows of the affected albums with the new ones once and writes only those that differ,
+instead of deleting and inserting all of them. The published rows, counts and refusals stay the same. It changes no
+rows. Rollback: the definition of 0374.

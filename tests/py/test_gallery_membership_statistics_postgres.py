@@ -171,7 +171,8 @@ def _checkpoint_if_allowed(fixture):
 
 
 def _keyed_statements(connection):
-    """The function's own keyed lookups of the affected albums' entries, read from its installed definition, with
+    """The function's own keyed lookup of the affected albums' entries (one since 0985, which compares them with the
+    patch's rows in a single statement), read from its installed definition, with
     its variables as parameters and its INTO targets dropped."""
     source = connection.execute("select prosrc from pg_proc where oid = %s::regprocedure", (_PATCH,)
                                 ).fetchone()["prosrc"]
@@ -179,7 +180,7 @@ def _keyed_statements(connection):
     for chunk in source.split(";"):
         if "album_key=any(affected_album_keys)" not in chunk:
             continue
-        statement = chunk[re.search(r"\b(select|delete)\b", chunk).start():]
+        statement = chunk[re.search(r"\b(with \w+ as|select|delete)\b", chunk).start():]
         statement = re.sub(r"\binto\s+\w+(\s*,\s*\w+)*\s*(?=\bfrom\b|$)", " ", statement)
         for name, parameter in (("target_library_id", "%(library_id)s"), ("target_scope_key", "%(scope_key)s"),
                                 ("affected_album_keys", "%(keys)s::text[]"), ("membership_rows", "%(rows)s")):
@@ -213,7 +214,7 @@ def test_a_keyed_patch_after_a_full_seed_reads_by_album_key_at_any_library_size(
         # rolled back, under the function's own settings.
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             statements = _keyed_statements(connection)
-            assert len(statements) == 4, statements
+            assert len(statements) == 1, statements
             lookups = []
             for statement in statements:
                 connection.execute("set local enable_seqscan = off")

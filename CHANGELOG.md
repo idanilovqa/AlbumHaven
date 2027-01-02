@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.245 - 2027-01-02
+
+- The first scan of a new library finishes sooner, and saving tags or covers no longer waits up to 40 seconds at its end.
+- Saving tags, joining or splitting albums of an artist with many connected albums now updates only the gallery entries that changed, instead of writing all of them again.
+- Light themes: on a switch with two words, such as Grouped and Flat, the word that is not selected is now easy to read.
+- Tests: the phone case that holds a finger on the gallery waits for the page that is already on its way.
+
 ## 0.12.244 - 2027-01-01
 
 - Covers: a cover you chose is no longer lost when its drive or network folder does not answer during a scan. If the file was really gone and comes back unchanged, the album shows it again; if you rename the album's folder, the cover moves along.

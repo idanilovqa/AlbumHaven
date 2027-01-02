@@ -186,6 +186,31 @@ test('LOCAL starts as far below the header divider as the Custom Collection page
   expect(headerInset).toBeCloseTo(16, 1);
 });
 
+test('an alert whose open box would end on the border of the box that cuts it opens upward, whole', async ({ page }) => {
+  await openTextFlowHost(page, MESSAGES[3]);
+  const alert = page.locator(HOSTS['text flow'].alert);
+  await page.evaluate(() => {
+    const cut = document.getElementById('host-feedback');
+    Object.assign(cut.style, { boxSizing: 'border-box', width: '320px', border: '4px solid #345', overflow: 'hidden', paddingTop: '120px', height: '400px' });
+  });
+  await alert.focus();
+  const [top, height] = await alert.evaluate((node) => [node.getBoundingClientRect().top, node.getBoundingClientRect().height]);
+  await alert.evaluate((node) => node.blur());
+  // The cutting box now ends, its border included, exactly where the open alert does.
+  await page.evaluate((bottom) => {
+    const cut = document.getElementById('host-feedback');
+    cut.style.height = `${bottom - cut.getBoundingClientRect().top}px`;
+  }, top + height);
+  await alert.focus();
+  await page.waitForTimeout(300);
+  const seen = await alert.evaluate((node) => {
+    const box = node.getBoundingClientRect(), cut = document.getElementById('host-feedback');
+    const inner = cut.getBoundingClientRect().top + cut.clientTop;
+    return { height: box.height, top: box.top >= inner, bottom: box.bottom <= inner + cut.clientHeight };
+  });
+  expect(seen).toEqual({ height, top: true, bottom: true });
+});
+
 test('keyboard focus opens the alert the same way without moving the LOCAL heading or the cards', async ({ page }) => {
   await openLookupWithLocalAlert(page, MESSAGES[2]);
   const host = HOSTS['Cover Look Up LOCAL heading'];

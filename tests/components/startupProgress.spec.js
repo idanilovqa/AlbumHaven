@@ -5,15 +5,12 @@ const { applyFixtureAppearance } = require('./appearanceFixture');
 
 const root = path.resolve(__dirname, '../..');
 
-const logoSource = `data:image/png;base64,${fs.readFileSync(path.join(root, 'music_app/static/images/album-haven-cloud-vinyl.png')).toString('base64')}`;
-
 const renderProgressMarkup = initialPercent => fs.readFileSync(
   path.join(root, 'music_app/templates/components/startup-progress.html'),
   'utf8',
 )
   .replace(/{% set startup_progress_percent = [^%]+%}\s*/, '')
   .replaceAll('{{ startup_progress_percent }}', String(initialPercent))
-  .replace(/\/static\/images\/album-haven-cloud-vinyl\.png\?v=\{\{[^}]*\}\}/, logoSource)
   .replace(/{% if not startup_progress_percent %} hidden{% endif %}/, initialPercent ? '' : ' hidden')
   .replace(/<script[\s\S]*?<\/script>/, '');
 
@@ -186,15 +183,13 @@ for (const width of [390, 1280]) {
     }
     await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
     const overlay = page.locator('[data-startup-progress]');
-    const logo = overlay.locator('.startup-progress-logo');
     const info = overlay.locator('.startup-progress-info');
     const title = page.getByRole('heading', { name: "Can't connect to the server" });
     const message = overlay.locator('[data-startup-error-message]');
     const retry = page.getByRole('button', { name: 'Retry' });
 
     await expect(overlay).toHaveCSS('background-color', 'rgb(0, 0, 0)');
-    await expect(logo).toBeVisible();
-    expect(await logo.evaluate(image => image.complete && image.naturalWidth > 0), 'the logo is drawn').toBe(true);
+    await expect(overlay.locator('img')).toHaveCount(0);
     await expect(info).toHaveCSS('color', 'rgb(85, 199, 255)');
     await expect(title).toHaveCSS('color', 'rgb(255, 255, 255)');
     await expect(retry).toHaveCSS('color', 'rgb(255, 255, 255)');
@@ -202,27 +197,86 @@ for (const width of [390, 1280]) {
     await expect(retry).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
 
     const boxes = [];
-    for (const part of [logo, info, title, message, retry]) boxes.push(await part.boundingBox());
+    for (const part of [info, title, message, retry]) boxes.push(await part.boundingBox());
     boxes.forEach((box, index) => {
       expect(Math.abs(box.x + box.width / 2 - width / 2), `part ${index} is centred`).toBeLessThanOrEqual(1);
       expect(box.x, `part ${index} is on the screen`).toBeGreaterThanOrEqual(0);
       if (index) expect(box.y, `part ${index} stands below the one before`).toBeGreaterThanOrEqual(boxes[index - 1].y + boxes[index - 1].height);
     });
-    const arrow = retry.locator('.ui-icon__again');
-    const showsOnlyTheArrow = async turn => {
-      // The arrow's turn takes as long as a fill or a border would need to appear.
-      await expect(arrow).toHaveCSS('transform', turn);
+    expect(boxes[0].y, 'the whole stands above the middle').toBeLessThan(844 - (boxes.at(-1).y + boxes.at(-1).height) - 100);
+    const record = retry.locator('.ui-icon');
+    const word = await retry.getByText('Retry').boundingBox();
+    const showsOnlyAGrownRecord = async () => {
+      // The record grows over as long a time as a fill or a border would need to appear.
+      await expect(record).toHaveCSS('scale', '1.2');
       for (const property of ['background-color', 'border-top-color', 'outline-color']) {
         await expect(retry, property).toHaveCSS(property, 'rgba(0, 0, 0, 0)');
       }
+      const grown = await record.boundingBox();
+      expect(grown.y + grown.height, 'the grown record leaves its word free').toBeLessThanOrEqual(word.y);
+      expect(await retry.getByText('Retry').boundingBox(), 'the word stays in place').toEqual(word);
     };
+    await expect(record).toHaveCSS('scale', 'none');
     await retry.hover();
-    await showsOnlyTheArrow('matrix(0.951057, 0.309017, -0.309017, 0.951057, 0, 0)');
+    await showsOnlyAGrownRecord();
     await page.mouse.down();
-    await showsOnlyTheArrow('matrix(0.642788, 0.766044, -0.766044, 0.642788, 0, 0)');
+    await showsOnlyAGrownRecord();
     await page.screenshot({ path: testInfo.outputPath(`startup-failure-${width}.png`) });
   });
 }
+
+for (const answer of ['refused', 'silent']) {
+  test(`a click on Retry turns the record once and asks a ${answer} server at once`, async ({ page }) => {
+    await loadProgress(page, 50);
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+    await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
+    const retry = page.getByRole('button', { name: 'Retry' });
+    await expect(retry).toBeVisible();
+    const seen = await retry.evaluate(async (button, silent) => {
+      const noted = { asked: 0, turns: 0, angles: [], barDuringTurn: false };
+      window.fetch = () => {
+        noted.asked += 1;
+        return silent ? new Promise(() => {}) : Promise.reject(new TypeError('refused'));
+      };
+      button.click();
+      await Promise.resolve();
+      noted.askedAtOnce = noted.asked > 0;
+      const record = button.querySelector('.ui-icon');
+      const turn = record.getAnimations().find(animation => animation.effect.getKeyframes().some(frame => frame.rotate));
+      button.click();
+      noted.turns = record.getAnimations().filter(animation => animation === turn || animation.effect.getKeyframes().some(frame => frame.rotate)).length;
+      const meter = document.querySelector('[data-startup-meter]');
+      let running = true;
+      const ended = turn.finished.then(() => { running = false; });
+      while (running) {
+        noted.angles.push(Number.parseFloat(getComputedStyle(record).rotate) || 0);
+        noted.barDuringTurn ||= !meter.hidden;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      await ended;
+      return noted;
+    }, answer === 'silent');
+    expect(seen.askedAtOnce, 'the server is asked before the turn ends').toBe(true);
+    expect(seen.turns, 'a second click during the turn adds none').toBe(1);
+    expect(Math.max(...seen.angles), 'it goes all the way round').toBeGreaterThan(180);
+    expect(seen.angles.every((angle, index) => !index || angle >= seen.angles[index - 1] || angle === 0), 'one way only').toBe(true);
+    expect(seen.barDuringTurn, 'the record stays on screen while it turns').toBe(false);
+    if (answer === 'silent') await expect(page.getByRole('progressbar')).toBeVisible();
+    else await expect(retry).toBeVisible();
+  });
+}
+
+test('a click on Retry shows the bar at once where motion is reduced', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loadProgress(page, 50);
+  await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
+  const barShown = await page.getByRole('button', { name: 'Retry' }).evaluate((button) => {
+    window.fetch = () => new Promise(() => {});
+    button.click();
+    return !document.querySelector('[data-startup-meter]').hidden;
+  });
+  expect(barShown).toBe(true);
+});
 
 // Default accounts set no player tokens, and the app page does not load login.css.
 test('startup bar stays visible on the app page for a default-appearance account', async ({ page }) => {

@@ -93,24 +93,18 @@ font-size: 0.9375rem;
 font-weight: 600;
 }
 :root .ui-button.ui-button--record:is(:hover, :active):not(:disabled):not([aria-disabled='true']) { border-color: transparent; background: transparent; }
-.ui-button.ui-button--record:not(.action-button) > .ui-button__content:has(> .ui-icon) { flex-direction: column; gap: 10px; }
-/* The arrow's tip leaves the picture's corner while it turns. */
-.ui-button--record .ui-icon--record { overflow: visible; width: 64px; height: 64px; }
+.ui-button.ui-button--record:not(.action-button) > .ui-button__content:has(> .ui-icon) { flex-direction: column; gap: 14px; }
+/* It grows under the pointer or the finger; the surface that owns it turns it once on a click. */
+.ui-button--record .ui-icon--record { width: 64px; height: 64px; transition: scale 180ms ease; }
 .ui-icon--record .ui-icon__disc { fill: #08090a; stroke: #4a525b; stroke-width: 0.8; }
 .ui-icon--record .ui-icon__grooves { stroke: #2f353c; stroke-width: 0.7; }
 .ui-icon--record .ui-icon__shine { fill: #fff; opacity: 0.22; }
 .ui-icon--record .ui-icon__label { fill: #3fb768; }
-.ui-icon--record .ui-icon__again {
-stroke: currentColor;
-stroke-width: 2.2;
-stroke-linecap: round;
-stroke-linejoin: round;
-transform-origin: 20px 20px;
-transition: transform 150ms ease;
-}
-.ui-button--record:hover:not(:disabled) .ui-icon__again { transform: rotate(18deg); }
-.ui-button--record:active:not(:disabled) .ui-icon__again { transform: rotate(50deg); }
-@media (prefers-reduced-motion: reduce) { .ui-icon--record .ui-icon__again { transition: none; } }
+.ui-icon--record .ui-icon__again { stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+/* A touch screen keeps :hover after the finger has left. */
+@media (hover: hover) { .ui-button--record:hover:not(:disabled) .ui-icon--record { scale: 1.2; } }
+.ui-button--record:active:not(:disabled) .ui-icon--record { scale: 1.2; }
+@media (prefers-reduced-motion: reduce) { .ui-button--record .ui-icon--record { transition: none; } }
 .ui-button--icon { padding: 0; aspect-ratio: 1; }
 .ui-button:hover:not(:disabled):not([aria-disabled='true']) {
 border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173));

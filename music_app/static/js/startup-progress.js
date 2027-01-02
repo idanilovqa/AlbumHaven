@@ -99,6 +99,8 @@
   let checking = false;
   let brokenReported = false;
   let retryPressed = false;
+  // The pressed record's turn, while it lasts.
+  let recordTurn = null;
   // Offline and an unreachable server resume by themselves once it answers; Retry only asks sooner.
   // A broken load does not, so it offers Reload.
   const showFailure = (kind) => {
@@ -114,6 +116,21 @@
     if (kind === 'broken' || retryPressed) root.querySelector('[data-startup-retry]').focus();
     retryPressed = false;
   };
+  // One turn of the record as the answer to a press. It is as long as a refused server takes to be confirmed,
+  // so that message comes without the bar showing in between.
+  const turnRecord = () => {
+    const record = root.querySelector('[data-startup-retry] .ui-icon--record');
+    if (reducedMotion || !record?.animate) return;
+    recordTurn = record.animate(
+      [{ rotate: '0deg' }, { scale: 1.2, offset: 0.25 }, { scale: 1.2, offset: 0.75 }, { rotate: '360deg' }],
+      { duration: 900, easing: 'ease-in-out' },
+    ).finished.catch(() => {}).then(() => { recordTurn = null; });
+  };
+  const showTheBarAfterTheTurn = () => {
+    if (!recordTurn) { showOnlyTheBar(); return; }
+    // Unless the answer, a message again, came first.
+    void recordTurn.then(() => { if (!failure || retryPressed) showOnlyTheBar(); });
+  };
   const runRetry = () => {
     clearTimer(retryTimer);
     retryTimer = 0;
@@ -128,7 +145,7 @@
     if (!failure || failure === 'broken' || completed) return;
     failure = '';
     retryPressed = false;
-    showOnlyTheBar();
+    showTheBarAfterTheTurn();
     retryDelayMs = 0;
     runRetry();
   };
@@ -164,16 +181,17 @@
     askedAgain = true;
     activeCheck?.abort();
   };
-  // Retry asks the server at once, with the bar as the answer to the press. The page is never loaded
+  // Retry asks the server at once; the record's turn, then the bar, answer the press. The page is never loaded
   // again while the server is silent; the failed step goes on once it answers (recover).
   const retryNow = async () => {
+    if (!failure || recordTurn) return;
+    turnRecord();
     if (failure === 'broken') {
       reloadPage();
       return;
     }
-    if (!failure) return;
     retryPressed = true;
-    showOnlyTheBar();
+    showTheBarAfterTheTurn();
     if (isOffline()) await wait(CONFIRM_GAP_MS);
     if (failure) askAtOnce();
   };

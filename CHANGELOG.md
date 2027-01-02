@@ -8,7 +8,7 @@
 - A first scan of a new library shows its first albums sooner.
 - Searching while a new library's first scan is running is faster.
 - If the library changes while the app is starting, it now finishes preparing artist relations by itself instead of stopping with an error.
-- The "Can't connect to the server" screen is now black, with the logo, the message and a Retry button shaped like a record, one under another in the middle.
+- The "Can't connect to the server" screen is now black, with the message and a Retry button shaped like a record. The record grows when you point at it or press it, and turns once on a click.
 - Opening an album before its details have loaded now shows the cover already on screen instead of requesting it again.
 - Phone: when a song in the queue no longer exists, the app skips it and plays the next one. Before, one missing song kept the whole queue from playing.
 - The Last.fm total on an open Integrations page now counts a listen as soon as it is scrobbled, instead of only after the page is opened again.

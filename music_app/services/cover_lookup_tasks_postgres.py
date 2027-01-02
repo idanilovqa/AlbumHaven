@@ -1368,7 +1368,10 @@ def _current_notification_album_joins_sql() -> str:
         -- card of the album that holds the songs now, so their paths are not looked for.
         left join lateral (
           select {WAITS_FOR_SONGS_SQL} as waits
-          from library.local_albums as album where album.id = direct_album.album_id
+          -- The album's row is read above: only its library and key are asked of it here.
+          from (select ops.cover_lookup_tasks.library_id,
+                       coalesce(current_album_by_id.album_key, current_album_by_key.album_key) as album_key) as album
+          where direct_album.album_id is not null
         ) as kept_row on not direct_album.has_active_tracks
         left join lateral (
           select array(

@@ -158,12 +158,14 @@ for (const client of clients) {
 const focusedIn = (page) => page.evaluate(() => document.activeElement?.closest('#repair-confirm-modal, #utility-modal')?.id || document.activeElement?.tagName);
 
 test('a window found open together with the one under it takes the focus from a control of the lower one', async ({ page }) => {
+  // Wider than a phone's pages, which keep their own focus.
+  await page.setViewportSize({ width: 1280, height: 860 });
   await openRules(page);
   const revert = page.locator(cases[0].button);
-  await revert.focus();
-  await expect(revert).toBeFocused();
-  // The confirmation, which stands above Settings, opens without choosing a control of its own.
-  await page.evaluate(() => { document.getElementById('repair-confirm-modal').hidden = false; });
+  await page.evaluate(() => { document.getElementById('utility-modal').hidden = true; });
+  // Settings with the focus on one of its controls and the confirmation above it, which chooses none of its own, open
+  // in one step: the watch finds both at once.
+  await revert.evaluate((button) => { document.getElementById('utility-modal').hidden = false; button.focus(); document.getElementById('repair-confirm-modal').hidden = false; });
   await expect.poll(() => focusedIn(page)).toBe('repair-confirm-modal');
 });
 

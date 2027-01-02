@@ -417,8 +417,9 @@ test('FTC-MBID-091 an album titled by its own name joins the album titled as the
     const songs = [...main.songs, ...bonus.songs];
     // The first disc by the release's name for it; the second, which the release does not name, by its album's own.
     const headings = [`disc: CD 1 • ${OWN_NAME_RELEASE.discs[0].title}`, `disc: CD 2 • ${bonus.title}`];
+    // Both are of one year, so the cards stand by title: the second album's first.
     await stepLogger.step('Before the match the artist has two cards, each under its own title', () => (
-      albums.expectAlbums([main, bonus])));
+      albums.expectAlbums([bonus, main])));
     await stepLogger.step('Both are matched to the two discs of one release titled as the first: one card is left, under that title', async () => {
       expect(await recordWholeDiscs(fixture, OWN_NAME_RELEASE)).toEqual({ joins: [['joined', 2]] });
       await rescan(galleryActions, appBarActions);

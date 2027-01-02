@@ -6,6 +6,7 @@
 - Covers: albums that already lost a chosen cover this way get it back if the same picture is still in the album's own folder. The app looks for it once, in the background.
 - Saving tags while a scan stores many changed albums now usually waits about half a second instead of one to two seconds.
 - A first scan of a new library shows its first albums sooner.
+- Opening an album before its details have loaded now shows the cover already on screen instead of requesting it again.
 - Tests: a measure over its target also records what the computer and the server did meanwhile.
 
 ## 0.12.243 - 2026-12-30

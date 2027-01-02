@@ -57,8 +57,9 @@ function renderTrackModalLoadingState(album) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = String(getAlbumRequestKey(album) || getAlbumIdentity(album) || album?.key || '');
   }
-  // The card's own preview is already in the browser cache and is the image Album Details renders,
-  // which then reuses this element, so the cover shows at once instead of after the details load.
+  // The card's own preview is the image Album Details renders, which then reuses this element, so the cover shows at
+  // once instead of after the details load. A picture on hand is drawn as it is: its address is asked for only when
+  // there is none (FTC-COVERS-014).
   // Owner 2026-12-07: loading the details again after a multi-cover save "returned to one art": the album's
   // saved covers stay stacked behind it, at the previews the loaded details show.
   const slots = typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
@@ -77,11 +78,13 @@ function renderTrackModalLoadingState(album) {
     && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
   const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
     ? collectAlbumDetailsRearPictures(albumDetailsArtboxCoverStack(els.cover, 0)) : null;
+  const coverOnHand = Boolean(coverSrc) && !keptFront
+    && typeof decodedCoverDisplaySrc === 'function' && Boolean(decodedCoverDisplaySrc(coverSrc));
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
       label: `Album cover for ${album.name || 'Album'}`,
-      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
+      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img ${coverOnHand ? 'data-loading-cover-on-hand' : `src="${escapeHtml(coverSrc)}"`} alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
   const coverHtml = `
@@ -94,6 +97,13 @@ function renderTrackModalLoadingState(album) {
   if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
   else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
+  if (coverOnHand) {
+    const image = els.cover.querySelector('.track-modal-cover-visual img');
+    // The page image that had it decoded may have been the one just replaced.
+    if (!showCoverOnHand(image, coverSrc)) image.setAttribute('src', coverSrc);
+    // The preview cache may drop its copy once this image has its own.
+    void image.decode().catch(() => {}).finally(() => galleryCoverPreviewCache.releaseImageObjectUrl(image));
+  }
   if (keptRears) keepAlbumDetailsRearPictures(keptRears, albumDetailsArtboxCoverStack(els.cover, 0));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;

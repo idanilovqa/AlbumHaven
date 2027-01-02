@@ -2259,6 +2259,16 @@ function decodedCoverDisplaySrc(coverSrc) {
     ? galleryCoverPreviewCache.heldDisplayUrl(coverSrc) : '';
 }
 
+// Draws the picture on hand in `image`, which keeps naming the cover's real address; false when none is on hand.
+function showCoverOnHand(image, coverSrc) {
+  const onHandSrc = decodedCoverDisplaySrc(coverSrc);
+  if (!onHandSrc) return false;
+  image.setAttribute('data-production-cover-src', coverSrc);
+  if (onHandSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(image, onHandSrc);
+  image.setAttribute('src', onHandSrc);
+  return true;
+}
+
 // A changed cover never blanks the one on screen: it loads and decodes off the page first. One
 // already decoded on the page, such as the cover just picked in Cover Look Up, needs no second
 // load, but its new element still decodes before the swap, since its src completes only in a
@@ -2999,6 +3009,12 @@ function renderTrackModalRelease(album) {
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
         modalCoverImage = mountedCoverImage;
+        // The loading state's picture on hand is decoded already, so no load event finishes it (its sharp tier, on a
+        // dense screen).
+        if (mountedCoverImage.hasAttribute?.('data-loading-cover-on-hand')) {
+          mountedCoverImage.removeAttribute('data-loading-cover-on-hand');
+          if (coverImageIsDecoded(mountedCoverImage)) handleTrackModalCoverImageLoad(mountedCoverImage);
+        }
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
@@ -3006,11 +3022,7 @@ function renderTrackModalRelease(album) {
         // (the gallery card's, on a reopen) shows with the artbox, never after an empty loading card (owner
         // 2026-12-09, FTC-ALBUM-DETAILS-045). The image still names the cover's real address; the picture on hand is
         // never loaded again, and the image's own load and error handlers finish it.
-        const decodedSrc = modalCoverImage instanceof HTMLImageElement ? decodedCoverDisplaySrc(coverSrc) : '';
-        if (decodedSrc) {
-          modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
-          if (decodedSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(modalCoverImage, decodedSrc);
-          modalCoverImage.setAttribute('src', decodedSrc);
+        if (modalCoverImage instanceof HTMLImageElement && showCoverOnHand(modalCoverImage, coverSrc)) {
           if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) handleTrackModalCoverImageLoad(modalCoverImage);
           mountedPictureShown = true;
         }

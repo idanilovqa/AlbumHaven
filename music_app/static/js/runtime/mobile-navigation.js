@@ -1125,8 +1125,19 @@ function syncMobileAlbumHeader() {
   }
   const thumbnailSrc = albumPage ? active.coverSrc : collectionCoverSrc;
   thumbnail.hidden = !presentation.showCover;
-  if (presentation.showCover && thumbnail.getAttribute('src') !== thumbnailSrc) thumbnail.src = thumbnailSrc;
-  if (!albumPage && !collectionCoverSrc) thumbnail.removeAttribute('src');
+  // The thumbnail holds the preview cache's picture while it shows it, and lets go of it before any change.
+  if (presentation.showCover && thumbnail.getAttribute('data-production-cover-src') !== thumbnailSrc) {
+    galleryCoverPreviewCache.releaseImageObjectUrl(thumbnail);
+    if (!showCoverOnHand(thumbnail, thumbnailSrc)) {
+      thumbnail.setAttribute('data-production-cover-src', thumbnailSrc);
+      thumbnail.src = thumbnailSrc;
+    }
+  }
+  if (!albumPage && !collectionCoverSrc) {
+    galleryCoverPreviewCache.releaseImageObjectUrl(thumbnail);
+    thumbnail.removeAttribute('data-production-cover-src');
+    thumbnail.removeAttribute('src');
+  }
   const showCollectionAdd = Boolean(collectionPage && !collectionCoverSrc);
   collectionAdd.hidden = !showCollectionAdd;
   if (showCollectionAdd && collectionAdd.dataset.collectionName !== active.collectionName) {

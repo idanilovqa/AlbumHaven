@@ -31,8 +31,10 @@
   color: var(--muted, var(--appearance-muted));
   line-height: 1.45;
 }
+/* The labels never break, so a row too long for the dialog (three actions on a phone) goes on to a second line. */
 .confirm-modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 18px;

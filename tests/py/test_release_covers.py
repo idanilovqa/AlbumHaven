@@ -141,3 +141,28 @@ def test_a_reviewed_album_shows_its_reviews_picture_at_once(monkeypatch):
     catalog = _Catalog(reviewed=reviewed)
     assert _run(catalog, answers={"https://mind.example/1.jpg", "https://mind.example/banner.jpg"}) == 2
     assert sorted(catalog.shown) == [(1, "https://mind.example/1.jpg"), (2, "")], "tried once, and no banner stands as a cover"
+
+
+def test_an_album_reviewed_by_a_site_kept_from_claude_is_never_put_to_claude(monkeypatch):
+    asked = {}
+
+    class _Reviewed(_Catalog):
+        def albums_reviewed_by(self, sources, album_ids):
+            assert "feed:The Guardian Album Reviews" in sources and list(album_ids) == [2, 3]
+            return {3}
+
+    def look_up(_config, album, *, fetch, search, choose):
+        choose(album)
+        return Lookup(asked_facts=True)
+
+    def loosely_found(album, *, read, client):
+        asked[album["id"]] = client
+        return "", ""
+
+    monkeypatch.setattr(release_covers, "estimates_client", lambda key: "claude")
+    monkeypatch.setattr(release_covers, "look_up_album", look_up)
+    monkeypatch.setattr(release_covers, "loosely_found_cover", loosely_found)
+    catalog = _Reviewed(due=[{"id": 2, "needs_cover": True}, {"id": 3, "needs_cover": True}])
+    release_covers.store_release_covers(
+        {"MUSICBRAINZ_USER_AGENT": "AlbumHaven/test", "ALBUM_HAVEN_ANTHROPIC_API_KEY": "key"}, catalog, catalog)
+    assert asked == {2: "claude", 3: None}

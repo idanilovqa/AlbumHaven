@@ -15,6 +15,7 @@ from music_app.services.cover_refresh_provider import AutomaticCoverSearchRun, s
 from music_app.services.release_album_facts import SEARCHED_COVER_EDGE, find_covers, is_good_cover
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_cover_choice import loosely_found_cover
+from music_app.services.release_feeds import NO_CLAUDE_SOURCES
 from music_app.services.release_met_albums import look_up_album
 from music_app.services.release_review_estimates import estimates_client
 
@@ -47,7 +48,8 @@ def store_release_covers(
     def choose(album: Mapping[str, object]) -> tuple[str, str]:
         try:
             return loosely_found_cover(
-                album, read=lambda url: http_get_json(url, user_agent, service="deezer", context="loose-album-search"), client=client)
+                album, read=lambda url: http_get_json(url, user_agent, service="deezer", context="loose-album-search"),
+                client=None if album["id"] in kept_from_claude else client)
         except Exception as error:  # Claude did not answer: asked again at the album's next lookup
             _LOGGER.warning("A cover could not be judged: %s", type(error).__name__)
             return "", ""
@@ -108,6 +110,7 @@ def store_release_covers(
     due = met.due(LOOKUPS_PER_ROUND) if len(work) < PICTURES_PER_ROUND else []
     key = str(config.get("ALBUM_HAVEN_ANTHROPIC_API_KEY") or "").strip()
     client = estimates_client(key) if key and any(album.get("needs_cover") for album in due) else None
+    kept_from_claude = catalog.albums_reviewed_by(NO_CLAUDE_SOURCES, [album["id"] for album in due]) if client else set()
     work += [(look_up, album) for album in due]
     work += [(store_shop_picture, link) for link in catalog.shop_pictures_to_store(PICTURES_PER_ROUND)]
     worked = 0

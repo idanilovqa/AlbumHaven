@@ -15,6 +15,8 @@ from music_app.services.release_mentions import plain_text
 from music_app.services.release_review_pages import scale_rating, verdict_score
 
 _QUOTED_REVIEW = re.compile(r"^(.{2,60}?)\s+[-–—:]\s+[‘“'\"](.{1,80}?)[’”'\"]\s+(?:(?:album|ep)\s+)?review\b", re.I)
+# "Artist: Album review – a line about it", the form of The Guardian's headlines.
+_COLON_REVIEW = re.compile(r"^(.{2,60}?):\s+(.{1,90}?)\s+(?:(?:album|ep)\s+)?review\s+[–—-]\s+\S", re.I)
 _LEAD = re.compile(r"^(?:album\s+)?review\s*[:–—-]\s*", re.I)
 # A concert review names a date and a venue where an album would stand.
 _CONCERT = re.compile(r"^(?:live|concert|gig|show|festival)\s+reviews?\b", re.I)
@@ -87,6 +89,11 @@ def review_subject(headline: str) -> tuple[str, str, bool] | None:
     quoted = _QUOTED_REVIEW.match(line)
     if quoted and len(quoted[1].split()) <= ARTIST_WORDS:
         return quoted[1].strip(), quoted[2].strip(), True
+    coloned = _COLON_REVIEW.match(line)
+    # A dash inside the album's part means the words before the colon name a column, not the artist.
+    if (coloned and len(coloned[1].split()) <= ARTIST_WORDS and not _LIST.search(line)
+            and not re.search(r"\s[-–—]\s", coloned[2])):
+        return coloned[1].strip(), coloned[2].strip(" '\"‘’“”"), True
     said = bool(re.search(r"\breview", line, re.I))
     with_book = bool(_WITH_BOOK.search(line))
     line = _TAIL.sub("", _LEAD.sub("", line))

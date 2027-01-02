@@ -52,6 +52,7 @@ FEEDS = tuple({"name": name, "genre": genre, "url": url} for name, genre, url in
     ("Stereogum", "", "https://www.stereogum.com/feed/"),
     ("Dork", "", "https://readdork.com/feed/"),
     ("Clash Album Reviews", "", "https://www.clashmusic.com/reviews/feed/"),
+    ("The Guardian Album Reviews", "", "https://www.theguardian.com/tone/albumreview/rss"),
     ("The Line of Best Fit", "", "https://www.thelineofbestfit.com/feed"),
     ("PopCrush", "Pop", "https://popcrush.com/feed/"),
     ("The FADER", "", "https://www.thefader.com/feed"),
@@ -69,7 +70,11 @@ _TEXT_FIELDS = {"title", "description", "encoded", "summary", "content"}
 REVIEW_FEEDS = frozenset({
     "The Prog Mind", "Sound Voyager", "NME Album Reviews", "Rolling Stone Album Reviews", "Clash Album Reviews",
     "No Depression", "At The Barrier", "PopMatters", "Stereogum Album Of The Week", "Stereogum Premature Evaluation",
+    "The Guardian Album Reviews",
 })
+# The app may read these (owner, 2027-01-01), and nothing of theirs is ever sent to Claude: no estimate of a rating
+# from the review's words, no question about the cover of an album they name.
+NO_CLAUDE_SOURCES = frozenset({"feed:The Guardian Album Reviews"})
 # Not a feed: the site's own list of its reviews.
 PITCHFORK_LIST = "Pitchfork Album Reviews"
 _FIRST_IMAGE = re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["'](https://[^"'\s>]+)""", re.I)

@@ -799,16 +799,31 @@ class PostgresReleaseCatalog:
                      score_by = case when %(score)s::smallint is null then score_by else 'site' end
                    where id = %(id)s""", {"id": review_id, "verdict": verdict, "score": score})
 
-    def reviews_to_estimate(self, rated_on_page: Iterable[str], limit: int) -> list[dict[str, object]]:
+    def reviews_to_estimate(
+        self, rated_on_page: Iterable[str], limit: int, never: Iterable[str] = (),
+    ) -> list[dict[str, object]]:
         """Reviews that print no rating, not yet asked about, the newest first. One whose own page may still print a
-        rating waits until that page was read."""
+        rating waits until that page was read. A review of a source in ``never`` is not among them."""
         with self._connection() as connection:
             rows = connection.execute(
                 """select id, url, site_id, artist, title from integration.release_reviews
                    where estimate_checked_at is null and verdict = '' and score is null and artist <> %s
                      and (page_checked_at is not null or not (source = any(%s) or site_id is not null))
-                   order by posted desc, id desc limit %s""", (SEVERAL_ALBUMS, list(rated_on_page), limit)).fetchall()
+                     and not (source = any(%s))
+                   order by posted desc, id desc limit %s""",
+                (SEVERAL_ALBUMS, list(rated_on_page), list(never), limit)).fetchall()
         return [dict(row) for row in rows]
+
+    def albums_reviewed_by(self, sources: Iterable[str], album_ids: Iterable[int]) -> set[int]:
+        """Which of these albums have a review of one of the sources."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select album.id from integration.release_catalog album
+                   where album.id = any(%s) and exists (
+                     select 1 from integration.release_reviews review
+                     where review.identity_key = album.identity_key and review.source = any(%s))""",
+                (list(album_ids), list(sources))).fetchall()
+        return {int(row["id"]) for row in rows}
 
     def save_estimate(self, review_id: int, estimate: tuple[str, int] | None) -> None:
         """Keeps the estimate unless the site's own rating came in meanwhile."""

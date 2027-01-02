@@ -504,6 +504,9 @@ def test_a_review_without_a_rating_is_asked_about_once_and_the_sites_own_rating_
     assert waiting(source) == [], "its own page may still print a rating"
     [row] = waiting()
     assert row["title"] == "Unrated"
+    # A source whose words never go to Claude is not asked about, and the albums it reviewed are known by id.
+    assert [r for r in catalog.reviews_to_estimate((), 1000, never=[source]) if r["artist"] == artist] == []
+    assert catalog.albums_reviewed_by([source], []) == set()
 
     catalog.save_estimate(row["id"], ("Truly majestic", 92))
     assert waiting() == []

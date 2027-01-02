@@ -21,7 +21,7 @@ from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes
 from music_app.services.release_album_facts import COVER_ART_ARCHIVE, LIVE_TITLE
 from music_app.services.release_announcements import Announcement
 from music_app.services.release_catalog import PostgresReleaseCatalog
-from music_app.services.release_feeds import FEEDS, read_posts
+from music_app.services.release_feeds import FEEDS, NO_CLAUDE_SOURCES, read_posts
 from music_app.services.release_member_sites import fetch_public_text, check_member_site
 from music_app.services.release_genres import filter_genres, genre_for_tags, is_excluded as _is_excluded, known_genres, shown_genres
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
@@ -527,7 +527,7 @@ def refresh_releases(
     def review_estimates() -> int:
         """A verdict in the review's own words, and a score, for reviews that print none."""
         client, estimated = estimates_client(estimates_key), 0
-        for review in catalog.reviews_to_estimate(RATED_ON_PAGE, REVIEW_ESTIMATES_PER_RUN):
+        for review in catalog.reviews_to_estimate(RATED_ON_PAGE, REVIEW_ESTIMATES_PER_RUN, NO_CLAUDE_SOURCES):
             checkpoint()
             pause(1.0)
             try:

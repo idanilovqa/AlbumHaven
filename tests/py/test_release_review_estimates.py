@@ -73,8 +73,10 @@ class _Catalog:
     def __init__(self):
         self.saved, self.steps = {}, {}
 
-    def reviews_to_estimate(self, rated_on_page, limit):
+    def reviews_to_estimate(self, rated_on_page, limit, never):
         assert limit == release_refresh.REVIEW_ESTIMATES_PER_RUN and "feed:NME Album Reviews" in rated_on_page
+        # Nothing of The Guardian's is sent to Claude (owner, 2027-01-01).
+        assert "feed:The Guardian Album Reviews" in never
         return [{"id": 1, "url": "https://gone.example/a", "site_id": None, "artist": "A", "title": "One"},
                 {"id": 2, "url": "https://site.example/b", "site_id": None, "artist": "B", "title": "Two"}]
 

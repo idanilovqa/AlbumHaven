@@ -28,6 +28,12 @@ def test_a_headline_names_the_reviewed_album_and_news_names_none():
     assert review_subject('Northlight  "Low Water" (2026)') == ("Northlight", "Low Water", True)
     assert review_subject("Northlight – Low Water") == ("Northlight", "Low Water", False)
     assert review_subject("Northlight – announce 2027 tour") is None
+    # The Guardian's form: the artist, a colon, the album, then what the critic made of it.
+    assert review_subject("Northlight: Low Water review – a calm and patient return") == ("Northlight", "Low Water", True)
+    assert review_subject("Northlight: Low Water album review – a calm return") == ("Northlight", "Low Water", True)
+    assert review_subject("Low Water review – a calm and patient return") is None
+    assert review_subject("The best albums of the year: Low Water review – a calm return") is None
+    assert review_subject("Our column: Northlight – Low Water review – a calm return") != ("Our column", "Northlight – Low Water", True)
     assert review_subject("Ten things we learned this week") is None
     # A column's name is not the artist; a sentence or a list names no artist at all.
     assert review_subject("Grumpy Column Reviews With Dave: Northlight – Low Water") == ("Northlight", "Low Water", True)

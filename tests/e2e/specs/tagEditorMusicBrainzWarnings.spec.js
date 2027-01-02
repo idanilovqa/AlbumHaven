@@ -473,10 +473,14 @@ test('FTC-MBID-088 a matched album renamed to a name of its own is listed as nam
 
   await stepLogger.step("A click on a joined song's icon opens that album's entry in Problematic Files", async () => {
     // The entry must stay open when the list's first page arrives without its album: the page once took the
-    // album for gone there. So the case holds only while that page does not list it.
-    const firstPage = await utilityProblematicFilesActions.readFirstListPage();
-    expect(firstPage.hasMore, 'more list pages follow the first').toBe(true);
-    expect(firstPage.albumNames, 'the first list page does not hold the album').not.toContain(UNMATCHED_ALBUM);
+    // album for gone there. So the click waits until that page does not list it: the app's own MusicBrainz look ups
+    // list one album after another as "MBID: Album not found", nearly all named before this one, and only add to
+    // the list. How many are listed by now depends on how long the app has run, not on the case.
+    await expect.poll(async () => {
+      const firstPage = await utilityProblematicFilesActions.readFirstListPage();
+      return { hasMore: firstPage.hasMore, holdsAlbum: firstPage.albumNames.includes(UNMATCHED_ALBUM) };
+    }, { timeout: 90_000, intervals: [1000], message: 'the album is past the first page of the list' })
+      .toEqual({ hasMore: true, holdsAlbum: false });
     await trackModalActions.trackModal.problemButtonByTrackTitle(`${ALBUM} Track 1`).click();
     await expect(detail).toBeVisible({ timeout: 60_000 });
     await expect(detail).toContainText(

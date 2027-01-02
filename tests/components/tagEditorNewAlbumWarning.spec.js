@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { PHONES, expectActionsInsideDialog } = require('./dialogActionRow.js');
 
 // Row 11, with one action beside No: "Saving makes a new album". When the rename
 // also no longer matches MusicBrainz (rows 7–8), the two are one dialog: No / Save anyway /
@@ -149,6 +150,14 @@ test('a rename that is a new album and no longer matches MusicBrainz asks once, 
   await expect(dialog(page).locator('.navigation-tree--choice .navigation-tree-item')).toHaveCount(2);
   await expect(actions(page)).toHaveText(['No', 'Save anyway', 'Save anyway & Unlink']);
 });
+
+for (const viewport of PHONES) {
+  test(`at ${viewport.width} px its three actions stay inside the dialog`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await apply(page, { answer: NEW, review: true });
+    await expectActionsInsideDialog(dialog(page), ['No', 'Save anyway', 'Save anyway & Unlink']);
+  });
+}
 
 test('Save anyway & Unlink saves with Unlink', async ({ page }) => {
   await apply(page, { answer: NEW, review: true });

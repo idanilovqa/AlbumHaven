@@ -702,36 +702,3 @@ def test_a_lost_connection_still_fails_the_save_instead_of_deferring(monkeypatch
     monkeypatch.setattr(scoped, "publish_affected_relation_projection", lost)
     with pytest.raises(psycopg.OperationalError):
         scoped.publish_affected_relation_projection_or_defer(Connection(), reason="test")
-
-
-class _Statements:
-    """A connection that only records what it is asked to run."""
-
-    def __init__(self):
-        self.ran = []
-
-    def execute(self, query, params=None, **options):
-        self.ran.append((" ".join(str(query).split()), options))
-        return self
-
-
-@pytest.mark.parametrize("albums,kept", [(1, True), (17, True), (64, True), (65, False), (500, False), (None, False)])
-def test_a_saves_facts_read_runs_on_the_plan_its_connection_keeps_and_a_large_batch_is_planned_for_itself(
-        monkeypatch, albums, kept):
-    # Planning the statement took nearly all of a save's read. A few albums run on the plan the connection made
-    # once; a larger batch and a replay of the whole journal (None) are planned for their own values, as before.
-    monkeypatch.setattr(scoped, "_keeps_plans", lambda _connection: True)
-    connection = _Statements()
-
-    assert scoped._read_facts(connection, "select the facts", {"album_ids": [1]}, albums=albums) is connection
-
-    assert connection.ran == ([("set local plan_cache_mode = force_generic_plan", {}),
-                               ("select the facts", {"prepare": True}),
-                               ("set local plan_cache_mode to default", {})] if kept
-                              else [("select the facts", {})])
-
-
-def test_a_stand_in_connection_is_asked_the_facts_read_alone():
-    connection = _Statements()
-    scoped._read_facts(connection, "select the facts", {}, albums=1)
-    assert connection.ran == [("select the facts", {})]

@@ -85,21 +85,27 @@ def test_live_a_run_that_was_stopped_goes_on_after_its_last_batch(watcher_repair
     monkeypatch.setattr(capitals, "BATCH_TRACKS", 1)
     first, _second, *_others, last = _library(fixture)
     _run(fixture, f"update {_CHANGES} set current_value = 'salt roads' where track_id = %s and field = 'album'", (last,))
+    # The refresh takes what left the queue by today's clock, not by a date given to it: a fixed date here
+    # passes one day, and the refresh then rightly marks the change as left.
+    [now] = _run(fixture, "select now() as at")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         capitals.open_runs(connection)
-        assert capitals.apply_batch(connection, now=NOW)["written"] == 1
+        assert capitals.apply_batch(connection, now=now["at"] - timedelta(days=3))["written"] == 1
         connection.commit()
     assert [_stored(fixture)[(track, "album")]["state"] for track in (first, last)] == ["certain", "review"]
     [run] = _run(fixture, _RUN)
     assert run["checked_albums"] == 2 and run["completed_at"] is None
     # Undone since: the run is past this track and never meets it again.
-    _run(fixture, f"update {_CHANGES} set decision = 'undone', decided_at = now() where track_id = %s and field = 'album'",
-         (first,))
+    assert _edits(fixture).decide(decision="undone", from_states=("applied",), actor_account_id=None, now=now["at"], picked=[
+        {"track_id": first, "field": "album", "current_value": "salt roads", "proposed_value": "Salt Roads"}]) == 1
 
     _refresh(fixture)
 
     after = _stored(fixture)
     assert after[(first, "album")]["decision"] == "undone"
+    kept = timedelta(hours=QUEUE_KEEPS_FINISHED_HOURS)
+    assert now["at"] + kept - timedelta(minutes=5) < after[(first, "album")]["leaves_at"], \
+        "its time in the queue starts at the Undo, not when it was applied"
     assert after[(last, "album")]["state"] == "certain"
     [run] = _run(fixture, _RUN)
     assert run["completed_at"] is not None

@@ -21,7 +21,9 @@ def test_albums_queued_before_the_start_are_decided_after_the_first_pages_and_no
         events.append("waited for requests")
         assert first_pages_done.wait(5)
 
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://start", "ALBUM_HAVEN_BACKGROUND_MODE": "inprocess"}
+    # conftest switches the pass off for every test; this one is about the pass itself.
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://start", "ALBUM_HAVEN_BACKGROUND_MODE": "inprocess",
+              separation.ENABLED_KEY: "1"}
     monkeypatch.setattr(separation.time, "sleep", lambda seconds: events.append(("slept", seconds)))
     monkeypatch.setattr(foreground_requests, "wait_between_requests", between_requests)
     # Another test's application may have left a pass of its own behind: only this start's are counted.

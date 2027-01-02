@@ -130834,6 +130834,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "at 390 px the three actions stay inside the dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "at 390 px the three actions stay inside the dialog"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "at 360 px the three actions stay inside the dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "at 360 px the three actions stay inside the dialog"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/scrollBarHeld.spec.js",
     "case": "SCROLL-BAR-HELD: a scroll bar held by the mouse and stopped is still held, until the button is let go",
     "profile": null,
@@ -131428,6 +131458,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the joining line goes when the name is typed over after the check"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "at 390 px its three actions stay inside the dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "at 390 px its three actions stay inside the dialog"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "at 360 px its three actions stay inside the dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "at 360 px its three actions stay inside the dialog"
     ],
     "ownerApproval": "approved"
   },

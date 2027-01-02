@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { PHONES, expectActionsInsideDialog } = require('./dialogActionRow.js');
 
 // Delivery 2 tag warnings, rows 7-8 (approved E5): an edit that moves an album away from its MusicBrainz
 // match asks first, with Cancel, Save, keep match and Save & unlink.
@@ -19,7 +20,7 @@ const PATHS = Object.keys(RELEASE.tracks);
 async function openConfirm(page, edit, { paths = PATHS, review = true, all = PATHS } = {}) {
   await page.setContent(`<!doctype html><html><body>${MODAL}</body></html>`);
   // The app's base button style is loaded too: it once showed the hidden plain button as a fourth action.
-  for (const css of ['runtime/base-layout.css', 'runtime/utilities.css', 'runtime/alert-components.css', 'button-component.css']) {
+  for (const css of ['runtime/base-layout.css', 'dialog-component.css', 'runtime/utilities.css', 'runtime/alert-components.css', 'button-component.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', css) });
   }
   for (const js of ['button-component.js', 'runtime/alert-components.js', 'runtime/musicbrainz-tag-warnings.js', 'runtime/tag-editor-musicbrainz-hints.js']) {
@@ -57,6 +58,14 @@ test('a big album and artist change asks with the approved three actions', async
   await expect(modal(page).locator('[data-musicbrainz-choice="continue"]')).toHaveClass(/ui-button--tonal/);
   await expect(modal(page).locator('[data-musicbrainz-choice="unlink"]')).toHaveClass(/ui-button--primary/);
 });
+
+for (const viewport of PHONES) {
+  test(`at ${viewport.width} px the three actions stay inside the dialog`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    expect(await openConfirm(page, { album: 'Rehearsal Room Sessions' })).toBe(true);
+    await expectActionsInsideDialog(modal(page), ['Cancel', 'Save, keep match', 'Save & unlink']);
+  });
+}
 
 test('an artist two letters away asks too', async ({ page }) => {
   expect(await openConfirm(page, { album_artist: 'Brackenfold Cho' })).toBe(true);

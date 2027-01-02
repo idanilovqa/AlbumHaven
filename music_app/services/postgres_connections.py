@@ -10,7 +10,7 @@ import contextvars
 import logging
 import re
 import select
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from itertools import count
 from contextlib import ExitStack, contextmanager
 from threading import Condition, Lock, Thread, current_thread, get_ident
@@ -195,6 +195,9 @@ _replacing = contextvars.ContextVar("album_haven_replacing_connection", default=
 # Each workload's first-request statements, run on every connection its warm pool opens: by the start-up
 # warm-up, and once it sits idle for a connection the pool opens later (a replacement or a spare).
 _connection_warmers: dict[tuple[str, str], Callable[[Callable[..., object]], None]] = {}
+# What a connection runs after those, a step at a time: the plans of statements the first page does not read. Known
+# once a start has warmed every pool for its first page, so no connection opened meanwhile runs them before that.
+_later_warmers: dict[tuple[str, str], Sequence[Callable[[Callable[..., object]], None]]] = {}
 # One connection warms at a time across every pool, and never beside a request (11-28): warm-up reads running
 # beside the first selected-artist request after a start pushed it past its budget.
 _warm_up_lock = Lock()
@@ -485,15 +488,16 @@ def _configure_new_connection(connection, pool_key, warmer_key) -> None:
     # connection the pool opened later (a replacement, a spare) is warmed once it sits idle.
     warm = _connection_warmers.get(warmer_key)
     if warm is not None:
-        Thread(target=_warm_pool_later, args=(pool_key, warm), name="albumhaven-postgres-rewarm", daemon=True).start()
+        Thread(target=_warm_pool_later, args=(pool_key, warm, _later_warmers.get(warmer_key, ())),
+               name="albumhaven-postgres-rewarm", daemon=True).start()
 
 
-def _warm_pool_later(pool_key, warm) -> None:
+def _warm_pool_later(pool_key, warm, later=()) -> None:
     pool = _pools.get(pool_key)
     if pool is None:
         return
     try:
-        _warm_idle_connections(pool, warm)
+        _warm_idle_connections(pool, warm, later)
     except Exception as error:  # the pool closed meanwhile
         _LOGGER.debug("Postgres connection warm-up stopped: %s", error)
 
@@ -826,11 +830,11 @@ class _WarmUpYielded(BaseException):
     `except Exception` never takes it for one: it ends the whole warm-up of the connection."""
 
 
-def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) -> None:
-    """Run `warm` on this connection in read-only transactions, then leave it as a request expects it. Each
-    read asks for its connection; once a request is in flight none is handed out and the connection stays
-    unwarmed, so no warm-up read starts beside a request."""
-    yielded = False
+def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) -> bool:
+    """Run `warm` on this connection in read-only transactions, then leave it as a request expects it: whether it
+    ran to its end. Each read asks for its connection; once a request is in flight none is handed out, so no
+    warm-up read starts beside a request."""
+    yielded = ran = False
 
     def connect(*_args, **_kwargs):
         nonlocal yielded
@@ -842,8 +846,7 @@ def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) 
     try:
         connection.read_only = True
         warm(connect)
-        if not yielded:
-            connection._album_haven_warmed = True
+        ran = not yielded
     except _WarmUpYielded:
         pass
     except Exception:
@@ -851,27 +854,66 @@ def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) 
     finally:
         end_read(connection)
         _restore_session_defaults(connection)
+    return ran
+
+
+def _next_warm_step(connection, warm, later) -> Callable[[Callable[..., object]], None] | None:
+    """What this connection's warm-up runs next: `warm`, then each step of `later`; None once it ran them all."""
+    if not getattr(connection, "_album_haven_warmed", False):
+        return warm
+    planned = getattr(connection, "_album_haven_planned", None) or 0
+    return later[planned] if planned < len(later) else None
+
+
+def _run_warm_step(connection, step, warm) -> None:
+    if not _warm_connection(connection, step):
+        return
+    if step is warm:
+        connection._album_haven_warmed = True
+    else:
+        connection._album_haven_planned = (getattr(connection, "_album_haven_planned", None) or 0) + 1
 
 
 def prewarm_connection_pool(
     database_url: str,
     warmers: Mapping[str, Callable[[Callable[..., object]], None]] | None = None,
+    later_warmers: Mapping[str, Sequence[Callable[[Callable[..., object]], None]]] | None = None,
+    stop=None,
 ) -> None:
     """Open every request-path pool to its warm minimum and run each workload's first-request statements on
     every connection it keeps, so the first request after a start neither connects nor plans cold. A warmer
     is called with a `connect(database_url)` to hand the repositories it reads through. Connections warm
-    one at a time, and only while no request is in flight; one still busy after a while stays cold."""
+    one at a time, and only while no request is in flight; one still busy after a while stays cold.
+    `later_warmers`: what each workload's connections run once every pool is warm, each step on its own, so a request
+    waits for one statement at most. A set `stop` ends the warm-up."""
     token = _warming.set(True)
     try:
-        _prewarm_connection_pool(database_url, warmers)
+        finished = _warm_every_pool(database_url, warmers, stop)
+        if stop is not None and stop.is_set():
+            return
+        for workload, steps in (later_warmers or {}).items():
+            _later_warmers[(database_url, workload)] = steps
+        if finished:
+            _run_later_warmers(database_url, stop)
     finally:
         _warming.reset(token)
 
 
-def _prewarm_connection_pool(database_url, warmers) -> None:
+def _run_later_warmers(database_url, stop) -> None:
+    for workload, depth in (*_WARM_POOLS, *_SAVE_POOLS):
+        warm, later = (known.get((database_url, workload)) for known in (_connection_warmers, _later_warmers))
+        pool = _pools.get(_pool_key(database_url, workload, depth))
+        if warm and later and pool is not None and not _warm_idle_connections(pool, warm, later, stop):
+            return
+
+
+def _warm_every_pool(database_url, warmers, stop) -> bool:
+    """False when requests stayed in flight too long, or at a set `stop`."""
     for workload, warm in (warmers or {}).items():
         _connection_warmers[(database_url, workload)] = warm
     for workload, depth in (*_WARM_POOLS, *_SAVE_POOLS):
+        if stop is not None and stop.is_set():
+            return False
         # Holding a lease of each level above, as a nested caller does: proves the database reachable and
         # keeps the minimum.
         with ExitStack() as leases:
@@ -885,13 +927,15 @@ def _prewarm_connection_pool(database_url, warmers) -> None:
         deadline = monotonic() + pool.timeout
         while pool.get_stats().get("pool_available", 0) < pool.min_size and monotonic() < deadline:
             sleep(0.01)
-        if not _warm_idle_connections(pool, warm):
-            return
+        if not _warm_idle_connections(pool, warm, stop=stop):
+            return False
+    return True
 
 
-def _warm_idle_connections(pool, warm) -> bool:
-    """Warm each of the pool's connections that has not run its warm-up, borrowing one idle connection at a
-    time while no request is in flight. False when requests stayed in flight too long."""
+def _warm_idle_connections(pool, warm, later=(), stop=None) -> bool:
+    """Warm each of the pool's connections that has not run its warm-up, then the steps of `later`, borrowing one
+    idle connection for one step at a time while no request is in flight. False when requests stayed in flight too
+    long, or at a set `stop`."""
     warmed = set()
     # The pool lends its oldest idle connection and takes a returned one last, so borrowing one at a time
     # visits each in turn. A connection lent or still opening is waited for, up to a bound: counting borrows
@@ -902,8 +946,12 @@ def _warm_idle_connections(pool, warm) -> bool:
         # Only open ones count: the idle shrink may have closed a warmed one and kept a cold one.
         if sum(not connection.closed for connection in warmed) >= stats.get("pool_size", 0):
             return True
-        if not foreground_requests.wait_until_idle(_FOREGROUND_WAIT_SECONDS):
+        waited_from = monotonic()
+        if (not foreground_requests.wait_until_idle(_FOREGROUND_WAIT_SECONDS, stop=stop)
+                or stop is not None and stop.is_set()):
             return False
+        if later:  # a busy start puts these off and never takes their time
+            deadline += monotonic() - waited_from
         if not stats.get("pool_available"):
             sleep(0.05)
             continue
@@ -918,9 +966,9 @@ def _warm_idle_connections(pool, warm) -> bool:
                 continue
             revisited = connection in warmed
             try:
-                if not getattr(connection, "_album_haven_warmed", False):
-                    _warm_connection(connection, warm)
-                if getattr(connection, "_album_haven_warmed", False):
+                if (step := _next_warm_step(connection, warm, later)) is not None:
+                    _run_warm_step(connection, step, warm)
+                if _next_warm_step(connection, warm, later) is None:
                     warmed.add(connection)
             finally:
                 pool.putconn(connection)
@@ -936,6 +984,7 @@ def close_pools() -> None:
         _pools.clear()
         _connect_states.clear()
         _connection_warmers.clear()
+        _later_warmers.clear()
     for connect_state in connect_states:
         connect_state.closed()
     for pool in pools:

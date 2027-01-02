@@ -969,6 +969,25 @@ def test_library_warmup_stop_during_postgres_prewarm_skips_relation_projection()
     assert relation_calls == []
 
 
+def test_a_stop_of_the_start_up_work_is_the_stop_the_connection_warm_up_waits_with():
+    from music_app import _start_library_warmup
+
+    stop = threading.Event()
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-shared-stop"),
+        library_state={},
+    )
+    handle = _start_library_warmup(
+        runtime, lambda _runtime: None, lambda _runtime, **_kwargs: None, lambda *_args, **_kwargs: None,
+        lambda _database_url: stop.wait(30), stop_requested=stop,
+    )
+
+    asyncio.run(handle.stop(timeout_seconds=5))
+
+    assert stop.is_set()
+
+
 def test_postgres_pool_prewarm_never_delays_startup_recovery_and_stop_waits_for_it():
     from music_app import _start_library_warmup
 
@@ -1289,7 +1308,7 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
 
     warmed_workloads = []
 
-    def fail_prewarm(url, *, warmers):
+    def fail_prewarm(url, *, warmers, **_options):
         calls.append(("prewarm", url))
         warmed_workloads.extend(warmers)
         raise RuntimeError("pool unavailable")

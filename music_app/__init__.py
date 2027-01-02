@@ -106,8 +106,9 @@ def _start_library_warmup(
     preload_tag_formats=None,
     preload_cover_certificates=None,
     gallery_header_missing=None,
+    stop_requested=None,
 ):
-    stop_requested = threading.Event()
+    stop_requested = stop_requested or threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
     database_url = str(
         runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""
@@ -556,7 +557,7 @@ def create_asgi_app():
     from music_app.services.runtime_shutdown import request_runtime_shutdown
     from music_app.services.runtime_asset_versions import runtime_asset_version_cache
     from music_app.services.postgres_connections import prewarm_connection_pool
-    from music_app.services.postgres_first_requests import first_request_warmers
+    from music_app.services.postgres_first_requests import first_request_warmers, later_request_warmers
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.stall_watch import start_if_enabled as start_stall_watch_if_enabled
@@ -810,14 +811,17 @@ def create_asgi_app():
         except Exception as error:
             runtime.logger.error("Saved Last.fm session keys were not encrypted: %s", type(error).__name__)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
+        warmup_stop = threading.Event()
         _app.state.library_warmup_thread = _start_library_warmup(
             runtime,
             hydrate_runtime_library_state_on_startup,
             ensure_runtime_relation_projection_ready,
             start_background_refresh_for_state,
             lambda database_url: prewarm_connection_pool(
-                database_url, warmers=first_request_warmers(runtime.config)
+                database_url, warmers=first_request_warmers(runtime.config),
+                later_warmers=later_request_warmers(runtime.config), stop=warmup_stop,
             ),
+            stop_requested=warmup_stop,
             hydrate_metadata=hydrate_runtime_scan_metadata_on_startup,
             recover_persistence=recover_runtime_library_persistence_on_startup,
             metadata_repair_required=file_metadata_repair_required_on_startup,

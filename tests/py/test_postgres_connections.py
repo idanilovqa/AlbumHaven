@@ -763,6 +763,118 @@ def test_the_warm_up_waits_while_a_foreground_request_is_in_flight_and_runs_afte
     assert len(ran) >= 2
 
 
+def _later_steps(ran, *names):
+    return tuple(lambda connect, name=name: ran.append((name, connect(_URL).execute(f"select {name}")))
+                 for name in names)
+
+
+def test_a_start_runs_the_later_steps_on_every_connection_once_every_pool_is_warm(driver, monkeypatch):
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    ran = []
+    warmers = {workload: lambda connect, name=workload: ran.append((name, connect(_URL).execute("select warm")))
+               for workload in ("browse", "default", "save")}
+
+    postgres_connections.prewarm_connection_pool(
+        _URL, warmers=warmers, later_warmers={"browse": _later_steps(ran, "search", "details")})
+
+    names = [name for name, _connection in ran]
+    first_later = names.index("search")
+    assert set(names[:first_later]) == set(warmers) and not set(names[first_later:]) & set(warmers), names
+    for connection in postgres_connections._pools[(_URL, "browse")]._pool:
+        assert [name for name, used in ran if used is connection] == ["browse", "search", "details"]
+
+
+def test_no_later_step_starts_beside_a_request_and_each_runs_once_it_is_quiet(driver, monkeypatch):
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 1)
+    # Longer than this on requests alone: what is put off is not given up.
+    monkeypatch.setattr(postgres_connections, "_WARM_WAIT_SECONDS", 1.0)
+    arrived = threading.Event()
+    ran = []
+
+    def search(connect):
+        connect(_URL).execute("select search")
+        ran.append("search")
+        if not arrived.is_set():
+            foreground_requests._started()  # it arrives while the first statement runs
+            arrived.set()
+
+    def details(connect):
+        connect(_URL).execute("select details")
+        ran.append("details")
+
+    monkeypatch.setattr(postgres_connections, "_SAVE_POOLS", ())
+    prewarm = threading.Thread(target=postgres_connections.prewarm_connection_pool, args=(_URL,), kwargs={
+        "warmers": {"browse": lambda connect: connect(_URL).execute("select warm")},
+        "later_warmers": {"browse": (search, details)}})
+    prewarm.start()
+    try:
+        assert arrived.wait(10)
+        time.sleep(1.5)
+        assert ran == ["search"], "the next statement waits for the request"
+    finally:
+        foreground_requests._finished()
+    prewarm.join(10)
+    assert not prewarm.is_alive()
+    assert set(ran) == {"search", "details"}
+
+
+def test_a_stop_ends_the_wait_for_requests_and_no_later_step_runs(driver, monkeypatch):
+    from music_app.services import foreground_requests
+
+    stop, waiting, ran = threading.Event(), threading.Event(), []
+
+    def last_first_read(connect):
+        connect(_URL).execute("select warm")
+        if not waiting.is_set():
+            foreground_requests._started()
+            waiting.set()
+
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 1)
+    prewarm = threading.Thread(target=postgres_connections.prewarm_connection_pool, args=(_URL,), kwargs={
+        "warmers": {"browse": last_first_read}, "later_warmers": {"browse": _later_steps(ran, "search")},
+        "stop": stop})
+    prewarm.start()
+    try:
+        assert waiting.wait(10)
+        stopped_at = time.perf_counter()
+        stop.set()
+        prewarm.join(10)
+        assert not prewarm.is_alive()
+        assert time.perf_counter() - stopped_at < 5, "the wait for requests alone is 30 seconds"
+    finally:
+        foreground_requests._finished()
+    assert ran == []
+
+
+def test_a_connection_opened_during_the_first_warm_up_runs_no_later_step_before_every_pool_is_warm(
+    driver, monkeypatch,
+):
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setattr(postgres_connections, "_IDLE_CHECK_SECONDS", 0.0)
+    ran, seen = [], []
+
+    def save(connect):
+        time.sleep(0.3)  # the pool's background warm-ups of its new connections have their chance
+        seen.append([name for name, _connection in ran])
+
+    postgres_connections.prewarm_connection_pool(
+        _URL, warmers={"browse": lambda connect: None, "save": save},
+        later_warmers={"browse": _later_steps(ran, "search")})
+
+    assert seen and seen[0] == []
+    # One opened afterwards runs them too.
+    browse = postgres_connections._pools[(_URL, "browse")]
+    ended = list(browse._pool)
+    for connection in ended:
+        connection.close()
+    with postgres_connections.pooled_connection(_URL, workload="browse"):
+        pass
+    _wait_until(lambda: any(getattr(connection, "_album_haven_planned", 0) == 1
+                            for connection in list(browse._pool) if connection not in ended))
+
+
 def test_a_request_arriving_mid_warm_up_stops_its_remaining_reads(driver, monkeypatch):
     from music_app.services import foreground_requests
 

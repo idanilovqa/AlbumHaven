@@ -70,6 +70,26 @@ def test_the_look_ups_are_told_once_when_a_run_has_ended_and_not_when_it_failed(
         assert ended == told
 
 
+def test_the_look_for_an_open_run_waits_for_a_starts_first_requests_and_a_stop_ends_the_wait():
+    from music_app.services import foreground_requests
+
+    async def scenario():
+        runs, stopped = Runs(True, False), Runs(True, False)
+        runner, left = _runner(runs), _runner(stopped)
+        with foreground_requests.foreground_request():
+            runner.start()
+            left.start()
+            await asyncio.sleep(0.3)
+            assert runs.batches == [True, False], "no batch beside a request"
+            await asyncio.wait_for(left.stop(), 5)
+        while runs.batches:
+            await asyncio.sleep(0.01)
+        await runner.stop()
+        assert stopped.batches == [True, False]
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
 def test_a_start_goes_on_with_a_run_a_stop_left_open_and_a_request_wakes_the_worker():
     async def scenario():
         runs = Runs(True, False)

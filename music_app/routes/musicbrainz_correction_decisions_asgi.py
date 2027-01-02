@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -29,6 +30,7 @@ class EditsQueueDecisionRunner:
         self._now = now
         self._retry_seconds = retry_seconds
         self._wake = asyncio.Event()
+        self._stopping = threading.Event()
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -36,6 +38,7 @@ class EditsQueueDecisionRunner:
         self._task = asyncio.create_task(self._run(), name="albumhaven-edits-queue-decisions")
 
     async def stop(self) -> None:
+        self._stopping.set()
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -44,6 +47,8 @@ class EditsQueueDecisionRunner:
         self._wake.set()
 
     async def _run(self) -> None:
+        # The look for a run a stop left open never stands beside a start's first pages.
+        await asyncio.to_thread(foreground_requests.wait_between_requests, self._stopping)
         while True:
             await self._wake.wait()
             self._wake.clear()

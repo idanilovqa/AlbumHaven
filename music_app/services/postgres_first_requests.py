@@ -3,8 +3,9 @@
 A fresh Postgres backend loads its catalog and statistics while it plans its first statements (0.4-2.7 s for
 the search query), so each warm connection runs the selected-artist, search and Cover Look Up reads once,
 through the same repositories, with values that match nothing. The pool runs them read-only, one connection
-at a time and never beside a request. The plans of the search and Album Details statements stay on
-the connection.
+at a time and never beside a request. What the first page and the first artist read comes first, in every pool.
+The plans of the search and Album Details statements, which stay on the connection, are made after that, each on
+its own; a search or an album opened before then plans for itself.
 """
 from __future__ import annotations
 
@@ -25,11 +26,28 @@ def first_request_warmers(config: Mapping[str, object]) -> dict[str, Callable[[C
     """Per pool workload: the warm-up `postgres_connections.prewarm_connection_pool` runs on its connections."""
     return {
         "browse": lambda connect: _run((*_page_reads(config, connect), *_browse_reads(config, connect))),
-        "default": lambda connect: _run((*_cover_lookup_reads(config, connect), *_page_reads(config, connect))),
+        "default": lambda connect: _run(_cover_lookup_reads(config, connect)),
         "cover-references": lambda connect: _run(_cover_reference_reads(config, connect)),
         "cover_inventory": lambda connect: _run(_cover_inventory_reads(config, connect)),
         "track-references": lambda connect: _run(_track_reference_reads(config, connect)),
         "save": lambda connect: _run(_save_reads(config, connect)),
+    }
+
+
+def later_request_warmers(
+    config: Mapping[str, object],
+) -> dict[str, tuple[Callable[[Callable[..., object]], None], ...]]:
+    """Per pool workload: what its connections run once every pool is warm for the first page, a step at a time."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository as Repository
+
+    def planned(plan):
+        return lambda connect: _run((lambda: plan(Repository(config, connect=connect)),))
+
+    return {
+        "browse": (planned(Repository.plan_search_statements), planned(Repository.plan_album_tracks_statement),
+                   planned(Repository.plan_album_detail_statements)),
+        # A page's added reads come here only when every gallery connection is lent.
+        "default": (lambda connect: _run(_page_reads(config, connect)),),
     }
 
 
@@ -56,9 +74,6 @@ def _browse_reads(config, connect):
         lambda: repository.build_search_payload(query_params={"q": _NO_MATCH_QUERY}),
         # A save's album lookups.
         lambda: repository.build_album_payloads_by_track_paths({_NO_PATH}),
-        # Last: a read that fails and rolls back drops the connection's prepared statements.
-        repository.plan_search_statements,
-        repository.plan_album_detail_statements,
     )
 
 

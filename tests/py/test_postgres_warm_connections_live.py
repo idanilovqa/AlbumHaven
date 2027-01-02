@@ -124,10 +124,12 @@ def test_live_twelve_gallery_pages_at_once_all_answer_and_ask_for_no_connection_
 def test_live_the_start_page_and_home_leave_the_kept_plans_of_every_gallery_connection(warm_app):
     from music_app.services import postgres_connections
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-    from music_app.services.postgres_first_requests import first_request_warmers
+    from music_app.services.postgres_first_requests import first_request_warmers, later_request_warmers
 
     app, _setup_url, runtime_url = warm_app
-    postgres_connections.prewarm_connection_pool(runtime_url, warmers=first_request_warmers(app.state.config))
+    postgres_connections.prewarm_connection_pool(
+        runtime_url, warmers=first_request_warmers(app.state.config),
+        later_warmers=later_request_warmers(app.state.config))
     pool = postgres_connections._pools[(runtime_url, "browse")]
 
     def kept():
@@ -162,7 +164,7 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
     from music_app.services import postgres_connections
     from music_app.services.album_cover_candidate_snapshots_postgres import _get_for_album_context_sql
     from music_app.services.library_browse_postgres import _cover_state_rows_by_track_paths_sql
-    from music_app.services.postgres_first_requests import first_request_warmers
+    from music_app.services.postgres_first_requests import first_request_warmers, later_request_warmers
 
     app, setup_url, runtime_url = warm_app
     config = app.state.config
@@ -171,7 +173,8 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
     caplog.set_level(logging.WARNING, logger="music_app.services.postgres_connections")
 
     with _statements_by_connection() as executed:
-        postgres_connections.prewarm_connection_pool(runtime_url, warmers=first_request_warmers(config))
+        postgres_connections.prewarm_connection_pool(
+            runtime_url, warmers=first_request_warmers(config), later_warmers=later_request_warmers(config))
         pools = {key: postgres_connections._pools[(runtime_url, *key)] for key in _WARM_POOLS}
         kept = {key: list(pool._pool) for key, pool in pools.items()}
 

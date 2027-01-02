@@ -5013,6 +5013,10 @@ class PostgresLibraryBrowseRepository:
             execute_on_one_plan(connection, _search_preview_sql(
                 use_utf8_prefilter=True, use_path_utf8_prefilter=False), nothing)
 
+    def plan_album_tracks_statement(self) -> None:
+        """The first of Album Details' two plans alone, so a warm-up can give way to a request between them."""
+        self._load_album_detail_rows("")
+
     def plan_album_detail_statements(self) -> None:
         """Makes this connection's plans of Album Details' two large statements before a user waits for them. No
         album has this key or id, so no album is read."""

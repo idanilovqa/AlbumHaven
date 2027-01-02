@@ -190,17 +190,24 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
 
     await stepLogger.step('Leave the Edits Queue for another Settings tab and come back: the queue stands as it was', async () => {
       await readsEnded();
-      const before = await (await watchBuilt())();
+      // The rows on the page now, kept by the page: a row put back is the same row, a row built again is another.
+      // parity-check: allow-read-only-measurement-evaluate -- hold the rows drawn before the tab is left
+      const stood = await page.evaluateHandle(() => new Set(document.querySelectorAll('[data-edits-queue-row]')));
       const built = await watchBuilt();
       await utilityTabBarActions.openTab('log-history');
       await utilityTabBarActions.openTab('edits-queue');
       await utilityEditsQueueActions.waitForFirstChanges();
       await readsEnded();
       const counts = await built();
-      console.log(`[tab-switch] ${counts.rows} rows built, the loading text ${counts.loading} times, ${counts.mounted} rows on the page (${before.mounted} before)`);
+      // parity-check: allow-read-only-measurement-evaluate -- count the rows that were not there before
+      const rows = await stood.evaluate((before) => {
+        const now = [...document.querySelectorAll('[data-edits-queue-row]')];
+        return { before: before.size, now: now.length, other: now.filter((row) => !before.has(row)).length };
+      });
+      console.log(`[tab-switch] ${rows.other} rows built again of ${rows.now} on the page (${rows.before} before), the loading text ${counts.loading} times`);
       expect(counts.loading, 'the loading text never shows').toBe(0);
-      expect(counts.rows, 'no row is built again').toBe(0);
-      expect(counts.mounted, 'the same rows are on the page').toBe(before.mounted);
+      expect(rows.other, 'no row is built again: the rows on the page are the rows that stood there').toBe(0);
+      expect(rows.now, 'as many rows are on the page').toBe(rows.before);
     });
 
     const timings = [['cold', cold], ['warm', warm]]

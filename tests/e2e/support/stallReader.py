@@ -21,7 +21,10 @@ from collections import Counter, deque
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parents[3] / "test-results/regression-gates/status-parts/current"
-BEAT_SECONDS, SILENT_SECONDS, LOOK_SECONDS, AGAIN_SECONDS = 0.1, 0.3, 0.05, 0.15
+# For short holds: a stall of more than a second turned out to be many of them, none as long as 300 ms.
+BEAT_SECONDS, SILENT_SECONDS, LOOK_SECONDS, AGAIN_SECONDS = 0.02, 0.06, 0.02, 0.01
+# Read on for this long after a silence began, beats or not: reading takes 20 to 60 ms and comes too late for a short one.
+READ_ON_SECONDS = 0.4
 _collections: list[dict] = []
 _collection_began = [0.0, 0.0]
 
@@ -193,17 +196,19 @@ def _main(pid: str, folder: Path) -> None:
         entry = {"stall": stalls, "epoch": round(time.time() * 1000), "silentMs": round((now - last) * 1000),
                  "readerLateMs": round(late * 1000)}
         readings: list[dict] = []
-        while heard[0] == last and len(readings) < 40:
+        until = None
+        while (heard[0] == last or time.perf_counter() - last < READ_ON_SECONDS) and len(readings) < 40:
             began = time.perf_counter()
+            if until is None and heard[0] != last:
+                until = heard[0]
             reading = {"atMs": round((began - last) * 1000), **_read_stacks(program, pid)}
-            if readings:
-                del reading["others"]
+            reading["others"] = [name for name in reading["others"] if " runs " in name][:6]
             readings.append({**reading, "stillSilent": heard[0] == last})
             while heard[0] == last and time.perf_counter() - began < AGAIN_SECONDS:
                 time.sleep(0.01)
         while heard[0] == last:
             time.sleep(0.01)
-        until = heard[0]
+        until = until or heard[0]
         time.sleep(LOOK_SECONDS)  # the machine's row that covers the silence's end
         write({**entry, "wholeMs": round((until - last) * 1000), "readings": readings, "machine": machine.since(last)})
 

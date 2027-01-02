@@ -14,6 +14,9 @@ Rules 24 propose its release's Latin title for an album tagged in another script
 release titled in Latin letters alone are marked by a run of their own.
 Rules 25 apply a change of capitals alone on every match: the albums where one waits are marked by a run of their own.
 
+Rules 26 read a title written another way as the song it names, so titles on each other's songs are one track order: the
+albums where two or more new titles wait, not all of them in such an order, are marked by a run of their own.
+
 Another run marks the albums with an applied joined disc: their stored changes were made while the disc's songs were
 read as the album's own, and numbered them after its last song.
 """
@@ -25,11 +28,12 @@ REASON = "rules-21"
 LETTERS_REASON = "rules-23"
 OTHER_SCRIPT_TITLES_REASON = "rules-24"
 CAPITALS_REASON = "rules-25"
+CROSSED_TITLES_REASON = "rules-26"
 JOINED_DISCS_REASON = "joined-disc-numbers"
 _ANY_DUE_SQL = f"""
     select libraries.id from library.libraries
     cross join (values ('{REASON}'), ('{LETTERS_REASON}'), ('{OTHER_SCRIPT_TITLES_REASON}'), ('{CAPITALS_REASON}'),
-                       ('{JOINED_DISCS_REASON}')) as wanted(reason)
+                       ('{CROSSED_TITLES_REASON}'), ('{JOINED_DISCS_REASON}')) as wanted(reason)
     where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
                       where earlier.library_id = libraries.id and earlier.reason = wanted.reason)
     limit 1;
@@ -75,6 +79,15 @@ _CAPITALS_SQL = """
         and correction.field in ('album', 'album_artist', 'title', 'artist') and correction.current_value <> ''
         and lower(correction.current_value) = lower(correction.proposed_value)
 """
+_CROSSED_TITLES_SQL = """
+      select correction.library_id, correction.album_key
+      from library.local_album_musicbrainz_correction_rows correction
+      where correction.library_id in (select id from due) and correction.mode = 'review' and correction.field = 'title'
+        and correction.kind not in ('suite_part', 'part_number') and correction.current_value <> ''
+        and lower(correction.current_value) <> lower(correction.proposed_value)
+      group by correction.library_id, correction.album_key
+      having count(*) > 1 and bool_or(correction.kind <> 'track_order')
+"""
 _JOINED_DISCS_SQL = """
       select distinct joins.library_id, joins.main_album_key as album_key
       from library.album_bonus_joins joins
@@ -115,6 +128,6 @@ def mark_albums(connection: object) -> int:
     marks = {"marks": f"[{LOOKALIKE_MARKS}]"}
     runs = ((REASON, _WAITING_SQL, marks), (LETTERS_REASON, _LETTERS_SQL, marks),
             (OTHER_SCRIPT_TITLES_REASON, _OTHER_SCRIPT_TITLES_SQL, {}), (CAPITALS_REASON, _CAPITALS_SQL, {}),
-            (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
+            (CROSSED_TITLES_REASON, _CROSSED_TITLES_SQL, {}), (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
     return sum(connection.execute(_mark_sql(picked), {"reason": reason, **values}).rowcount
                for reason, picked, values in runs)

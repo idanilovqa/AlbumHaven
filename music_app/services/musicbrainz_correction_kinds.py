@@ -23,14 +23,14 @@ from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
 from music_app.services.musicbrainz_evidence import (
-    collaboration_participants, mojibake_repair, name_keys, near_title, part_numbers, with_latin_letters)
+    collaboration_participants, loosely_same_song, mojibake_repair, name_keys, near_title, part_numbers, with_latin_letters)
 from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text, names_no_artist
 from music_app.services.musicbrainz_track_order import lengths_agree_in_place, same_track_title, track_length_agrees
 from music_app.services.musicbrainz_waiting_values import shows_waiting
 from music_app.services.release_versions import (
-    album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
+    _versions_named, album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
 from music_app.services.shared_songs import duplicate_card_text
 from music_app.services.suite_titles import (
     SuitePart, album_suites, headed_suite_title, parse_suite_title, richer_title, roman_numeral, song_separator,
@@ -973,11 +973,40 @@ def _doubtful_extras(album: Mapping[str, object], pairs) -> set[int]:
     return found
 
 
-def _hold_crossed_titles(rows: list[dict[str, object]], pairs) -> None:
+_IN_BRACKETS = re.compile(r"[(\[]([^()\[\]]+)[)\]]")
+
+
+def _names_song(title: str, song: str) -> bool:
+    """Whether a tag names a release song written another way: as the matcher's titles agree, without a leading "The",
+    or by the name of two words or more the release gives in brackets. Another part or version is another song."""
+    if part_numbers(title) != part_numbers(song) or _versions_named(title) != _versions_named(song):
+        return False
+    own = _without_the(comparable(title))
+    names = [name for name in _IN_BRACKETS.findall(comparable(song)) if len(name.split()) > 1 and not _versions_named(name)]
+    return same_track_title(title, song) or bool(own) and own in {_without_the(name) for name in (comparable(song), *names)}
+
+
+def _may_name_song(title: str, song: str) -> bool:
+    """Whether a tag could mean a release song at all: its other takes and parts, and a title nearly the same, count."""
+    title, song = (_LEADING_THE.sub("", _spaced(text)) for text in (title, song))
+    return same_track_title(title, song) or loosely_same_song(title, song) or near_title(title, song) > 0
+
+
+def _song_written_otherwise(title: str, own: int, songs: Mapping[int, str], listed: list[str]) -> int | None:
+    """The one song of ``songs`` a tag names written another way (``_names_song``); None where it could be the song its
+    file is paired with (``own``), or a second one of all the release's songs (``listed``)."""
+    named = [song for song, name in songs.items() if song != own and _names_song(title, name)]
+    if len(named) != 1 or _may_name_song(title, songs[own]):
+        return None
+    return named[0] if sum(_may_name_song(title, name) for name in listed) <= 1 else None
+
+
+def _hold_crossed_titles(rows: list[dict[str, object]], pairs, album: Mapping[str, object]) -> None:
     """A title that is another song's of the release is never replaced without approval, whatever its kind. Where the
     file paired with that other song changes its title too, the titles stand on each other's songs: all of them are
     the album's one track order change, a reworded title among them included, not renames of their own. A title that
-    changes in capitals alone already stands on its own song."""
+    changes in capitals alone already stands on its own song. A title whose letters are no release song's is read as the
+    one song it names written another way, only where that song's own file is titled as another song in turn."""
     def letters(title: object) -> str:
         return plain_letters(comparable(title))
 
@@ -991,16 +1020,32 @@ def _hold_crossed_titles(rows: list[dict[str, object]], pairs) -> None:
         if row["field"] == "title" and row["kind"] not in ("suite_part", "part_number") and not is_case_only(row):
             for song in paired.get((row["disc_number"], row["track_number"], row["current_value"]), ()):
                 changed.setdefault(song, []).append(row)
+    # Only the songs whose own file has another title can have lent theirs; every song of the release can be meant.
+    lent = {id(remote): str(remote.get("title") or "") for *_place, remote in pairs if id(remote) in changed}
+    listed = [str(track.get("title") or "") for medium in album.get("media") or () for track in medium.get("tracks") or ()]
+    crossed: list[tuple[dict[str, object], int, set[int]]] = []
+    read: list[tuple[dict[str, object], int, set[int]]] = []
     for song, found in changed.items():
         for row in found:
             title = letters(row["current_value"])
             named = songs.get(title, set()) if title else set()
-            if not named or song in named:
-                continue
-            row["mode"] = "review"
-            others = [other for name in named for other in changed.get(name, ())]
-            for member in [row, *others] if others else ():
-                member.update(kind="track_order", mode="review")
+            if named and song not in named:
+                crossed.append((row, song, named))
+            elif title and not named and len(changed) > 1:
+                other = _song_written_otherwise(str(row["current_value"]), song, lent, listed)
+                if other is not None:
+                    read.append((row, song, {other}))
+    while True:
+        titled_as_another = {song for _row, song, _named in [*crossed, *read]}
+        kept = [entry for entry in read if entry[2] <= titled_as_another]
+        if len(kept) == len(read):
+            break
+        read = kept
+    for row, _song, named in [*crossed, *read]:
+        row["mode"] = "review"
+        others = [other for name in named for other in changed.get(name, ())]
+        for member in [row, *others] if others else ():
+            member.update(kind="track_order", mode="review")
 
 
 def _hold_taken_numbers(rows: list[dict[str, object]], album: Mapping[str, object], pairs) -> None:
@@ -1728,7 +1773,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         for row in rows:
             if row["field"] == "artist" and all(map(_same_name, (row["current_value"], row["proposed_value"]), replaced_by)):
                 row["mode"] = "review"
-    _hold_crossed_titles(rows, pairs)
+    _hold_crossed_titles(rows, pairs, album)
     # A joined disc is a disc of its own, whatever number its files are tagged with: it takes none of the album's.
     _hold_taken_numbers(rows, own_songs, own_pairs)
     # Where every new title only stands on another's song, the album is listed by that one track order change, however

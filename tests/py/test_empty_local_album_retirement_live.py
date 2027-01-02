@@ -565,7 +565,9 @@ def _album_id(fixture, title):
     return next(album["id"] for album in _albums(fixture) if album["album_key"].endswith(f"::{title.casefold()}"))
 
 
-def test_live_edit_tags_renaming_an_album_onto_another_retires_the_emptied_row(watcher_repair_inventory):
+def test_live_edit_tags_renaming_an_album_onto_another_keeps_the_emptied_row_for_its_songs(watcher_repair_inventory):
+    """Also an album nobody decided anything about: its row stays, empty, while its songs are on the other album,
+    so that album can be told which of its songs came from where."""
     fixture = watcher_repair_inventory
     joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
     fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
@@ -574,8 +576,8 @@ def test_live_edit_tags_renaming_an_album_onto_another_retires_the_emptied_row(w
     _edit_album_tag(fixture, joined, "Lantern Field")
 
     albums = {album["id"]: album for album in _albums(fixture)}
-    assert source_id not in albums, "the emptied row is retired in the save's transaction"
-    assert [album["track_count"] for album in albums.values()] == [4]
+    assert albums[source_id]["track_count"] == 0, "the emptied row is kept for its songs"
+    assert sorted(album["track_count"] for album in albums.values()) == [0, 4]
 
 
 def test_live_edit_tags_renaming_onto_another_keeps_an_emptied_row_with_a_decision(watcher_repair_inventory):

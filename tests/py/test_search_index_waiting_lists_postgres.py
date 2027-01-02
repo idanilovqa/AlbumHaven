@@ -61,13 +61,16 @@ def _saver(config, root, answers):
     answers.put(_saves(config, root, 4000, range(20)))
 
 
-@pytest.mark.parametrize("order", [[*_SETTINGS, *reversed(_SETTINGS)]], ids=["each twice"])
-def test_a_first_scan_today_and_with_both_changes(watcher_repair_inventory, capsys, monkeypatch, order):  # noqa: F811
+def test_a_first_scan_today_and_with_short_waiting_lists(watcher_repair_inventory, capsys, monkeypatch):  # noqa: F811
+    compare(watcher_repair_inventory, capsys, monkeypatch, ["today", "short lists", "short lists", "today"])
+
+
+def compare(fixture, capsys, monkeypatch, order):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         pytest.skip("Measured on GitHub's runners only.")
     from music_app.services import gallery_projection_postgres, scan_state, state as state_service
 
-    fixture, began = watcher_repair_inventory, perf_counter()
+    began = perf_counter()
     monkeypatch.setattr(gallery_projection_postgres, "schedule_full_gallery_projection_refresh", lambda *_a, **_k: None)
     config, spawn = {**fixture.config, "CACHE_MAX_AGE_SECONDS": 0}, multiprocessing.get_context("spawn")
     root, adapter_type = fixture.roots[0]["path"], type(fixture.adapter)

@@ -5,7 +5,9 @@
 - The first scan of a new library finishes sooner, and saving tags or covers no longer waits up to 40 seconds at its end.
 - Saving tags, joining or splitting albums of an artist with many connected albums now updates only the gallery entries that changed, instead of writing all of them again.
 - Light themes: on a switch with two words, such as Grouped and Flat, the word that is not selected is now easy to read.
+- When something cannot be saved, the error message now shows at once, even when the page has no free spot for it. Before, it could stay hidden.
 - Tests: the phone case that holds a finger on the gallery waits for the page that is already on its way.
+- Tests: the phone case that returns to a playing song judges when the song was drawn.
 
 ## 0.12.244 - 2027-01-01
 

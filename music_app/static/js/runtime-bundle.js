@@ -4725,6 +4725,15 @@ function findClearNotificationPosition(size, preferred, viewport, obstacles, gap
   return best;
 }
 
+
+
+const NOTIFICATION_QUESTION_BUTTONS_SELECTOR = '.confirm-modal-actions, .app-form-close, .musicbrainz-lookup-results-close';
+function findErrorNotificationPosition(size, viewport, obstacles) {
+  const kept = obstacles.filter(({ node }) => !node || node.closest?.(NOTIFICATION_QUESTION_BUTTONS_SELECTOR));
+  return findClearNotificationPosition(size,
+    { left: viewport.right - size.width - 16, top: viewport.top + 14 }, viewport, kept);
+}
+
 function scheduleFloatingNotificationPlacement() {
   if (!floatingNotifications.size || floatingNotificationFrame !== null) return;
   floatingNotificationFrame = requestAnimationFrame(() => {
@@ -4743,7 +4752,7 @@ function placeFloatingNotifications() {
     if (!rect || !rect.width || !rect.height) return [];
     const left = Math.max(viewport.left, rect.left), right = Math.min(viewport.right, rect.right);
     const top = Math.max(viewport.top, rect.top), bottom = Math.min(viewport.bottom, rect.bottom);
-    return right > left && bottom > top ? [{ left, right, top, bottom }] : [];
+    return right > left && bottom > top ? [{ node, left, right, top, bottom }] : [];
   });
   const waitingBySlot = new Map();
   for (const [node, entry] of floatingNotifications) {
@@ -4778,6 +4787,7 @@ function placeFloatingNotifications() {
         }
       }
     }
+    if (!position && entry.severity === 'error') position = findErrorNotificationPosition(size, viewport, obstacles);
     if (!position) {
       node.setAttribute('data-notification-deferred', '');
 

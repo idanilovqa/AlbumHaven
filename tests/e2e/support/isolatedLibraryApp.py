@@ -6484,7 +6484,11 @@ def main() -> None:
         assert_production_runtime_configuration(
             _runtime_config(), temp_root, fixture_media_root=fixture_media_root
         )
+        from tests.e2e.support import statusPartsTrial
+
+        statusPartsTrial.choose_side()  # before any pool can exist
         app = create_asgi_app()
+        statusPartsTrial.install(runtime_database_url)
         _prepare_timing("app-created")
         from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset
 
@@ -6519,7 +6523,7 @@ def main() -> None:
         worker_supervisor = start_worker_supervisor(app.state.config, source=ROOT, stderr_path=worker_log_path)
         import uvicorn
 
-        uvicorn.run(handover_reset.asgi(app), host="127.0.0.1", port=args.port, log_level="warning")
+        uvicorn.run(statusPartsTrial.asgi(handover_reset.asgi(app)), host="127.0.0.1", port=args.port, log_level="warning")
     except BaseException as exc:
         original_failure = exc
         raise

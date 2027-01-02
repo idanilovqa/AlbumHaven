@@ -526,6 +526,12 @@ function Restore-WorkerPreferences([string]$Target, [string]$Before) {
     return $changed
 }
 
+# Trial only, never merged: 16 rounds of three in one job. A returned session connection is replaced at once (today), or
+# when no request runs with three (three) or five (five) kept open. Each side takes each place in the round in turn.
+$trialParts = Join-Path $RepositoryRoot 'test-results\regression-gates\status-parts'
+$trialOrders = @(@('today', 'three', 'five'), @('five', 'three', 'today'), @('three', 'five', 'today'), @('today', 'five', 'three'), @('five', 'today', 'three'), @('three', 'today', 'five'))
+$trialPasses = @(0..15 | ForEach-Object { $trialOrders[$_ % 6] })
+
 Set-Location $RepositoryRoot
 if ($DatabaseSuffixBase.Length -gt 39) { throw 'Database suffix is too long for the performance shard.' }
 $statePath = Join-Path $stateRoot "$ShardName.state.json"
@@ -591,7 +597,8 @@ try {
     Prepare-PerformanceFixture
 
     $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
-    foreach ($target in $targetNames) {
+    foreach ($side in $trialPasses) {
+        $target = 'edit-tags-api-consecutive'
         $targetIndex += 1
         if ($sharedAppFollowers -contains $target) { continue }
         $unitTargets = @(if ($sharedAppUnits.ContainsKey($target)) { $sharedAppUnits[$target] } else { $target })
@@ -638,11 +645,19 @@ try {
 
             # The runner restores a target's own starting state (cold-start) and keeps the login from its children.
             if ($env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY) { $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $imageClonerUrl }
+            $trialCurrent = Join-Path $trialParts 'current'
+            if (Test-Path -LiteralPath $trialCurrent) { Remove-Item -LiteralPath $trialCurrent -Recurse -Force }
+            New-Item -ItemType Directory -Path $trialCurrent -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $trialCurrent 'side.txt'), $side)
+            Write-Host "[status-parts] pass $targetIndex side $side"
             try {
                 & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--performance-contract=$PerformanceContract"
                 $targetExitCode = $LASTEXITCODE
             } finally {
                 $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null
+                $kept = Join-Path $trialParts ('{0:d2}-{1}' -f $targetIndex, $side)
+                Move-Item -LiteralPath $trialCurrent -Destination $kept
+                Copy-Item -LiteralPath (Join-Path $resultRoot $target) -Destination (Join-Path $kept 'report') -Recurse
             }
             $machineAfter = Read-MachineSample
             if ($targetExitCode -eq $processCleanupFailureExitCode) {

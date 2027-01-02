@@ -13,7 +13,7 @@ const PERFORMANCE_FAILURE_TRACE = Object.freeze({
 // instead (validate-functional-shards.cjs reruns a failed case from restored state with
 // --retries=0), so its rerun sets ALBUM_HAVEN_E2E_TRACE_RERUN and traces its one attempt
 // in the same shape, keeping each timed spec's lean trace below.
-const FAILURE_ONLY_CAPTURE = Object.freeze({ retries: 1, failOnFlakyTests: true });
+const FAILURE_ONLY_CAPTURE = Object.freeze({ retries: 0, failOnFlakyTests: true });
 const FAILURE_ONLY_TRACE = process.env.ALBUM_HAVEN_E2E_TRACE_RERUN === '1' ? 'on' : 'on-first-retry';
 
 // Functional specs that assert a timing over Playwright actions: the trace recorder copies the whole page before

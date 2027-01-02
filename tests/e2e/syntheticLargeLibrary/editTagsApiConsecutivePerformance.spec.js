@@ -1,4 +1,5 @@
-import { performance } from 'node:perf_hooks';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { expect, test } from '../support/performanceFixtures.js';
@@ -34,6 +35,12 @@ import { noteSample } from '../helpers/interactionDisturbance.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-TAGS-032P';
+// Trial only: this process's own times, on the same clock as the app's (statusPartsTrial.py).
+const PARTS_ROOT = 'test-results/regression-gates/status-parts/current';
+const notePart = (entry) => {
+  mkdirSync(PARTS_ROOT, { recursive: true });
+  appendFileSync(`${PARTS_ROOT}/node.jsonl`, `${JSON.stringify(entry)}\n`);
+};
 const TITLE_TRACK = REMIXES_FILENAMES.at(-1);
 const EDITED_TITLE_SUFFIX = ' (timing edit)';
 const CONCURRENT_PROBE_DELAY_MS = 100;
@@ -78,9 +85,15 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
     // Signed in once, before the first probe: reading the browser's cookies took up to 104 ms of a probe's clock.
     let statusRequest = null;
     const probeStatus = async (key, label) => {
+      const loop = monitorEventLoopDelay({ resolution: 2 });
+      loop.enable();
+      const sentEpoch = Date.now();
       const startedAt = performance.now();
       const response = observe(label, await page.request.get(statusRequest.target, statusRequest.options));
       const durationMs = performance.now() - startedAt;
+      const receivedEpoch = Date.now();
+      loop.disable();
+      notePart({ key, label, ms: durationMs, sentEpoch, receivedEpoch, loopMaxMs: loop.max / 1e6 });
       expect(response.ok(), `${label} returned HTTP ${response.status()}`).toBe(true);
       return record(key, durationMs);
     };
@@ -170,6 +183,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         mediaWriteStagesMs: payload.media_write_stages_ms || null,
       };
       edits.push(entry);
+      notePart({ key: 'save', label, kind, acceptedMs, completedMs, browseConsistentMs, serverTotalMs: entry.serverTotalMs });
       await editTagsApiConsecutiveLocalReport.recordTimingCheckpoint({
         key: `edit-${edits.length}`,
         label: `Edit ${edits.length} (${label}): POST to completed save`,

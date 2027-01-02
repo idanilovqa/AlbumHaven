@@ -780,7 +780,7 @@ function editsQueueMoveLine(row) {
     placeholder: named, ariaLabel: named, browseLabel: 'Choose folder',
     canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
     ...(editsQueueIsDiscFolder(row) ? { suffix: { text: `/${row.proposed_value}` } }
-      : row.kind === 'album_folder' ? {} : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
+      : row.kind === 'album_folder' ? { showEnd: true } : { suffix: { text: `/${editsQueueAlbumFolderName(row)}`, editable: true } }) });
   return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }

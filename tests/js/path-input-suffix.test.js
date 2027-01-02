@@ -18,11 +18,18 @@ test('PathInput with a suffix renders it, dim and inline, after the typed text i
   const html = PathInput.render({ value: 'X:/Library', placeholder: 'Folder', canBrowse: true,
     suffix: { text: '/2021 - Harbor Lights - Harbor Field', editable: true } });
   assert.match(html, /class="ui-path-input ui-input-action ui-path-input--suffixed"/);
-  assert.match(html, /^<div [^>]*><input [^>]*><span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__typed">X:\/Library<\/span><span class="ui-path-input__suffix" data-path-input-suffix data-path-input-suffix-editable>\/2021 - Harbor Lights - Harbor Field<\/span><\/span>/);
+  assert.match(html, /^<div [^>]*><input [^>]*><span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__line"><bdi class="ui-path-input__typed" dir="ltr">X:\/Library<\/bdi><\/span><span class="ui-path-input__suffix" data-path-input-suffix data-path-input-suffix-editable>\/2021 - Harbor Lights - Harbor Field<\/span><\/span>/);
   // Empty: the suffix follows the placeholder.
   assert.match(PathInput.render({ value: '', placeholder: 'Folder', suffix: { text: '/x' } }),
-    /<span class="ui-path-input__typed">Folder<\/span><span class="ui-path-input__suffix" data-path-input-suffix>\/x<\/span>/);
-  assert.match(PathInput.render({ value: '<b>', suffix: { text: '<i>' } }), /__typed">&lt;b&gt;<\/span><span[^>]*>&lt;i&gt;<\/span>/);
+    /<bdi class="ui-path-input__typed" dir="ltr">Folder<\/bdi><\/span><span class="ui-path-input__suffix" data-path-input-suffix>\/x<\/span>/);
+  assert.match(PathInput.render({ value: '<b>', suffix: { text: '<i>' } }), /__typed" dir="ltr">&lt;b&gt;<\/bdi><\/span><span[^>]*>&lt;i&gt;<\/span>/);
+});
+
+test('PathInput can show the end of a long path without a suffix; the input keeps the whole value and name', () => {
+  const html = PathInput.render({ value: 'X:/Library/Fixture Avenue', ariaLabel: 'Folder', showEnd: true });
+  assert.match(html, /^<div class="ui-path-input ui-input-action ui-path-input--suffixed"><input [^>]*value="X:\/Library\/Fixture Avenue" aria-label="Folder"/);
+  assert.match(html, /__typed" dir="ltr">X:\/Library\/Fixture Avenue<\/bdi><\/span><\/span>/);
+  assert.doesNotMatch(html, /data-path-input-suffix/);
 });
 
 function fakeField(value, placeholder = 'Folder') {

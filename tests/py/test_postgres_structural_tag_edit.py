@@ -4709,71 +4709,107 @@ def test_live_postgres_album_artist_split_and_restore_credit_only_each_albums_ow
     }
 
 
-def test_live_postgres_a_split_half_card_waits_with_its_album_and_shows_again_when_its_songs_return(
-        watcher_repair_inventory, monkeypatch):
-    """A card searched on the half stays with the half's album when its songs are renamed back onto the album
-    they came from: that album's row is kept, empty, and the card with it. While the row holds no songs the
-    drawer neither lists nor counts the card, and the album that took the songs gets none of it; when the songs
-    are split off again the card is there again, as it was."""
+def _card_adapter(fixture):
     from music_app.services.cover_lookup_tasks_postgres import CoverLookupTasksPostgresAdapter
+
+    return CoverLookupTasksPostgresAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": fixture.runtime_url}, connect=isolatedPostgres._connect)
+
+
+def _drawer(adapter):
+    page = adapter.load_notification_summary_page(limit=50, cursor=None, active_only=False)
+    return [item["id"] for item in page["items"]], page["counts"]["total_count"]
+
+
+def _seed_card(fixture, task_key, paths, name):
+    """A finished Cover Look Up card of the album that holds ``paths``; returns that album's row."""
     from psycopg.types.json import Jsonb
 
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute("""select distinct albums.id, albums.album_key, albums.library_id
+            from library.local_track_files files join library.local_tracks tracks on tracks.id=files.track_id
+            join library.local_albums albums on albums.id=tracks.album_id
+            where files.private_path=any(%s::text[])""", (paths,)).fetchone()
+        metadata = {"source_family": "runtime_cover_lookup_notifications_adapter", "track_paths": paths,
+                    "notification_order_at": "2026-01-01T00:00:00Z",
+                    "source_payload": {"track_paths": paths, "album_payload": {
+                        "id": album["id"], "key": album["album_key"], "name": name, "track_paths": paths}}}
+        connection.execute("""insert into ops.cover_lookup_tasks (library_id,task_key,status,album_key,metadata)
+            values(%s,%s,'completed',%s,%s)""", (album["library_id"], task_key, album["album_key"], Jsonb(metadata)))
+        connection.commit()
+    return album
+
+
+def _card(fixture, task_key):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute(
+            "select album_key, metadata from ops.cover_lookup_tasks where task_key=%s", (task_key,)).fetchone()
+
+
+def _album_ids_of(fixture, paths):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return [row["album_id"] for row in connection.execute(
+            """select distinct tracks.album_id from library.local_track_files files
+               join library.local_tracks tracks on tracks.id=files.track_id
+               where files.private_path=any(%s::text[])""", (paths,)).fetchall()]
+
+
+def test_live_postgres_a_split_half_card_goes_to_the_album_when_its_songs_are_renamed_back(
+        watcher_repair_inventory, monkeypatch):
+    """Songs split off to a new name and renamed back went home: the half ends, and a card searched on it follows
+    its songs onto the album with every one of the album's tracks, shown and counted in the drawer, so that
+    splitting the album again opens the split chooser instead of one half's lookup."""
     fixture = watcher_repair_inventory
     entries, _other, _scheduled = _seed_split_merge_album(fixture, monkeypatch)
     second_half = sorted(entries)[2:]
     _save_album_edit(fixture, entries, second_half, "Ремиксы2")
     _refresh_after_save(fixture, "split")
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        half = connection.execute("""select distinct albums.id, albums.album_key, albums.library_id
-            from library.local_track_files files join library.local_tracks tracks on tracks.id=files.track_id
-            join library.local_albums albums on albums.id=tracks.album_id
-            where files.private_path=any(%s::text[])""", (second_half,)).fetchone()
-        metadata = {"source_family": "runtime_cover_lookup_notifications_adapter", "track_paths": second_half,
-                    "notification_order_at": "2026-01-01T00:00:00Z",
-                    "source_payload": {"track_paths": second_half, "album_payload": {
-                        "id": half["id"], "key": half["album_key"], "name": "Ремиксы2", "track_paths": second_half}}}
-        connection.execute("""insert into ops.cover_lookup_tasks (library_id,task_key,status,album_key,metadata)
-            values(%s,'half-card','completed',%s,%s)""", (half["library_id"], half["album_key"], Jsonb(metadata)))
-        connection.commit()
-
-    adapter = CoverLookupTasksPostgresAdapter(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": fixture.runtime_url}, connect=isolatedPostgres._connect)
-
-    def drawer():
-        page = adapter.load_notification_summary_page(limit=50, cursor=None, active_only=False)
-        return [item["id"] for item in page["items"]], page["counts"]["total_count"]
-
-    def card():
-        with isolatedPostgres._connect(fixture.setup_url) as connection:
-            return connection.execute(
-                "select album_key, metadata from ops.cover_lookup_tasks where task_key='half-card'").fetchone()
-
-    assert drawer() == (["half-card"], 1) and adapter.load_notification("half-card")
-    saved = card()
+    _seed_card(fixture, "half-card", second_half, "Ремиксы2")
+    adapter = _card_adapter(fixture)
 
     _save_album_edit(fixture, entries, second_half, "Ремиксы")
     _refresh_after_save(fixture, "merge back")
 
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        merged_id = connection.execute("""select distinct tracks.album_id from library.local_track_files files
-            join library.local_tracks tracks on tracks.id=files.track_id where files.private_path=any(%s::text[])""",
-            (sorted(entries),)).fetchall()
-    assert len(merged_id) == 1 and merged_id[0]["album_id"] != half["id"]
-    assert card() == saved, "the card moved onto the album its songs joined"
-    assert drawer() == ([], 0), "a card of an album that holds no songs is listed or counted"
-    assert adapter.load_notification("half-card") is None, "the card can still be opened by its id"
+    merged_id = _album_ids_of(fixture, sorted(entries))
+    card = _card(fixture, "half-card")["metadata"]
+    assert len(merged_id) == 1
+    assert card["source_payload"]["album_payload"]["id"] == merged_id[0]
+    assert card["source_payload"]["album_payload"]["name"] == "Ремиксы"
+    assert sorted(card["track_paths"]) == sorted(entries)
+    assert sorted(card["source_payload"]["track_paths"]) == sorted(entries)
+    assert sorted(card["source_payload"]["album_payload"]["track_paths"]) == sorted(entries)
+    assert card["source_payload"]["album_payload"]["track_count"] == len(entries)
+    assert _drawer(adapter) == (["half-card"], 1) and adapter.load_notification("half-card")
 
-    _save_album_edit(fixture, entries, second_half, "Ремиксы2")
-    _refresh_after_save(fixture, "split again")
 
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        again = connection.execute("""select distinct tracks.album_id from library.local_track_files files
-            join library.local_tracks tracks on tracks.id=files.track_id where files.private_path=any(%s::text[])""",
-            (second_half,)).fetchall()
-    assert [row["album_id"] for row in again] == [half["id"]], "the songs did not return to their own album"
-    assert card() == saved
-    assert drawer() == (["half-card"], 1), "the card is not shown again with its songs back"
-    assert adapter.load_notification("half-card"), "the card cannot be opened with its songs back"
+def test_live_postgres_a_card_waits_with_its_album_while_its_songs_are_on_another_and_shows_again_on_their_return(
+        watcher_repair_inventory, monkeypatch):
+    """A card searched on an album stays with it when its songs are renamed onto another album that never held
+    them: the album's row is kept, empty, and the card with it. While the row holds no songs the drawer neither
+    lists nor counts the card, and the album that took the songs gets none of it; when the songs are renamed
+    back the card is there again, as it was."""
+    fixture = watcher_repair_inventory
+    _entries, other, _scheduled = _seed_split_merge_album(fixture, monkeypatch)
+    own = _seed_card(fixture, "own-card", list(other), "Другой")
+    adapter = _card_adapter(fixture)
+    assert _drawer(adapter) == (["own-card"], 1) and adapter.load_notification("own-card")
+    saved = _card(fixture, "own-card")
+
+    _save_album_edit(fixture, other, list(other), "Ремиксы")
+    _refresh_after_save(fixture, "join")
+
+    assert _album_ids_of(fixture, list(other)) != [own["id"]]
+    assert _card(fixture, "own-card") == saved, "the card moved onto the album its songs joined"
+    assert _drawer(adapter) == ([], 0), "a card of an album that holds no songs is listed or counted"
+    assert adapter.load_notification("own-card") is None, "the card can still be opened by its id"
+
+    _save_album_edit(fixture, other, list(other), "Другой")
+    _refresh_after_save(fixture, "back")
+
+    assert _album_ids_of(fixture, list(other)) == [own["id"]], "the songs did not return to their own album"
+    assert _card(fixture, "own-card") == saved
+    assert _drawer(adapter) == (["own-card"], 1), "the card is not shown again with its songs back"
+    assert adapter.load_notification("own-card"), "the card cannot be opened with its songs back"
 
 
 def test_live_postgres_stale_structural_mark_recovers_on_next_refresh(watcher_repair_inventory, monkeypatch):

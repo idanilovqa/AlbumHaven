@@ -61,23 +61,32 @@ def _no_refresh_after_the_test(monkeypatch):
 @pytest.fixture
 def new_library(watcher_repair_inventory):  # noqa: F811
     """A library with folders configured and nothing scanned, as its first start leaves it."""
+    _prepare_as_start_up_does(watcher_repair_inventory.config)
+    return watcher_repair_inventory
+
+
+def _prepare_as_start_up_does(config):
+    """Start-up publishes an empty library's relations and gallery: a first scan's batches then keep both current."""
+    from music_app.services.gallery_projection_postgres import (
+        ensure_gallery_projection_ready, root_gallery_header_missing,
+    )
     from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
-    assert ensure_relation_projection_ready(watcher_repair_inventory.config)["ready"]
-    return watcher_repair_inventory
+    assert ensure_relation_projection_ready(config)["ready"]
+    ensure_gallery_projection_ready(config)
+    assert not root_gallery_header_missing(config)
 
 
 def _start_over(fixture):
     from music_app.services import postgres_connections
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
-    from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
     isolatedPostgres.quiesce_background_executors()
     postgres_connections.close_pools()
     isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
     PostgresLibraryRootSettingsStore(fixture.config).save_settings({
         "main_library_roots": [fixture.roots[0]], "hoarding_library_roots": [fixture.roots[1]], "new_arrivals_roots": []})
-    assert ensure_relation_projection_ready(fixture.config)["ready"]
+    _prepare_as_start_up_does(fixture.config)
 
 
 def _scan(fixture, entries, *, previous=None, changed=None, meanwhile=lambda: None, sheets=None):
@@ -225,6 +234,28 @@ def test_live_a_first_scan_leaves_what_its_whole_publication_left(new_library, m
     assert _differences(short, whole) == {}
     assert len([1 for kind, _name in short if kind == "song"]) == len(entries)
     assert _in_any_order(memory["short"]) == _in_any_order(memory["whole"]), "the running app knows the same relations"
+
+
+def test_live_a_first_scan_builds_the_gallery_start_up_did_not(watcher_repair_inventory, monkeypatch):  # noqa: F811
+    """Start-up's gallery preparation failed or was skipped. The first page would wait for it until the next start."""
+    from music_app.services.gallery_projection_postgres import root_gallery_header_missing
+    from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
+
+    fixture = watcher_repair_inventory
+    assert ensure_relation_projection_ready(fixture.config)["ready"]
+    assert root_gallery_header_missing(fixture.config)
+    monkeypatch.setitem(globals(), "_finish_live_reconciliation", lambda _config: None)  # only what the scan leaves
+
+    _first_scan(fixture, {
+        song["path"]: song for song in (_song(fixture, f"Artist A/Plain/{number:02d}.flac", album_artist="Artist A",
+                                              artist="Artist A", album="Plain", track_number=number)
+                                        for number in (1, 2))})
+
+    assert not root_gallery_header_missing(fixture.config)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        shown = connection.execute("select distinct album_key from library.gallery_membership_entries").fetchall()
+        waiting = connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"]
+    assert ([row["album_key"] for row in shown], waiting) == (["artist a::plain"], 0)
 
 
 def test_live_a_first_scans_cue_sheet_is_stored_as_its_whole_publication_stored_it(new_library, monkeypatch):

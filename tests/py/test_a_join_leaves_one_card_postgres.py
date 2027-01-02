@@ -76,3 +76,69 @@ def test_live_joining_two_albums_leaves_one_card_before_any_background_work(libr
     assert [artist for artist, _count in at_once.pop("tree")] == ["Owner"]
     settled.pop("tree")
     assert at_once == settled, "a reload right after the save shows other cards than after the background work"
+
+
+def _kept_without_songs(fixture):
+    return [row["title"] for row in _rows(fixture, """
+        select albums.title from library.local_albums_without_songs kept
+        join library.local_albums albums
+          on albums.library_id = kept.library_id and albums.album_key = kept.album_key
+        order by albums.title""")]
+
+
+def _joined(fixture, monkeypatch):
+    """The saved album renamed onto another that holds a song, and the background work of that save done: its row
+    is kept without songs and no page shows its card."""
+    target = fixture.entry(f"Owner/{TARGET}/01.flac", album=TARGET)
+    fixture.seed(*fixture.tracks, target)
+    owners = _hold_background_owners(monkeypatch)
+    _rename(fixture, TARGET)
+    assert _kept_without_songs(fixture) == [ALBUM]
+    assert _shown(fixture)["gallery"] == [TARGET], "the card is gone with the save"
+    owners.run_owners()
+    assert _kept_without_songs(fixture) == [ALBUM], "a publication of an album without songs keeps the row"
+    assert _shown(fixture)["gallery"] == [TARGET]
+    return target, owners
+
+
+def _assert_shown_again(fixture):
+    assert _kept_without_songs(fixture) == [], "the album holds songs: the publication forgot it was kept"
+    shown = _shown(fixture)
+    assert shown["gallery"] == shown["artist"] == sorted([ALBUM, TARGET]), shown
+
+
+def test_live_an_album_renamed_back_from_a_join_is_shown_again_by_the_saves_publication(library, monkeypatch):
+    fixture = library
+    _target, owners = _joined(fixture, monkeypatch)
+
+    _rename(fixture, ALBUM)
+    owners.run_owners()
+
+    _assert_shown_again(fixture)
+
+
+def test_live_a_new_file_of_an_album_kept_without_songs_shows_the_album_again(library, monkeypatch):
+    """A watcher pass finds a file tagged with the kept album: the album holds a song and its card is back."""
+    from tests.py.test_isolated_postgres_live import _finish_live_reconciliation
+
+    fixture = library
+    _target, owners = _joined(fixture, monkeypatch)
+    found = fixture.entry(f"Owner/{ALBUM}/04.flac", album=ALBUM)
+
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={found["path"]: found})
+    owners.run_owners()
+    _finish_live_reconciliation(fixture.config)
+
+    _assert_shown_again(fixture)
+
+
+def test_live_a_full_scan_that_finds_a_file_of_an_album_kept_without_songs_shows_the_album_again(
+        library, monkeypatch):
+    fixture = library
+    target, _owners = _joined(fixture, monkeypatch)
+    found = fixture.entry(f"Owner/{ALBUM}/04.flac", album=ALBUM)
+
+    fixture.seed(*fixture.tracks, target, found)
+
+    _assert_shown_again(fixture)

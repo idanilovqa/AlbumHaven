@@ -48,7 +48,7 @@ from music_app.services.library_scan_job import (
 )
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services import ignored_repair_intents, problematic_index
-from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+from music_app.services.gallery_projection_postgres import GalleryPublicationConflict, queue_journaled_relation_drain
 from music_app.services.library_browse_postgres import (
     invalidate_postgres_utility_projection_cache,
     refresh_postgres_utility_projections_after_edit,
@@ -1222,6 +1222,14 @@ def ensure_runtime_relation_projection_ready(
         if owner is not None:
             owner.request()
         raise
+    except GalleryPublicationConflict as conflict:
+        # Another writer changed the library during the replay; the journal keeps the albums. The replay owner
+        # publishes them in batches and runs readiness again. No failure: the status shows no error.
+        library_state["relation_projection_rebuild_reason"] = "reconciliation_required"
+        owner = getattr(app, "relation_reconciliation", None)
+        if owner is not None:
+            owner.request()
+        raise RelationReconciliationRequired(str(conflict)) from conflict
     except Exception as exc:
         library_state["last_error"] = str(exc)
         # Kept apart from last_error, which a scan clears: the start-up retry names this cause (U6.3a).

@@ -125,7 +125,9 @@ class RelationReconciliationOwner:
         return True
 
     def _run(self) -> None:
-        from music_app.services.relation_projection_postgres import RelationInitializationRequired
+        from music_app.services.relation_projection_postgres import (
+            RelationInitializationRequired, RelationReconciliationRequired,
+        )
 
         attempt = 0
         while not self._stop.is_set():
@@ -156,8 +158,18 @@ class RelationReconciliationOwner:
             self._logger.info("Relation reconciliation replayed the journaled albums; tag edits may resume.")
             if self._needs_recovery_entry:
                 self._record("recovered", "")
-            if not self._stop.is_set():
+            if self._stop.is_set():
+                return
+            try:
                 self._reconciled()
+            except RelationReconciliationRequired as refusal:
+                # The library changed again while readiness ran. It cannot start this running owner, so go on here.
+                wait = self._backoff[min(attempt, len(self._backoff) - 1)]
+                attempt += 1
+                self._logger.warning("Relation readiness needs another replay in %.0f s: %s", wait, refusal)
+                if self._stop.wait(wait):
+                    return
+                continue
             return
 
     def _record(self, event: str, message: str) -> None:

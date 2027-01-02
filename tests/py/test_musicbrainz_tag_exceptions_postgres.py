@@ -59,6 +59,31 @@ def test_a_confirmed_edit_leaves_data_correction_until_its_exception_is_removed(
     assert _rows(repository, "rel-cedar")[1][-1] == "pending"
 
 
+def test_an_album_title_typed_and_kept_waits_in_the_queue_and_its_approval_removes_the_exception(monkeypatch):
+    url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    _sql(url, "update library.local_albums set title = 'amber cedar' where album_key = 'rel-cedar'")
+    repository.refresh(observed_at=NOW)
+    title = ("album", "amber cedar", "Amber Cedar", "case")
+    assert (*title, "auto", "applied") in _rows(repository, "rel-cedar"), "capitals alone apply by themselves"
+
+    _sql(url, "insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id,"
+              " user_value, musicbrainz_value, release_mbid, origin, created_at)"
+              " select library_id, album_key, 'album', null, 'amber cedar', 'Amber Cedar', %s, 'confirmed_edit', %s"
+              " from library.local_albums where album_key = 'rel-cedar'", (RELEASE, NOW))
+    assert repository.refresh(observed_at=NOW) == 1, "the new exception marks its album"
+    assert (*title, "review", "pending") in _rows(repository, "rel-cedar"), "suggested, and never applied by itself"
+    listed = [row for album in service.edits_queue_page(section="review", kind="case", after=None, limit=50)["albums"]
+              for row in album["rows"] if row["field"] == "album"]
+    assert [row["by_hand"] for row in listed] == [True], "the waiting row says it was typed by hand"
+
+    assert decide_album(service, "approve", "rel-cedar", "review") >= 1
+    assert _sql(url, "select count(*) as n from library.local_album_tag_exceptions where field = 'album'")[0]["n"] == 0, \
+        "the approval takes the place of the kept title"
+    repository.refresh(observed_at=NOW)
+    assert next(row for row in _rows(repository, "rel-cedar") if row[0] == "album")[-1] in ("approved", "applied")
+
+
 def test_an_exception_for_another_musicbrainz_value_covers_nothing(monkeypatch):
     url, repository, _ids = _corrections(monkeypatch)
     _except(url, origin="confirmed_edit", field="artist", track_key="rel-cedar-2",

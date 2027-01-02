@@ -2282,7 +2282,25 @@ def test_a_title_and_its_edition_are_one_change():
     dropped, moved = ("album", 0, 0, title, "Quiet Harbour"), ("edition", 0, 0, "", "Deluxe Edition")
     for change in (dropped, moved):
         assert _edited(title, exceptions={change: "removed"}) == _moved(title, "Deluxe Edition", mode="review")
-        assert _edited(title, exceptions={change: "confirmed_edit"}) == [], "the user's own title or tag stays, whole"
+    assert _edited(title, exceptions={moved: "confirmed_edit"}) == [], "the user's own edition tag stays, whole"
+
+
+def test_an_album_title_typed_and_kept_against_the_match_is_suggested_and_never_applied_by_itself():
+    title = "Quiet Harbour (Deluxe Edition)"
+    kept = {("album", 0, 0, title, "Quiet Harbour"): "confirmed_edit"}
+    assert _edited(title, exceptions=kept) == _moved(title, "Deluxe Edition", mode="review")
+    # Whatever the match offered when the title was kept, and a change of capitals alone too.
+    assert _edited("quiet harbour") == [("album", "quiet harbour", "Quiet Harbour", "auto")]
+    assert _edited("quiet harbour", exceptions={("album", 0, 0, "quiet harbour", "An Older Offer"): "confirmed_edit"}) \
+        == [("album", "quiet harbour", "Quiet Harbour", "review")]
+    album = _album(["Amber", "Cedar"], ["Amber", "Cedar"], pairing=ORDER_EXACT, certain_match=True,
+                   title="quiet harbour", release_title="Quiet Harbour", release_group_title="Quiet Harbour",
+                   exceptions={("album", 0, 0, "quiet harbour", "Quiet Harbour"): "confirmed_edit"})
+    [row] = [row for row in compare_album(album)["rows"] if row["field"] == "album"]
+    assert row["after_undo"] is True and not row.get("pair_proven"), "the typed title stays the one shown"
+    # Another title than the kept one is an ordinary suggestion again.
+    assert _edited("quiet harbour", exceptions={("album", 0, 0, "Another Name", "Quiet Harbour"): "confirmed_edit"}) \
+        == [("album", "quiet harbour", "Quiet Harbour", "auto")]
 
 
 def test_a_cue_sheets_album_loses_the_edition_from_its_shown_title_only():

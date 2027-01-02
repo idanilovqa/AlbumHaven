@@ -1972,6 +1972,13 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
                                       'to_write', listed.state in ('approved', 'applied') and not listed.shown_only
                                                   and (listed.chosen or {_WRITES_AUTOMATIC_SQL}),
                                       'shown_only', listed.shown_only,
+                                      -- An album title typed and kept against the match: the row says so while it waits.
+                                      'by_hand', listed.field = 'album' and listed.state = 'pending' and exists (
+                                        select 1 from library.local_album_tag_exceptions typed
+                                        where typed.library_id = listed.library_id and typed.album_key = listed.album_key
+                                          and typed.field = 'album' and typed.local_track_id is null
+                                          and typed.origin = 'confirmed_edit'
+                                          and typed.user_value = listed.current_value),
                                       'old_files', listed.old_files, 'extra', listed.extra,
                                       'reason', case when listed.state in ('approved', 'applied')
                                                 then coalesce(removal.reason, {_failure_sql("listed")})
@@ -2318,6 +2325,20 @@ _JOIN_BONUS_DISCS_AGAIN_SQL = _active_library_cte() + """
       and kept.album_key = picked.current_value and kept.field = 'bonus_disc'
       and kept.user_value = picked.album_key and kept.musicbrainz_value = picked.proposed_value
       and kept.origin = 'removed_correction';
+"""
+# An approved album title that the user had typed and kept against the match (musicbrainz_correction_kinds.
+# renamed_by_hand): the approval takes the place of that choice, so its exception goes. By the exception's key.
+_DROP_TYPED_TITLES_SQL = _active_library_cte() + """
+    delete from library.local_album_tag_exceptions kept
+    using active_library,
+          jsonb_to_recordset(%(rows)s::jsonb) as picked(album_key text, field text, current_value text, proposed_value text)
+    where picked.field = 'album' and kept.library_id = active_library.library_id
+      and kept.album_key = picked.album_key and kept.field = 'album' and kept.local_track_id is null
+      and kept.user_value = picked.current_value and kept.origin = 'confirmed_edit'
+      and exists (select 1 from library.local_album_musicbrainz_correction_decisions approved
+                  where approved.library_id = kept.library_id and approved.album_key = kept.album_key
+                    and approved.field = 'album' and approved.current_value = picked.current_value
+                    and approved.proposed_value = picked.proposed_value and approved.decision = 'approved');
 """
 # The key now of the album a write's songs are in, by the key it had then: a written title gives it another one.
 _WRITTEN_ALBUM_KEYS_SQL = """
@@ -3542,6 +3563,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                     connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
                 if decided and decision == "redo" and any(row["field"] == "bonus_disc" for row in rows):
                     connection.execute(_JOIN_BONUS_DISCS_AGAIN_SQL, {"rows": params["rows"]})
+                if decided and decision == "approved" and any(row["field"] == "album" for row in rows):
+                    connection.execute(_DROP_TYPED_TITLES_SQL, {"rows": params["rows"]})
                 # A queue Undo or Redo is told in Log History, an entry an album, with the decision it records.
                 changes = (_json(result.get("changes")) or []) if decision in ("undone", "redo") else []
                 if changes and library_id is not None:

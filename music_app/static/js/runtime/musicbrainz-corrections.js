@@ -716,10 +716,12 @@ const EDITS_QUEUE_TABLE = {
 
 // A broken file that stayed after its approval says why beside its change, and keeps waiting.
 // So does a folder whose files were not moved, and a loose track's tag that was not written.
+// An album title the user typed and kept against the match says, while it waits, that only an approval applies it.
+const EDITS_QUEUE_BY_HAND_TEXT = 'Renamed by hand: applied only when approved';
 function withStayedReasonHtml(row, change) {
-  return row.reason
-    ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: row.reason })}</span>`
-    : change;
+  const told = row.reason ? { severity: 'warning', message: row.reason }
+    : row.by_hand ? { severity: 'info', message: EDITS_QUEUE_BY_HAND_TEXT } : null;
+  return told ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml(told)}</span>` : change;
 }
 
 // An album in one file: its one file becomes the release's tracks (CUE sheet) or files (split).
@@ -891,7 +893,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
               : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
-              : row.kind === 'loose_track' ? withStayedReasonHtml(row, buildEditsQueueValuesHtml(row))
+              : row.kind === 'loose_track' || row.by_hand ? withStayedReasonHtml(row, buildEditsQueueValuesHtml(row))
               : buildEditsQueueValuesHtml(row);
   // The user's own Edit Tags save says so after its change, and so does a change found by the songs' sound.
   const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)

@@ -13414,9 +13414,14 @@ def test_index_evaluators_keep_no_session_state_on_a_pool_lease(monkeypatch, ent
     maintenance worker keeps its session lock on a connection of its own, never on a lease."""
     from contextlib import nullcontext
 
+    from psycopg.pq import TransactionStatus
+
     from music_app.services import problematic_index
 
     class Connection:
+        closed = False
+        info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
+
         def __init__(self, autocommit):
             self.autocommit = autocommit
             self.statements = []
@@ -13426,6 +13431,9 @@ def test_index_evaluators_keep_no_session_state_on_a_pool_lease(monkeypatch, ent
 
         def __exit__(self, *exc):
             return False
+
+        def close(self):
+            self.closed = True
 
         def transaction(self):
             return nullcontext()

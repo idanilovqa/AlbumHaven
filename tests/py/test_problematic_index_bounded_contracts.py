@@ -1,4 +1,4 @@
-"""Problematic Files maintenance holds one connection of its own for a whole pass (6.5, BI-05 on _maintain).
+"""Problematic Files maintenance holds one connection of its own for its passes (6.5, BI-05 on _maintain).
 
 The batch loops hand that connection to every reader. A reader whose connection argument were dropped would
 lease the browse pool (or open a connection) per batch: the contract counts both, at two library sizes.
@@ -119,7 +119,7 @@ def test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_sta
 
 
 def _measure_passes(fixture, monkeypatch, interaction, run_pass):
-    from music_app.services import problematic_index
+    from music_app.services import postgres_connections, problematic_index
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     counted = _counted_maintenance(fixture, monkeypatch)
@@ -134,6 +134,7 @@ def _measure_passes(fixture, monkeypatch, interaction, run_pass):
             connection.execute("delete from library.problematic_index_state")
         repository = PostgresLibraryBrowseRepository(fixture.config)
         measured = OperationCounts()
+        postgres_connections.close_pools()  # the other size's kept connection
         # The backfill pass (no index yet), then a pass draining a mark on every album.
         for setup in (None, "select library.mark_problematic_album_dirty(library_id, id) from library.local_albums"):
             if setup:
@@ -142,8 +143,9 @@ def _measure_passes(fixture, monkeypatch, interaction, run_pass):
             _start_pass(counted)
             run_pass(repository)
             assert problematic_index._RETRY_NOT_BEFORE.get(repository._database_url) is None, "the pass failed"
-            assert [getattr(own, "_database_url", None) for own in counted.own] == [repository._database_url], (
-                f"one connection of its own per pass, opened {len(counted.own)}")
+            # The first pass opens the one connection of its own; the next one finds it still open.
+            assert [getattr(own, "_database_url", None) for own in counted.own] == (
+                [] if setup else [repository._database_url]), f"opened {len(counted.own)}"
             assert len(counted.batches) >= albums // BATCH, counted.batches
             measured.pool_leases += counted.counts.pool_leases
             # Per batch, not per pass: the most statements any one batch ran.

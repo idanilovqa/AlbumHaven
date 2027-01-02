@@ -4,8 +4,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from psycopg.pq import TransactionStatus
 
-from music_app.services import problematic_index
+from music_app.services import postgres_connections, problematic_index
 
 
 def _failing_repository(database_url):
@@ -99,6 +100,8 @@ def test_an_inline_refresh_drains_albums_and_loose_groups_on_leases_of_their_own
 class _WorkerConnection:
     """The worker's own connection: records its statements and whether it was closed."""
 
+    info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
+
     def __init__(self, acquired):
         self.acquired, self.statements, self.closed = acquired, [], False
 
@@ -106,8 +109,11 @@ class _WorkerConnection:
         return self
 
     def __exit__(self, *_failure):
-        self.closed = True
+        self.close()
         return False
+
+    def close(self):
+        self.closed = True
 
     def execute(self, sql, _params=None):
         self.statements.append(sql)
@@ -123,7 +129,8 @@ def test_the_evaluation_lock_lives_on_the_workers_own_connection_and_is_released
     """BI-15 (6.5, hosted run 45209596512): the evaluation lock is a session advisory lock, so the function
     that takes it opens the connection nobody borrows next itself; a helper taking it on whatever connection
     a caller passes cannot prove that. Maintenance and the deploy step unlock whether their pass ends or
-    raises, and close the connection."""
+    raises. The deploy step closes the connection, which also ends its second lock; maintenance keeps it for
+    its next pass unless this one failed, until the pools close."""
     connections = []
 
     def worker_connection(_repository):
@@ -153,7 +160,10 @@ def test_the_evaluation_lock_lives_on_the_workers_own_connection_and_is_released
     else:
         problematic_index.prepare_for_serving(repository)
 
-    assert len(connections) == 1 and connections[0].closed
+    assert len(connections) == 1
+    assert connections[0].closed is (caller == "deploy step" or (acquired and pass_fails))
+    postgres_connections.close_pools()
+    assert connections[0].closed
     unlocks = [sql for sql in connections[0].statements if "pg_advisory_unlock" in sql]
     assert unlocks == (["select pg_advisory_unlock(%s, %s::integer)"] if acquired else [])
 

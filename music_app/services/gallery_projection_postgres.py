@@ -12,7 +12,7 @@ from threading import Lock
 from psycopg.types.json import Jsonb
 
 from music_app.services import foreground_requests
-from music_app.services.empty_local_album_retirement import forget_albums_holding_songs_again
+from music_app.services.empty_local_album_retirement import HOLD_SONGS_AGAIN_CTE
 from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
 from music_app.services.keyset_pages import pages_by_key
 from music_app.services.library_roots import library_category_slugs
@@ -234,8 +234,6 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
         targets = [(header, expected, dict(header["view_state"])) for header, expected in targets]
         if not targets:
             return []
-        # Before anything is read to publish: an album of this batch that holds a song again is shown again.
-        forget_albums_holding_songs_again(connection, album_ids)
         # Every candidate row once, unfiltered by category; each header's visible albums then come from the
         # same visibility predicate the membership query applies, with that header's category set.
         rows = connection.execute(
@@ -284,8 +282,9 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
         # A publication's change log rides in it (gallery_membership_catch_up.CHANGE_LOG_CTES).
         from music_app.services.gallery_membership_catch_up import CHANGE_LOG_CTES
 
-        log_sql = f"with {CHANGE_LOG_CTES}" if change_log is not None else ""
-        published = connection.execute(log_sql + """
+        # An album of this batch that holds a song again is shown again: its kept row goes in the same statement.
+        log_sql = f", {CHANGE_LOG_CTES}" if change_log is not None else ""
+        published = connection.execute(f"with {HOLD_SONGS_AGAIN_CTE}{log_sql}" + """
             select patches.scope_key, library.patch_gallery_membership(
                 %(library_id)s, patches.scope_key, patches.expected_generation, %(generation)s,
                 %(builder_version)s, patches.revision, patches.view_state, %(affected_album_keys)s,
@@ -294,7 +293,8 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
             from jsonb_to_recordset(%(patches)s) as patches(
               scope_key text, expected_generation bigint, revision text, view_state jsonb, rows jsonb)
         """, {**context, "builder_version": BUILDER_VERSION, "affected_album_keys": keys,
-              "patches": Jsonb(patches), **{key: value for key, value in (change_log or {}).items()
+              "held_again_album_ids": album_ids, "patches": Jsonb(patches),
+              **{key: value for key, value in (change_log or {}).items()
                                             if key.startswith("change_log_")}}).fetchall()
         if change_log is not None:
             change_log["written"] = True
@@ -401,7 +401,6 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     from music_app.services import library_browse_postgres as browse
     from music_app.services.relation_projection_postgres import json_by_item
 
-    forget_albums_holding_songs_again(connection)
     missing_rows = repository._load_missing_album_rows(connection=connection)
     differing = []
     for header in headers:
@@ -417,10 +416,12 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
         recounted = {row["album_key"] for row in desired if row["artist_id"] in uncounted}
 
         def patch(expected, album_keys, rows):
-            published = _first(connection.execute("""select library.patch_gallery_membership(
+            # Every album that holds a song again is shown again: its kept row goes in the same statement.
+            published = _first(connection.execute(f"with {HOLD_SONGS_AGAIN_CTE}" + """
+                select library.patch_gallery_membership(
                 %(library_id)s,%(scope_key)s,%(expected)s,%(generation)s,%(builder)s,
                 %(revision)s,%(view_state)s,%(keys)s,%(rows)s) as published""", {
-                **context, "scope_key": header["scope_key"], "expected": expected,
+                **context, "held_again_album_ids": None, "scope_key": header["scope_key"], "expected": expected,
                 "builder": BUILDER_VERSION, "revision": snapshot["revision"], "view_state": Jsonb(state),
                 "keys": sorted(album_keys), "rows": Jsonb(rows, dumps=json_by_item),
             }))
@@ -984,16 +985,16 @@ def _servable_previous_scope_keys():
 def _publish_gallery_projection_on_connection(
     connection, context, view_state, snapshot,
 ):
-    # A publication of the whole library: every album that holds a song again is shown again.
-    forget_albums_holding_songs_again(connection)
+    # A publication of the whole library: every album that holds a song again is shown again, its kept row going
+    # in the statement that publishes.
     if context.get("incremental_membership"):
         state = {key: view_state.get(key) for key in ("gallery_scope", "visible_library_categories")}
-        row = _first(connection.execute("""
+        row = _first(connection.execute(f"with {HOLD_SONGS_AGAIN_CTE}" + """
             select library.patch_gallery_membership(
                 %(library_id)s, %(scope_key)s, %(generation)s, %(generation)s,
                 %(builder_version)s, %(revision)s, %(view_state)s, null, %(rows)s
             ) as published
-        """, {**context, "scope_key": gallery_projection_scope_key(view_state),
+        """, {**context, "held_again_album_ids": None, "scope_key": gallery_projection_scope_key(view_state),
                 "builder_version": BUILDER_VERSION, "revision": snapshot["revision"],
                 "view_state": Jsonb(state), "rows": Jsonb(membership_rows(snapshot))}))
         if not (row and row.get("published")):
@@ -1013,12 +1014,12 @@ def _publish_gallery_projection_on_connection(
         """, {"library_id": context["library_id"], "builder_version": BUILDER_VERSION,
               **_servable_previous_scope_keys()})
         return True
-    row = _first(connection.execute("""
+    row = _first(connection.execute(f"with {HOLD_SONGS_AGAIN_CTE}" + """
         select library.replace_gallery_projection(
             %(library_id)s, %(scope_key)s, %(generation)s, %(builder_version)s,
             %(revision)s, %(sidebar)s, %(album_count)s, %(occurrences)s
         ) as published
-    """, {**context, "scope_key": gallery_projection_scope_key(view_state),
+    """, {**context, "held_again_album_ids": None, "scope_key": gallery_projection_scope_key(view_state),
           "builder_version": BUILDER_VERSION, "revision": snapshot["revision"],
           "sidebar": Jsonb(snapshot["sidebar"]), "album_count": snapshot["album_count"],
           "occurrences": Jsonb(projection_occurrences(snapshot))}))

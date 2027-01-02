@@ -132,20 +132,19 @@ KEPT_WITHOUT_SONGS_SQL = f"""exists (
       select 1 from {_WITHOUT_SONGS} as without_songs
       where without_songs.library_id = {{library_id}} and without_songs.album_key = {{album_key}})"""
 # The albums that hold a song again are no longer kept without songs: those given, or every such album.
-_HOLD_SONGS_AGAIN_SQL = f"""delete from {_WITHOUT_SONGS} as without_songs
-    using library.local_albums as album
-    where album.library_id = without_songs.library_id and album.album_key = without_songs.album_key
-      and (%(album_ids)s::bigint[] is null or album.id = any(%(album_ids)s::bigint[]))
-      and exists (select 1 from library.local_tracks as song where song.album_id = album.id)"""
-
-
-def forget_albums_holding_songs_again(connection: Any, album_ids: Iterable[int] | None = None) -> None:
-    """The gallery publication's first step, before it reads what to publish: an album of its batch that holds a
-    song again is no longer kept without songs. ``album_ids``: the batch; None: a publication of the whole
-    library. The only place such a row is deleted, beside its album's own deletion."""
-    ids = None if album_ids is None else sorted({int(album_id) for album_id in album_ids})
-    if ids is None or ids:
-        connection.execute(_HOLD_SONGS_AGAIN_SQL, {"album_ids": ids})
+# A part of the statement that writes a gallery publication (the name of a CTE and its body, to stand after
+# "with"): an album that holds a song again is no longer kept without songs. %(held_again_album_ids)s: the
+# publication's albums; null: a publication of the whole library. The only place such a row is deleted, beside
+# its album's own deletion. It starts from the kept rows and looks up each one's album by its key, so it reads
+# nothing while no album is kept; the album is looked up per kept row (offset 0), never joined as a set.
+HOLD_SONGS_AGAIN_CTE = f"""held_again as (
+      delete from {_WITHOUT_SONGS} as without_songs
+      where exists (
+        select 1 from library.local_albums as album
+        where album.library_id = without_songs.library_id and album.album_key = without_songs.album_key
+          and (%(held_again_album_ids)s::bigint[] is null or album.id = any(%(held_again_album_ids)s::bigint[]))
+          and exists (select 1 from library.local_tracks as song where song.album_id = album.id)
+        offset 0))"""
 # True when the row (alias `album`) is kept for songs that joined another album and are still on it.
 WAITS_FOR_SONGS_SQL = f"""exists (
       select 1 from {_SONG_RETURNS} as awaited

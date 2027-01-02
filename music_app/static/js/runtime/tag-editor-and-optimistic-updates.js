@@ -3555,22 +3555,26 @@ function shownAlbumTrackPlace(track) {
 // Another copy of the album lists its own files, which the album's rows do not name. Each such file takes the row
 // of the album's own song at its place with its title (the same song in another file), so a copy shows what the
 // album shows for it: a cover's original band, guests, a corrected title. One pass over the album's songs and one
-// over the copy's; a file whose song the album lacks stays without a row.
+// over the copy's; a file whose song the album lacks stays without a row. Returns the corrected title of each such
+// file, by its path: that one the album's song carries itself, not its row.
 function addCopyTrackRows(trackRowByPath, tracks, album) {
   const pathOf = (track) => String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
-  if (!trackRowByPath.size || tracks.every((track) => trackRowByPath.has(pathOf(track)))) return;
+  const correctedTitles = new Map();
+  if (!trackRowByPath.size || tracks.every((track) => trackRowByPath.has(pathOf(track)))) return correctedTitles;
   const songOf = (track) => [getPositiveAlbumTrackSortNumber(track?.disc_number) || 1,
     getPositiveAlbumTrackSortNumber(track?.track_number) || 0, String(track?.title || '').trim().toLocaleLowerCase()].join('\u0000');
   const rowBySong = new Map();
   for (const own of Array.isArray(album?.tracks) ? album.tracks : []) {
     const row = trackRowByPath.get(pathOf(own));
-    if (row && !rowBySong.has(songOf(own))) rowBySong.set(songOf(own), row);
+    if (row && !rowBySong.has(songOf(own))) rowBySong.set(songOf(own), [row, own.display_title]);
   }
   for (const track of tracks) {
     const path = pathOf(track);
-    const row = path && !trackRowByPath.has(path) ? rowBySong.get(songOf(track)) : null;
+    const [row, correctedTitle] = (path && !trackRowByPath.has(path) && rowBySong.get(songOf(track))) || [];
     if (row) trackRowByPath.set(path, row);
+    if (row && correctedTitle) correctedTitles.set(path, correctedTitle);
   }
+  return correctedTitles;
 }
 
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
@@ -3586,7 +3590,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       })
       .filter(Boolean)
   );
-  addCopyTrackRows(trackRowByPath, Array.isArray(tracks) ? tracks : [], album);
+  const copyCorrectedTitles = addCopyTrackRows(trackRowByPath, Array.isArray(tracks) ? tracks : [], album);
 
   const query = String(state.view?.query || '').trim().toLocaleLowerCase();
   const albumPreference = album?.album_preference || {};
@@ -3629,7 +3633,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const trackValue = track.continuedNumber || getAlbumTrackDisplayNumber(track, index);
       const trackRow = trackRowByPath.get(trackPath) || null;
       // An applied MusicBrainz data correction (S4) shows in place of the tag; the tag stays.
-      const displayTitle = String(track.display_title || trackRow?.title || track.title || '').trim();
+      const displayTitle = String(track.display_title || copyCorrectedTitles.get(trackPath) || trackRow?.title
+        || track.title || '').trim();
       // The shown title's Latin form (S7): a corrected title has its own; the tag's shows beside the tag title alone.
       const latinForm = displayTitle === String(trackRow?.title || '').trim()
         ? { text: trackRow?.title_transliteration, language: trackRow?.title_transliteration_language }

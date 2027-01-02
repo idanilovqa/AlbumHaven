@@ -77345,6 +77345,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "a card name too long for its card wraps by whole words, never one letter alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-card-name-wraps-by-words"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
     "case": "stacked_bar shows source labels beside the album type",
     "profile": null,

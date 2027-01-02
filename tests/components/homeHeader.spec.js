@@ -334,6 +334,35 @@ test('a shop edition offers its album page only where there is one', async ({ pa
   await expect(open).toHaveCount(1);
 });
 
+test('a card name too long for its card wraps by whole words, never one letter alone', async ({ page }) => {
+  await openHome(page, { width: 1660 });
+  await page.getByRole('tab', { name: 'Reviews' }).click();
+  const card = page.locator('.home-review-card').first();
+  await expect(card).toBeVisible();
+  // As in the owner's picture: the line is a little narrower than the name.
+  const lines = await card.evaluate((element) => {
+    const heading = element.querySelector('h3');
+    const text = heading.querySelector('[data-gallery-metadata-text]') || heading;
+    text.innerHTML = galleryCardTitleHtml('Uncomfortable/Unlovable');
+    const whole = document.createRange();
+    whole.selectNodeContents(text);
+    heading.style.cssText = 'display: block; box-sizing: content-box; padding: 0; white-space: nowrap; width: max-content;';
+    heading.style.cssText = `display: block; box-sizing: content-box; padding: 0; width: ${Math.ceil(whole.getBoundingClientRect().width) - 10}px;`;
+    const byTop = new Map();
+    const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (let index = 0; index < node.length; index += 1) {
+        const range = document.createRange();
+        range.setStart(node, index); range.setEnd(node, index + 1);
+        const top = Math.round(range.getBoundingClientRect().top);
+        byTop.set(top, (byTop.get(top) || '') + node.data[index]);
+      }
+    }
+    return [...byTop.values()];
+  });
+  expect(lines).toEqual(['Uncomfortable/', 'Unlovable']);
+});
+
 test('a site switched off in Settings is no longer the chosen filter', async ({ page }) => {
   await openHome(page, { width: 1660 });
   await page.getByRole('tab', { name: 'Reviews' }).click();

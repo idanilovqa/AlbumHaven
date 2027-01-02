@@ -13,6 +13,7 @@ from typing import Any
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 from music_app.services.album_identity_lineage_postgres import album_path_ownership_sql
 from music_app.services.edit_tag_timings import persistence_lap
+from music_app.services.empty_local_album_retirement import WAITS_FOR_SONGS_SQL
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
@@ -1350,6 +1351,12 @@ def _current_notification_album_joins_sql() -> str:
             )
           offset 0
         ) as direct_album(album_id, cover_path, metadata, has_active_tracks)
+        -- An album kept, empty, for songs renamed onto another album's name: its card waits with it and is no
+        -- card of the album that holds the songs now, so their paths are not looked for.
+        left join lateral (
+          select {WAITS_FOR_SONGS_SQL} as waits
+          from library.local_albums as album where album.id = direct_album.album_id
+        ) as kept_row on not direct_album.has_active_tracks
         left join lateral (
           select array(
             select distinct jsonb_array_elements_text(
@@ -1362,7 +1369,7 @@ def _current_notification_album_joins_sql() -> str:
             task_document.source_payload -> 'track_paths',
             '[]'::jsonb
           )) as saved_paths(value)
-        ) as requested_paths on not direct_album.has_active_tracks
+        ) as requested_paths on not direct_album.has_active_tracks and kept_row.waits is not true
         left join lateral (
           select min(ownership.album_id) as album_id,
                  count(*) as owner_count,
@@ -1372,7 +1379,7 @@ def _current_notification_album_joins_sql() -> str:
           from (
             {album_path_ownership_sql('ops.cover_lookup_tasks.library_id', 'requested_paths.paths')}
           ) as ownership
-        ) as path_owners on not direct_album.has_active_tracks
+        ) as path_owners on not direct_album.has_active_tracks and kept_row.waits is not true
         left join library.local_albums as path_album
           on path_owners.complete and path_owners.owner_count = 1
          and path_album.id = path_owners.album_id

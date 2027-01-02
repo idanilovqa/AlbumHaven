@@ -124,7 +124,7 @@ _NO_TRACK_SQL = """not exists (
 # for the songs to go back to.
 _SONG_RETURNS = "library.local_album_song_returns"
 # True when the row (alias `album`) is kept for songs that joined another album and are still on it.
-_WAITS_FOR_SONGS_SQL = f"""exists (
+WAITS_FOR_SONGS_SQL = f"""exists (
       select 1 from {_SONG_RETURNS} as awaited
       join library.local_albums as taker
         on taker.library_id = awaited.library_id and taker.album_key = awaited.joined_album_key
@@ -135,10 +135,10 @@ RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = f"""{_NO_TRACK_SQL}
       select 1 from library.album_bonus_joins as joined
       where joined.library_id = album.library_id and joined.bonus_album_key = album.album_key
         and joined.applied_at is not null)
-    and not {_WAITS_FOR_SONGS_SQL}"""
+    and not {WAITS_FOR_SONGS_SQL}"""
 # True when the row (alias `album`) holds a track, or is kept for songs to come back to: only such a row keeps an
 # album's identity.
-HOLDS_ALBUM_IDENTITY_SQL = f"(not ({_NO_TRACK_SQL}) or {_WAITS_FOR_SONGS_SQL})"
+HOLDS_ALBUM_IDENTITY_SQL = f"(not ({_NO_TRACK_SQL}) or {WAITS_FOR_SONGS_SQL})"
 
 
 # State a move carries to the successor row: its table, the name that says an album holds some, the columns that

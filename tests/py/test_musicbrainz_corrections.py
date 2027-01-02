@@ -378,8 +378,44 @@ def test_a_saves_refresh_starts_after_the_save_and_one_run_takes_every_request_m
             break
         threading.Event().wait(0.05)
 
-    assert waits == [store.AFTER_SAVE_SECONDS] and store.AFTER_SAVE_SECONDS >= 1
+    # The second request came during the wait: the run starts the same time after it, not after the first.
+    assert waits[0] == store.AFTER_SAVE_SECONDS >= 1 and len(waits) == 2
+    assert store.AFTER_SAVE_SECONDS - 0.5 < waits[1] <= store.AFTER_SAVE_SECONDS
     assert runs == ["postgresql://s4"]
+
+
+def test_a_refresh_waits_from_the_last_request_of_a_save_and_never_without_end(monkeypatch):
+    """A save publishes its folders one after another, each asking for the refresh: started the wait after the
+    first, it ran beside the later folders' publications."""
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    clock, waits = [100.0], []
+
+    def sleep(seconds):
+        waits.append(round(seconds, 3))
+        clock[0] += seconds
+        if len(waits) <= asks_during_waits:  # the next folder's commit, 0.4 s before this wait ends
+            store._REFRESH_ASKED["postgresql://s4"] = clock[0] - 0.4
+
+    monkeypatch.setattr(store, "sleep", sleep)
+    monkeypatch.setattr(store, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(store, "_REFRESH_ASKED", {"postgresql://s4": 99.9})
+
+    asks_during_waits = 0
+    store._wait_for_the_last_request("postgresql://s4", store.AFTER_SAVE_SECONDS)
+    assert waits == [1.0], "A refresh nobody asked for again waited twice."
+
+    del waits[:]
+    asks_during_waits = 3
+    store._wait_for_the_last_request("postgresql://s4", store.AFTER_SAVE_SECONDS)
+    assert waits == [1.0, 0.6, 0.6, 0.6], "The refresh did not start 1.0 s after the last folder's commit."
+
+    del waits[:]
+    asks_during_waits = 1000
+    started = clock[0]
+    store._wait_for_the_last_request("postgresql://s4", store.AFTER_SAVE_SECONDS)
+    assert clock[0] - started <= store.AFTER_SAVE_SECONDS + store.LONGEST_EXTRA_WAIT_SECONDS + 1e-6
+    assert len(waits) < 30, "Saves that never stop held the refresh back without end."
 
 
 class _Cursor:

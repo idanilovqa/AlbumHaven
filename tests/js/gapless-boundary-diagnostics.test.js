@@ -57,6 +57,34 @@ test('successful boundary keeps its configured timeout and one existing diagnost
   assert.equal(reads, 1);
 });
 
+test('the boundary\'s stream opens pass a late reader and fail on a wrong, doubled or extra stream', async () => {
+  const { assertBoundaryStreamOpens } = await import(helperUrl);
+  const { expect } = require('@playwright/test');
+  const open = (streamId, name, role = 'continuity') => ({ type: 'open', streamId, role, path: name });
+  const promote = streamId => ({ type: 'promote', streamId });
+  const [first, second, third] = [open(1, 'out', 'current'), open(2, 'in'), open(3, 'next')];
+  const kept = [first, second, promote(2), third];
+  const check = (atThirdOpen, controls = atThirdOpen) => assertBoundaryStreamOpens(expect, {
+    atThirdOpen, controls, paths: ['out', 'in', 'next'], promotedStreamId: 2,
+  });
+
+  assert.equal(check(kept), third);
+  assert.equal(check(kept, [...kept, promote(3), open(4, 'later'), open(5, 'last')]), third, 'the player moved on');
+  const faults = {
+    'an extra stream before the third': [first, second, promote(2), open(9, 'other'), third],
+    'the second stream doubled': [first, second, open(9, 'in'), promote(2), third],
+    'a wrong second song': [first, open(2, 'other'), promote(2), third],
+    'a wrong role': [first, open(2, 'in', 'current'), promote(2), third],
+    'the third stream opened before the change of song': [first, second, third, promote(2)],
+    'another stream promoted': [first, second, promote(1), third],
+    'a stream number used twice': [first, second, promote(2), open(2, 'next')],
+    'the second stream never opened': [first, promote(2), third],
+  };
+  for (const [name, controls] of Object.entries(faults)) assert.throws(() => check(controls), /expect/, name);
+  assert.throws(() => check(kept, [...kept, open(9, 'next')]), /expect/, 'the third stream doubled');
+  assert.throws(() => check(kept, [...kept, open(9, 'next'), promote(3)]), /expect/, 'doubled, then played');
+});
+
 test('playback diagnostics expose failure-safe start ownership and engine lifecycle state', async () => {
   const { readGaplessPlaybackDiagnostics } = await import(helperUrl);
   const page = {

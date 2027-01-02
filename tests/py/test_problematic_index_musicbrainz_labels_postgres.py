@@ -24,11 +24,16 @@ RELEASE = "00000000-0000-4000-8000-000000000393"
 
 @pytest.fixture
 def labelled_library(watcher_repair_inventory, monkeypatch):
+    fixture = watcher_repair_inventory
+    return _labelled(fixture, monkeypatch, fixture.entry("Owner/Plain Album/01.flac", album="Plain Album"),
+                     fixture.entry("Owner/Quiet Album/01.flac", album="Quiet Album"))
+
+
+def _labelled(fixture, monkeypatch, *entries):
+    """The scanned library of these files, with the Problematic Files index ready and read inline."""
     from music_app.services import library_browse_postgres as browse, problematic_index
 
-    fixture = watcher_repair_inventory
-    fixture.seed(fixture.entry("Owner/Plain Album/01.flac", album="Plain Album"),
-                 fixture.entry("Owner/Quiet Album/01.flac", album="Quiet Album"))
+    fixture.seed(*entries)
     fixture.database_url = fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]
     _ready_problematic_index(fixture.database_url)
     problematic_index.wait_for_background_work()

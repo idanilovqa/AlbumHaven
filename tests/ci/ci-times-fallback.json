@@ -2253,6 +2253,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/ratingChoiceOnCombine.functional.spec.js|FTC-MBID-090 Combine of an album whose two folders are rated differently asks which rating stays: both folders shown with cover, name and rating, none chosen, Cancel moves nothing, and the chosen rating is the combined album's": [
       60
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/renameOntoRatedAlbum.functional.spec.js|FTC-MBID-029 songs renamed onto another album rated differently ask no rating question: the existing album keeps its rating with the songs of both, and renamed back the album shows its own rating again": [
+      70
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good": [
       127.7
     ],

@@ -87,6 +87,7 @@ async function expectBothCopiesShowTheAlbumsSongs(fixtures, testInfo, { viewport
   });
 
   const folders = [];
+  const files = [];
   for (let index = 0; index < COPY_FOLDERS.length; index += 1) {
     await stepLogger.step(`At ${viewport.width} px Copy ${index + 1}'s tab shows each song as the album does`, async () => {
       await copies.tab(index).click();
@@ -102,10 +103,13 @@ async function expectBothCopiesShowTheAlbumsSongs(fixtures, testInfo, { viewport
       const songs = await copies.readSongs();
       expect(songs.map(({ title, cover, guest }) => ({ title, cover, guest })),
         'the cover text, the guest line and the corrected title, each on its own song and on no other').toEqual(EXPECTED);
-      // The tab lists this copy's own files: all in one of the two folders.
-      const shownFolders = COPY_FOLDERS.filter((folder) => songs.every((song) => song.path.includes(folder)));
-      expect(shownFolders, 'every listed file is in one folder').toHaveLength(1);
+      // The tab names its copy's folder, one of the two, and lists that copy's own files.
+      const folder = await copies.folderOf(index);
+      const shownFolders = COPY_FOLDERS.filter((name) => folder.includes(name));
+      expect(shownFolders, `the tab names one of the two folders: ${folder}`).toHaveLength(1);
       folders.push(shownFolders[0]);
+      expect(songs.every((song) => song.path), 'every listed song names its file').toBe(true);
+      files.push(songs.map((song) => song.path));
 
       await testInfo.attach(`copy-shown-songs-${name}-copy-${index + 1}.png`, {
         body: await page.screenshot(), contentType: 'image/png',
@@ -113,6 +117,8 @@ async function expectBothCopiesShowTheAlbumsSongs(fixtures, testInfo, { viewport
     });
   }
   expect([...folders].sort(), 'the two tabs list the two folders').toEqual([...COPY_FOLDERS].sort());
+  expect(new Set(files.flat()).size, 'each tab lists files of its own, none the other tab lists')
+    .toBe(COPY_FOLDERS.length * SHOWN_SONGS.length);
 }
 
 test('FTC-MBID-087 each copy\'s tab of an album in two folders shows the covered song\'s band, the guest and the corrected title as the album does, on a PC and at a phone\'s width', tag,

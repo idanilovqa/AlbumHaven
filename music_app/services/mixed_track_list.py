@@ -20,8 +20,8 @@ def foreign_songs_sql(album: str) -> str:
     another album, as [{path, album_key, title}] with the key and title of the album each goes back to; null
     without one. A row whose song has left the album again says nothing, and neither does a row that only keeps
     where a song of a new album came from (origin_only).
-    Each song, its file and its album are looked up per row (offset 0): a plain join lets the planner read a
-    whole table for one album."""
+    Each song, its file and its album are looked up per row, each behind its own fence: a plain join lets the
+    planner read a whole table for one album."""
     return f"""(
       select jsonb_agg(jsonb_build_object(
                'path', file.private_path, 'album_key', returned.album_key,

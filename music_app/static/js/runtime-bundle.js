@@ -27787,6 +27787,17 @@ function albumDetailsCarryProviderData(album) {
     || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
 }
 
+
+
+function albumDetailsMarkSongsAnew(details, shown) {
+  const reasons = new Map((Array.isArray(shown?.tracks) ? shown.tracks : []).map((track) => [
+    String(track?.path || ''), track?.is_problematic && Array.isArray(track.problem_reasons) ? track.problem_reasons : [],
+  ]));
+  return (Array.isArray(details?.tracks) ? details.tracks : []).some((track) => track?.is_problematic
+    && (Array.isArray(track.problem_reasons) ? track.problem_reasons : [])
+      .some((reason) => !(reasons.get(String(track.path || '')) || []).includes(reason)));
+}
+
 function renderTrackModalLoadingState(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -29181,6 +29192,7 @@ function openTrackModal(album, options = {}) {
 
 
 
+
 function completeOpenTrackModalAlbumDetails(album) {
   const albumKey = String(getAlbumRequestKey(album) || '').trim();
 
@@ -29197,7 +29209,8 @@ function completeOpenTrackModalAlbumDetails(album) {
     const coverArrived = !details.fromDeviceCopy && !albumHasDisplayCover(openAlbum) && albumHasDisplayCover(details);
     const coverFieldsOf = (source) => Object.fromEntries(Object.entries(source).filter(([field]) => field.includes('cover')));
     if (albumHasLoadedDetails(details) && !albumRequiresHydration(details)
-      && sameAlbumTrackPaths(details, openAlbum) && albumDetailsCarryProviderData(details)) {
+      && sameAlbumTrackPaths(details, openAlbum)
+      && (albumDetailsCarryProviderData(details) || albumDetailsMarkSongsAnew(details, openAlbum))) {
       const withContext = attachGalleryPlaybackContextToAlbum(coverArrived ? details : { ...details, ...coverFieldsOf(openAlbum) });
 
       const completed = openAlbum.tabLabel === undefined ? withContext : { ...withContext, tabLabel: openAlbum.tabLabel };

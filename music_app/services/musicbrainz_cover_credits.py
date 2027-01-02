@@ -9,6 +9,7 @@ recordings for that browse. Nothing here reads the whole library."""
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 
 from music_app.services.musicbrainz_release_identity import credit_text, display_track_recordings
@@ -117,11 +118,14 @@ def _read_a_large_work_further(repository, client, observed_at: datetime) -> dic
     if not claimed:
         return {"processed": False, "state": "idle"}
     work = claimed["work_mbid"]
+    started = time.monotonic()
     found = client.work_original_artist_further(work, claimed.get("progress"))
+    seconds = time.monotonic() - started
     answered = found.get("classification") == "complete"
     if answered and found["state"] != "reading":
         repository.end_work_recording_browse(work=_work_row(work, found), observed_at=observed_at)
-        _LOG.info("Cover credits: a covered work with many recordings was read to its end.")
+        _LOG.info("Cover credits: a covered work with many recordings was read to its end, the last pages in"
+                  " %.1f s.", seconds)
         return {"processed": True, "state": "succeeded", "cover_credits": {"works": 1}}
     if found.get("progress"):
         repository.store_work_recording_browse(work_mbid=work, progress=found["progress"], rests=not answered,
@@ -129,8 +133,11 @@ def _read_a_large_work_further(repository, client, observed_at: datetime) -> dic
     if not answered:
         # The mirror did not answer: the work keeps its claim and the pages it has.
         return {"processed": False, "state": "idle"}
-    return {"processed": True, "state": "succeeded",
-            "cover_credits": {"work_pages": int(found["progress"]["page"])}}
+    pages = int(found["progress"]["page"])
+    # How long a pass of pages takes the mirror, for whoever times it.
+    _LOG.info("Cover credits: a covered work with many recordings is read to page %d (%d recordings), this pass"
+              " in %.1f s.", pages, int(found["progress"].get("seen") or 0), seconds)
+    return {"processed": True, "state": "succeeded", "cover_credits": {"work_pages": pages}}
 
 
 def _read_undetermined_works_again(repository, observed_at: datetime) -> dict[str, object]:

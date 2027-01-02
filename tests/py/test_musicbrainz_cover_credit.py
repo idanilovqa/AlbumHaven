@@ -542,7 +542,8 @@ class ReadingMirror(Mirror):
         return self.answers.pop(0)
 
 
-def test_with_nothing_else_waiting_one_large_work_is_read_some_pages_further_and_its_progress_stored():
+def test_with_nothing_else_waiting_one_large_work_is_read_some_pages_further_and_its_progress_stored(caplog):
+    caplog.set_level("INFO", logger="music_app.services.musicbrainz_cover_credits")
     stored = {"page": 20, "seen": 2000, "uncovered": True, "earliest": []}
     further = {"page": 40, "seen": 4000, "uncovered": True, "earliest": []}
     repository = LargeWorks({"work_mbid": WORK, "progress": stored}, {"work_mbid": OTHER_WORK, "progress": None})
@@ -554,6 +555,8 @@ def test_with_nothing_else_waiting_one_large_work_is_read_some_pages_further_and
     assert result == {"processed": True, "state": "succeeded", "cover_credits": {"work_pages": 40}}
     assert repository.progress == [{"work_mbid": WORK, "progress": further, "rests": False, "observed_at": NOW}]
     assert repository.ended == [] and repository.originals == []
+    # The pass says how far it came and how long it took, and names no work.
+    assert "is read to page 40 (4000 recordings), this pass in" in caplog.text and WORK not in caplog.text
 
 
 def test_a_large_work_read_to_its_end_is_stored_with_its_band_or_with_its_reason():

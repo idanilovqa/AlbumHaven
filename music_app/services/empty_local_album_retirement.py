@@ -24,7 +24,7 @@ out of the joined album after which none of those songs is on it any more.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from music_app.services.album_part_carry_over import _DISC_RAW_SQL, DISC_KEY_SQL
@@ -410,6 +410,7 @@ def retire_vacated_local_albums(
     *,
     moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None = None,
     moved_paths: Iterable[str] | None = None,
+    before_retiring: Callable[[set[int]], object] | None = None,
 ) -> set[int]:
     """Retire album rows that tracks moved out of and left empty, after carrying their ratings, artist identity
     and what a person decided about them to each successor.
@@ -427,7 +428,29 @@ def retire_vacated_local_albums(
     (carry_choices) and one that queues the albums a split left to be matched again.
 
     Returns the ids of the emptied albums it kept for their songs; every other emptied album is retired.
+
+    ``before_retiring`` is called once with those ids, before any row is deleted: what must leave a retired album
+    first (its Cover Look Up notifications go with the row) is moved there.
     """
+    told: list[set[int]] = []
+
+    def kept_is_known(kept: set[int]) -> None:
+        if before_retiring is not None and not told:
+            told.append(kept)
+            before_retiring(kept)
+
+    kept = _retire_vacated_local_albums(connection, moves, moved_tracks, moved_paths, kept_is_known)
+    kept_is_known(kept)
+    return kept
+
+
+def _retire_vacated_local_albums(
+    connection: Any,
+    moves: Iterable[tuple[int, int | None]],
+    moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None,
+    moved_paths: Iterable[str] | None,
+    kept_is_known: Callable[[set[int]], None],
+) -> set[int]:
     successors: dict[int, set[int | None]] = {}
     kept: set[int] = set()
     for album_id, successor_id in moves:
@@ -462,6 +485,7 @@ def retire_vacated_local_albums(
             parameters["successor_ids"] = [target for _album_id, target in left]
             if not emptied:
                 return kept
+    kept_is_known(kept)
     bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
     choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
     if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):

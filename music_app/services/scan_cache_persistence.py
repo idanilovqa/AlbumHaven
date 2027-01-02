@@ -3118,15 +3118,18 @@ class PostgresScanCacheAdapter:
             if any(result.get("retired_album_keys") or "retained_album_membership" in result for result in results):
                 # The files are named only where an album that was there under its name took them; songs that stay
                 # in their album join none.
-                kept_for_songs = retire_vacated_local_albums(connection, vacated_album_moves, moved_paths=[
+                def rebind_ended_albums(kept_for_songs):
+                    # An album that joined one that was there and is not kept for its songs (they went home, or
+                    # the other held none) ended: its notifications go with its songs, as for a new name, before
+                    # its row goes and would take them along.
+                    for rebind in joined_rebinds:
+                        if rebind["source_album_id"] not in kept_for_songs:
+                            connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+
+                retire_vacated_local_albums(connection, vacated_album_moves, moved_paths=[
                     path for paths, result in zip(groups, results) for path in paths
                     if result.get("source_album_id") != result.get("destination_album_id")
-                    and int(result["destination_album_id"]) not in named_anew])
-                # An album that joined one that was there and is not kept for its songs (they went home, or the
-                # other held none) ended: its notifications go with its songs, as for a new name.
-                for rebind in joined_rebinds:
-                    if rebind["source_album_id"] not in kept_for_songs:
-                        connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+                    and int(result["destination_album_id"]) not in named_anew], before_retiring=rebind_ended_albums)
             # Songs that left an album which keeps songs: where they came from is kept.
             emptied_keys = {key for result in results for key in result.get("retired_album_keys") or ()}
             remember_song_origins(connection, [
@@ -3675,13 +3678,18 @@ class PostgresScanCacheAdapter:
                 if vacated_album_moves is not None:
                     vacated_album_moves.append((source_album_id, destination_album_id))
                 elif source_album_key in retired_album_keys:
-                    kept_for_songs = retire_vacated_local_albums(
-                        connection, [(source_album_id, destination_album_id)],
-                        moved_paths=() if result.get("inserted_destination_album") else normalized_paths)
-                    if joined_rebind is not None and source_album_id not in kept_for_songs:
+                    def rebind_ended_album(kept_for_songs):
                         # Not kept for its songs (they went home, or the other album held none): the album ended,
-                        # and its notifications go with its songs, as for a new name.
-                        connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), joined_rebind)
+                        # and its notifications go with its songs, as for a new name, before its row goes and
+                        # would take them along.
+                        if joined_rebind is not None and source_album_id not in kept_for_songs:
+                            connection.execute(
+                                _rebind_cover_lookup_tasks_after_structural_edit_sql(), joined_rebind)
+
+                    retire_vacated_local_albums(
+                        connection, [(source_album_id, destination_album_id)],
+                        moved_paths=() if result.get("inserted_destination_album") else normalized_paths,
+                        before_retiring=rebind_ended_album)
                 else:
                     # The album keeps songs and these left it: where they came from is kept.
                     remember_song_origins(connection, [

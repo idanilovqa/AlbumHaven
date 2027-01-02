@@ -468,3 +468,55 @@ def test_an_album_beside_a_stored_group_of_its_title_and_year_is_asked_again(mon
 
     change("update integration.musicbrainz_release_groups set first_release_date = '1984' where mbid = %s", sibling)
     assert _list_again(setup_url, ITS_YEAR) == []
+
+
+DISCS_OF_ONE_RELEASE = LISTED_AGAIN.with_name("0997_ask_again_albums_held_for_discs_of_one_release.sql")
+
+
+def _two_discs_of_one_release(context):
+    """Both of the artist's albums are held for the one release: "Amber Cedar" for its first disc, "Harbor Field"
+    for its second."""
+    result = _outcome(context)
+    held = next((album for album in result["albums"] if album["local_title"] == "Amber Cedar"), None)
+    for album in result["albums"] if held else ():
+        if album["local_title"] == "Harbor Field":
+            album.update({**held, "local_album_id": album["local_album_id"], "local_title": "Harbor Field",
+                          "disc_position": 2})
+    if held:
+        held["disc_position"] = 1
+    return result
+
+
+def test_albums_held_for_two_discs_of_one_release_are_asked_again_once_and_not_when_joined_or_on_one_disc(monkeypatch):
+    """0997: one job for the artist of two albums on two discs of a release, none over an active job, none once the
+    two are joined, and none for two albums held for the same disc."""
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, ids, _two_discs_of_one_release)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [(row["album_key"], row["state"], row["disc_position"]) for row in connection.execute(
+            "select album_key, state, disc_position from library.local_album_musicbrainz_releases"
+            " where album_key in ('rel-cedar', 'rel-harbor') order by album_key")] == [
+                ("rel-cedar", "release", 1), ("rel-harbor", "release", 2)]
+
+    assert _list_again(setup_url, DISCS_OF_ONE_RELEASE) == [("release_rules_22", ids["amber"])]
+    with isolatedPostgres._connect(setup_url) as connection:  # Applied again over its own queued job.
+        connection.execute(DISCS_OF_ONE_RELEASE.read_text(encoding="utf-8"))
+        connection.commit()
+        assert connection.execute("select count(*) as jobs from ops.metadata_enrichment_jobs").fetchone()["jobs"] == 1
+
+        connection.execute("update library.local_album_musicbrainz_releases set disc_position = 1"
+                           " where album_key = 'rel-harbor'")
+        connection.commit()
+    assert _list_again(setup_url, DISCS_OF_ONE_RELEASE) == [], "two albums held for the same disc"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set disc_position = 2"
+                           " where album_key = 'rel-harbor'")
+        joined = {"bonus_album_id": albums["harbor"], "main_album_id": albums["cedar"], "state": "joined",
+                  "reason": None, "release_mbid": None, "bonus_track_ids": [1, 2], "bonus_signature": "bonus",
+                  "main_signature": "main", "bonus_places": None, "bonus_disc": 2, "main_track_ids": [3, 4]}
+        _store_bonus_joins(connection, [{"bonus_joins": [joined]}], [albums["harbor"], albums["cedar"]], NOW)
+        connection.commit()
+    assert _list_again(setup_url, DISCS_OF_ONE_RELEASE) == [], "the two are joined already"

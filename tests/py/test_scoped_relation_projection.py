@@ -393,6 +393,8 @@ def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
                 return Cursor([{'legacy_semantics': scoped.LEGACY_ALIAS_POLICY,
                                 'current_semantics': scoped.CURRENT_ALIAS_POLICY,
                                 'source_fingerprint': 'source', 'publication_xid': '1'}])
+            if 'as links_may_have_changed' in sql:
+                return Cursor([{'links_may_have_changed': False}])
             if 'from library.local_relation_album_facts' in sql:
                 # The facts read (its copy-link steps read local_albums too) ends with the batch's row of copy
                 # links and separation tracks, its facts null.
@@ -416,6 +418,57 @@ def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
 
     with pytest.raises(RuntimeError, match='still being reconciled'):
         scoped.publish_affected_relation_projection(Connection(), album_ids=[1])
+
+
+@pytest.mark.parametrize('changed', [False, True], ids=['nothing_changed', 'something_changed'])
+def test_a_write_that_changed_nothing_reads_its_facts_without_the_copy_links_or_the_separation_tracks(changed):
+    """A folder saved again as it is has no journal row and no album waiting for its separation: the stored
+    links and parts stand. Any journal row, or a waiting album, keeps the whole read."""
+    from music_app.services.relation_projection_postgres import RELATION_PROJECTION_BUILDER_VERSION
+
+    class Read(Exception):
+        pass
+
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+        def fetchall(self):
+            return self.rows
+
+    asked = []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if sql == scoped._CONTEXT:
+                return Cursor([{'library_id': 1, 'normalized_builder_version': RELATION_PROJECTION_BUILDER_VERSION,
+                                'normalized_source_fingerprint': 'source', 'normalized_publication_xid': '1',
+                                'metadata': {'builder_version': RELATION_PROJECTION_BUILDER_VERSION,
+                                             'source_fingerprint': 'source', 'built_from_fingerprint': 'source'}}])
+            if 'from library.local_relation_compatibility_state' in sql:
+                return Cursor([{'legacy_semantics': scoped.LEGACY_ALIAS_POLICY,
+                                'current_semantics': scoped.CURRENT_ALIAS_POLICY,
+                                'source_fingerprint': 'source', 'publication_xid': '1'}])
+            if sql == scoped._LINKS_MAY_HAVE_CHANGED:
+                asked.append(params)
+                return Cursor([{'links_may_have_changed': changed}])
+            if 'from library.local_relation_album_facts' in sql:
+                raise Read(sql)
+            if 'from library.local_albums' in sql:
+                return Cursor([{'id': 7, 'album_key': 'seven'}])
+            if 'select album_id,album_keys from library.local_relation_dirty_albums' in sql:
+                return Cursor([])
+            raise AssertionError(sql)
+
+    with pytest.raises(Read) as read:
+        scoped.publish_affected_relation_projection(Connection(), album_ids=[7])
+
+    facts_read = str(read.value)
+    assert asked == [{'library_id': 1, 'album_ids': [7]}]
+    assert ('copy_linked' in facts_read) is changed, 'The copy links are refreshed exactly when something changed.'
+    assert ('mine_by_album' in facts_read) is changed, 'So are the separation tracks.'
+    assert 'facts.album_id=any(' in facts_read and 'union all' in facts_read
 
 
 def test_tag_edit_admission_reads_only_projection_markers():

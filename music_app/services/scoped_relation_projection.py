@@ -775,6 +775,17 @@ def separation_tracks_select(batch_ids: str, *, whole_journal: bool, songs_read:
     return f"(select coalesce(jsonb_agg(to_jsonb(tracks)), '[]'::jsonb) from ({families}) tracks)"
 
 
+# Whether a batch's copy links or separation parts can differ from the stored ones. Everything they read of an
+# album (its row, its songs, its files, its artist's name) is journaled by the relation triggers when it changes,
+# and the journal row stays until a scoped publication, which refreshes them, takes it; an album waiting for its
+# separation is kept too. Any row of the library's journal counts: a write's publication takes them all.
+_LINKS_MAY_HAVE_CHANGED = """select exists (select from library.local_relation_dirty_albums journal
+          where journal.library_id=%(library_id)s)
+        or exists (select from library.album_separation_due due
+          where due.library_id=%(library_id)s and due.album_id=any(%(album_ids)s::bigint[]))
+        as links_may_have_changed"""
+
+
 # The albums a write names by id, by key or by a file's path, each a keyed read. The paths' tracks are read by
 # key (a path names one file) and their library checked on those rows: a tracks.library_id predicate let the
 # planner, without statistics, AND in the library_id-prefixed index and walk the library even with no path given.
@@ -906,13 +917,20 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     separation_tracks = separation_tracks_select(
         batch_ids, whole_journal=whole_journal, songs_read=("mine_by_album", "%(copy_album_ids)s::bigint[]"))
     shared_songs = "" if whole_journal else f", {MINE_BY_ALBUM_CTE}"
-    rows = connection.execute(f"""with {COPY_LINK_CTES}{shared_songs}
+    refresh, copy_linked = f"with {COPY_LINK_CTES}{shared_songs}", "array(select id from copy_linked)"
+    if not (replay_pending or _first_row(connection.execute(
+            _LINKS_MAY_HAVE_CHANGED, {'library_id': library_id, 'album_ids': sorted(ids)}))['links_may_have_changed']):
+        # A write that changed nothing (a folder saved again as it is): the stored links and parts stand, and
+        # the facts are read alone.
+        refresh, copy_linked, batch_ids, separation_tracks = (
+            "", "'{}'::bigint[]", "%(album_ids)s::bigint[]", "null::jsonb")
+    rows = connection.execute(f"""{refresh}
         select facts.*, null::bigint[] as copy_linked_ids, null::jsonb as separation_tracks
         from library.local_relation_album_facts facts
         where facts.library_id=%(library_id)s and (facts.album_key=any(%(album_keys)s::text[])
           or facts.album_id=any({batch_ids}))
         union all
-        select (null::library.local_relation_album_facts).*, array(select id from copy_linked), {separation_tracks}""",
+        select (null::library.local_relation_album_facts).*, {copy_linked}, {separation_tracks}""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
          'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0),
          **matching_parameters(config)}).fetchall()

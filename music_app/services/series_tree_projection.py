@@ -266,11 +266,19 @@ _TAKE_MARKS_SQL = """
     order by album_id
     limit %(limit)s
 """
+# A mark that an open transaction is writing again is left where it is, never waited for: that transaction marks
+# its albums in its own order and may be waiting for a row this one holds, and its mark must stay anyway.
 _CLEAR_MARKS_SQL = """
     delete from library.series_tree_dirty_albums dirty
-    using unnest(%(album_ids)s::bigint[], %(marked_xids)s::text[]) taken(album_id, marked_xid)
-    where dirty.library_id = %(library_id)s and dirty.album_id = taken.album_id
-      and dirty.marked_xid::text = taken.marked_xid
+    using (
+      select waiting.library_id, waiting.album_id
+      from unnest(%(album_ids)s::bigint[], %(marked_xids)s::text[]) taken(album_id, marked_xid)
+      join library.series_tree_dirty_albums waiting
+        on waiting.library_id = %(library_id)s and waiting.album_id = taken.album_id
+       and waiting.marked_xid::text = taken.marked_xid
+      for update of waiting skip locked
+    ) cleared
+    where dirty.library_id = cleared.library_id and dirty.album_id = cleared.album_id
 """
 # The library, its backfill state and how many marks wait (counted no further than the read would evaluate).
 _STATE_SQL = f"""
@@ -416,14 +424,15 @@ def _drain(connection: Any, library_id: int, limit: int) -> int:
         return 0
     album_ids = [int(mark["album_id"]) for mark in marks]
     _evaluate(connection, library_id, album_ids)
-    connection.execute(_CLEAR_MARKS_SQL, {"library_id": library_id, "album_ids": album_ids,
-                                          "marked_xids": [mark["marked_xid"] for mark in marks]})
-    return len(marks)
+    cleared = connection.execute(_CLEAR_MARKS_SQL, {"library_id": library_id, "album_ids": album_ids,
+                                                    "marked_xids": [mark["marked_xid"] for mark in marks]}).rowcount
+    # None cleared: every mark is being written again. The pass ends here; those marks wait for the next one.
+    return len(marks) if cleared else 0
 
 
 def drain(connection: Any, *, limit: int = BATCH_SIZE) -> int:
     """Evaluates up to ``limit`` marked albums of the library and clears their marks, in one
-    transaction; how many it evaluated."""
+    transaction; how many it evaluated, or none when every mark it took stays (an open transaction holds it)."""
     with connection.transaction():
         library_id = _library_id(connection)
         if library_id is None:

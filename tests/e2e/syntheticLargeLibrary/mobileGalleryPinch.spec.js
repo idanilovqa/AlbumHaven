@@ -1,6 +1,7 @@
 import { expect, test } from '../support/performanceFixtures.js';
 import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { MobileGalleryPinchPage } from '../poms/mobileGalleryPinchPage.js';
+import { recordGallerySettling } from '../poms/gallerySettlingRecord.js';
 import { waitForLibraryStartupEntryVisible } from '../helpers/realAppBenchmarkHelpers.js';
 
 test.describe('mobile continuous gallery pinch on the production-calibration library', () => {
@@ -45,6 +46,7 @@ test.describe('mobile continuous gallery pinch on the production-calibration lib
       expect(before.scrollTop).toBeGreaterThan(before.viewport.height);
       const anchor = phone.midpointCard(before);
       expect(anchor.key).not.toBe(before.visible[0].key);
+      const settling = await recordGallerySettling(phone.galleryScroll);
       const gesture = await phone.beginPinch({ center: anchor.center });
       const samples = [];
       try {
@@ -67,10 +69,10 @@ test.describe('mobile continuous gallery pinch on the production-calibration lib
       } finally { await gesture.close(); }
       await phone.expectGridColumns(2);
       await phone.expectNoPreview();
-      await expect.poll(async () => {
+      await settling.keepIfFailed(testInfo, () => expect.poll(async () => {
         const card = (await phone.geometry()).cards.find(item => item.key === anchor.key && item.occurrence === anchor.occurrence);
         return card?.artbox.top + card?.artbox.height * anchor.fractionY;
-      }).toBeCloseTo(anchor.center.y, 0);
+      }).toBeCloseTo(anchor.center.y, 0));
       await phone.expectBandChangesOnlyBehindBar();
       await testInfo.attach(`${view}-deep-pinch`, { body: JSON.stringify({ anchor, before, samples }), contentType: 'application/json' });
       const after = await phone.geometry();

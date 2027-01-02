@@ -158,8 +158,20 @@ def _analyzed(fixture):
     return {row["relname"]: (row["analyze_count"], row["autoanalyze_count"], int(row["reltuples"])) for row in rows}
 
 
+def _shorten_lists(fixture, end):
+    """As it would be released: today's end with today's lists, the new end with 64 kB on the artist and album indexes."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for row in connection.execute(
+            "select indexrelid::regclass::text as name from pg_index where indrelid = any(array["
+            "'library.local_artists', 'library.local_albums']::regclass[])"
+            " and pg_get_indexdef(indexrelid) like '%gin_trgm_ops%'").fetchall():
+            connection.execute(f"alter index {row['name']} " + (
+                "set (gin_pending_list_limit = 64)" if end == "short" else "reset (gin_pending_list_limit)"))
+        connection.commit()
+
+
 @pytest.mark.parametrize("order, saves_beside_batches", [
-    (("whole", "short"), False)], ids=["whole first"])
+    (("whole", "short"), False), (("short", "whole"), False)], ids=["whole first", "short first"])
 def test_a_first_scan_with_either_end(  # noqa: F811
     watcher_repair_inventory, capsys, monkeypatch, order, saves_beside_batches,
 ):
@@ -184,6 +196,7 @@ def test_a_first_scan_with_either_end(  # noqa: F811
     store = type(fixture.adapter).persist_targeted_inventory_mutation
     for end in order:
         _start_over(fixture)
+        _shorten_lists(fixture, end)
         monkeypatch.setattr(type(fixture.adapter), "stores_any_file",
                             stored if end == "short" else lambda _adapter: True)
         begin, ended, answers = spawn.Event(), spawn.Event(), spawn.Queue()

@@ -56,6 +56,17 @@ function albumDetailsCarryProviderData(album) {
     || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
 }
 
+// A song's Problematic Files reason that only the details name (it belongs to another album): the copy the
+// page shows marks the song without it, or not at all.
+function albumDetailsMarkSongsAnew(details, shown) {
+  const reasons = new Map((Array.isArray(shown?.tracks) ? shown.tracks : []).map((track) => [
+    String(track?.path || ''), track?.is_problematic && Array.isArray(track.problem_reasons) ? track.problem_reasons : [],
+  ]));
+  return (Array.isArray(details?.tracks) ? details.tracks : []).some((track) => track?.is_problematic
+    && (Array.isArray(track.problem_reasons) ? track.problem_reasons : [])
+      .some((reason) => !(reasons.get(String(track.path || '')) || []).includes(reason)));
+}
+
 function renderTrackModalLoadingState(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -1443,7 +1454,8 @@ function openTrackModal(album, options = {}) {
 // type, Series and Featured In, a.k.a. titles, sub-sections, Latin titles, corrections). An album
 // opened from one still renders at once, and its keyed, shared /album-details request completes it
 // when it answers, if the album is still the one open:
-// - details with MusicBrainz or Discogs data draw the page again with them (it recomposes the phone
+// - details with MusicBrainz or Discogs data, or with a song's Problematic Files reason the page does
+//   not show, draw the page again with them (it recomposes the phone
 //   page too), never with other tracks than the open album's: details cached
 //   before a move or split still list the old tracks;
 // - otherwise the track rows are added in place. The gallery copy can also predate a cover the
@@ -1466,7 +1478,8 @@ function completeOpenTrackModalAlbumDetails(album) {
     const coverArrived = !details.fromDeviceCopy && !albumHasDisplayCover(openAlbum) && albumHasDisplayCover(details);
     const coverFieldsOf = (source) => Object.fromEntries(Object.entries(source).filter(([field]) => field.includes('cover')));
     if (albumHasLoadedDetails(details) && !albumRequiresHydration(details)
-      && sameAlbumTrackPaths(details, openAlbum) && albumDetailsCarryProviderData(details)) {
+      && sameAlbumTrackPaths(details, openAlbum)
+      && (albumDetailsCarryProviderData(details) || albumDetailsMarkSongsAnew(details, openAlbum))) {
       const withContext = attachGalleryPlaybackContextToAlbum(coverArrived ? details : { ...details, ...coverFieldsOf(openAlbum) });
       // An edition tab keeps its label.
       const completed = openAlbum.tabLabel === undefined ? withContext : { ...withContext, tabLabel: openAlbum.tabLabel };

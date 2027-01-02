@@ -200,19 +200,59 @@ def test_a_library_change_during_the_queued_drain_hands_the_journal_to_the_owner
     assert requests == [{"made": "up"}]
 
 
+def test_a_library_change_whose_waiting_work_cannot_be_read_is_kept_as_start_ups_failure(monkeypatch):
+    """The next scan hands a recorded failure to start-up's own retry; without it nothing would run again."""
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services import state
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    def conflict(_config, **_kwargs):
+        raise GalleryPublicationConflict("Library sources changed")
+
+    def unreadable(_config):
+        raise OSError("no connection")
+
+    monkeypatch.setattr(state, "ensure_relation_projection_ready", conflict)
+    monkeypatch.setattr(scoped, "relation_reconciliation_plan", unreadable)
+    app = SimpleNamespace(config={}, library_state={}, logger=logging.getLogger("test"))
+
+    with pytest.raises(OSError):
+        state.ensure_runtime_relation_projection_ready(app)
+
+    assert app.library_state["relation_projection_rebuild_reason"] == "startup_rebuild_failed"
+    assert app.library_state["relation_projection_failure"] == "Library sources changed"
+
+
 def test_a_library_change_while_readiness_runs_again_is_replayed_too_after_a_wait():
     """Readiness cannot hand it to this owner then: the owner is running."""
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
     readiness, waits = [], []
     owner = _owner([True, True], None, waits)
 
     def reconciled():
         readiness.append(True)
         if len(readiness) == 1:
-            raise relations.RelationReconciliationRequired("Library sources changed")
+            raise relations.RelationReconciliationRequired("Library sources changed") from GalleryPublicationConflict()
 
     owner._reconciled = reconciled
     owner._run()
     assert readiness == [True, True] and waits == [30.0]
+
+
+def test_readiness_refused_for_another_reason_is_not_asked_again_for_ever():
+    """No stored relation rows to serve: asking again reads the same and changes nothing."""
+    readiness, waits = [], []
+    owner = _owner([True, True], None, waits)
+
+    def reconciled():
+        readiness.append(True)
+        raise relations.RelationReconciliationRequired("No stored relation rows")
+
+    owner._reconciled = reconciled
+    with pytest.raises(relations.RelationReconciliationRequired):
+        owner._run()
+    assert readiness == [True] and waits == []
 
 
 def test_a_parked_owner_is_never_requested_again_in_this_process():

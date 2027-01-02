@@ -12,7 +12,12 @@ export class CopyShownSongs {
     return this.tabs.nth(index);
   }
 
-  // Each listed song in order: its file, the title's own text, the cover text and the guest line.
+  // The folder a copy's tab names: its tooltip. A listed file is named by a reference, not by its place on disk.
+  async folderOf(index) {
+    return (await this.tab(index).getAttribute('title')) || '';
+  }
+
+  // Each listed song in order: its file's reference, the title's own text, the cover text and the guest line.
   async readSongs() {
     // parity-check: allow-read-only-measurement-evaluate -- read the drawn track rows' titles, cover texts and guests
     return this.rows.evaluateAll((rows) => rows.map((row) => {

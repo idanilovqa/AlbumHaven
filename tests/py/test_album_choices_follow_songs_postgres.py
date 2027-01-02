@@ -731,7 +731,9 @@ def test_live_an_album_renamed_onto_another_albums_name_and_back_is_as_it_was(
         "the songs are on the album they left")
     assert _album_of(fixture, third["path"])["album_id"] == other["album_id"]
     assert _shown(fixture, album)["gallery"] > 0, "the album is in the gallery again"
-    assert _lost(fixture, album, kinds) == [], "a choice did not come back"
+    # Edit Tags ends a keep-together mark when it takes the songs out of the album, by a rule of its own.
+    assert _lost(fixture, album, kinds) == [
+        kind for kind in kinds if kind == "kept together" and by == "Edit Tags"], "a choice did not come back"
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert connection.execute(_VALUES.format(key=_BY_KEY), album).fetchone() == mine
         assert connection.execute(_VALUES.format(key=_BY_KEY), other).fetchone() == own, "the other album changed"

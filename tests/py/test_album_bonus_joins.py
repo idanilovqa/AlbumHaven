@@ -345,13 +345,44 @@ def test_a_box_of_albums_stays_apart_unless_every_album_is_titled_as_the_box_is(
     of one another, whole discs or not."""
     box = {**_two_discs("00000000-0000-4000-8000-000000000026"), "title": "Orrin Vale: The First Years"}
     assert _discs("Glasswork", "Marrow", edition=box) == {2: ("apart", None, "main_disc")}
-    # A box named like its first album: the second album's title does not begin with it, so the box stays apart.
+    # A release titled as the album of its first disc is that album: its later disc is a disc of it under any name.
     named_like_first = {**box, "title": "Glasswork"}
-    assert _discs("Glasswork", "Marrow", edition=named_like_first) == {2: ("apart", None, "main_disc")}
-    # Only when every album's title begins with the release's title do the titles name one album: "Glasswork" and
-    # "Glasswork Sessions" on a release called "Glasswork" read as that album and a disc of it, and nothing in the
-    # titles says otherwise.
+    assert _discs("Glasswork", "Marrow", edition=named_like_first) == {2: ("joined", 1, 2)}
     assert _discs("Glasswork", "Glasswork Sessions", edition=named_like_first) == {2: ("joined", 1, 2)}
+    # Titled as the album of a later disc, it names no album its first disc belongs to.
+    assert _discs("Marrow", "Glasswork", edition=named_like_first) == {2: ("apart", None, "main_disc")}
+
+
+def test_a_disc_under_its_own_name_is_a_disc_of_the_album_titled_as_the_release():
+    """One album is the release's first disc under the release's title, another its second disc under that disc's
+    own name: one album of two discs."""
+    for first, second in (("Glasswork", "Live In Marrow"), ("Glasswork (Deluxe Edition)", "Live In Marrow"),
+                          ("Glasswork", "CD2 - Live In Marrow"), ("Glasswork CD1", "Glasswork CD2 - Live In Marrow")):
+        assert _discs(first, second) == {2: ("joined", 1, 2)}, (first, second)
+    # A title that numbers a disc of another album names that album.
+    assert _discs("Glasswork", "Marrow CD2") == {2: ("apart", None, "main_disc")}
+    # Less than its whole disc in order, it stays as it was.
+    assert _discs("Glasswork", "Live In Marrow", bonus=BONUS[:3]) != {2: ("joined", 1, 2)}
+    swapped = [{**BONUS[1], "track_number": 1}, {**BONUS[0], "track_number": 2}, *BONUS[2:]]
+    assert _discs("Glasswork", "Live In Marrow", bonus=swapped) == {2: ("apart", None, "main_disc")}
+
+
+def test_every_later_disc_under_its_own_name_joins_the_album_of_the_first_and_no_disc_is_joined_twice():
+    third = _songs(17, 3)
+    edition = {**_two_discs("00000000-0000-4000-8000-000000000036"), "title": "Glasswork"}
+    edition["media"].append({"position": 3, "title": None, "tracks": _release("x", third)["media"][0]["tracks"]})
+    decided = bonus_join_decisions(
+        [_album(3, "Live In Marrow", third), _album(1, "Glasswork", MAIN), _album(2, "Night Takes", BONUS)],
+        [{**_result(number, edition), "disc_position": number} for number in (3, 1, 2)], {edition["id"]: edition})
+    assert sorted((item["bonus_album_id"], item["state"], item["main_album_id"], item["bonus_disc"])
+                  for item in decided) == [(2, "joined", 1, 2), (3, "joined", 1, 3)]
+    # Two albums held for the same disc: neither is joined.
+    copy = [{**song, "id": 100 + song["id"]} for song in BONUS]
+    twice = bonus_join_decisions(
+        [_album(1, "Glasswork", MAIN), _album(2, "Live In Marrow", BONUS), _album(3, "Live In Marrow", copy)],
+        [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2},
+         {**_result(3, edition), "disc_position": 2}], {edition["id"]: edition})
+    assert [item for item in twice if item["state"] == "joined"] == []
 
 
 def test_three_whole_discs_of_one_release_join_the_album_of_the_first():

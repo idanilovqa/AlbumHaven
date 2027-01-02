@@ -21,10 +21,10 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 
 _SETTINGS = {
     "as today, 4 MB": "reset (fastupdate, gin_pending_list_limit)",
-    "256 kB": "set (gin_pending_list_limit = 256)",
     "64 kB": "set (gin_pending_list_limit = 64)",
-    "no list": "set (fastupdate = off)",
+    "64 kB, songs and files 4 MB": "set (gin_pending_list_limit = 64)",
 }
+_SONG_INDEXES = ("library.local_track_files_", "library.local_tracks_")
 
 
 def _limit(fixture, setting, names=None):
@@ -71,6 +71,8 @@ def test_how_long_the_waiting_lists_may_grow(watcher_repair_inventory, capsys, m
     for name in order:
         _start_over(fixture)
         names = _limit(fixture, _SETTINGS[name], names)
+        if "songs and files" in name:
+            _limit(fixture, "reset (gin_pending_list_limit)", [one for one in names if one.startswith(_SONG_INDEXES)])
 
         def say(text, name=name):
             with capsys.disabled():

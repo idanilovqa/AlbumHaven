@@ -13,7 +13,7 @@ import select
 from collections.abc import Callable, Mapping
 from itertools import count
 from contextlib import ExitStack, contextmanager
-from threading import Condition, Lock, Thread, current_thread, get_ident
+from threading import Condition, Lock, Thread, Timer, current_thread, get_ident
 from time import monotonic, perf_counter, sleep
 from weakref import WeakSet
 
@@ -22,6 +22,7 @@ from music_app.services import foreground_requests
 try:  # Keep schema-independent tooling importable.
     from psycopg import Connection, Cursor, Error, OperationalError, ServerCursor
     from psycopg.conninfo import conninfo_to_dict
+    from psycopg.pq import TransactionStatus
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool, PoolClosed, PoolTimeout
 except ImportError:  # pragma: no cover
@@ -32,6 +33,7 @@ except ImportError:  # pragma: no cover
     PoolTimeout = TimeoutError
     PoolClosed = RuntimeError
     conninfo_to_dict = None
+    TransactionStatus = None
     dict_row = None
 
 _LOGGER = logging.getLogger(__name__)
@@ -894,13 +896,68 @@ def _warm_idle_connections(pool, warm) -> bool:
     return True
 
 
-def close_pools() -> None:
+# A background worker's own connection between two of its passes: key -> (connection, the timer that closes it).
+_kept: dict[object, tuple[object, Timer]] = {}
+_closings = 0
+
+
+@contextmanager
+def kept_connection(key, connect):
+    """A background worker's own connection, which `connect` opens, kept open for its next pass within
+    `_MAX_IDLE_SECONDS`. No pool lends it, so a pass may set up session state on it and ends that state itself.
+    Passes at the same time each have their own. One the server dropped is replaced before the pass begins; a
+    pass that fails closes its connection, and nothing is run a second time."""
     with _lock:
+        connection, timer = _kept.pop(key, (None, None))
+        closings = _closings
+    if timer is not None:
+        timer.cancel()
+        if _may_be_dropped(connection):
+            connection.close()
+            connection = None
+    if connection is None:
+        connection = connect()
+    try:
+        yield connection
+    except BaseException:
+        connection.close()
+        raise
+    if connection.closed or connection.info.transaction_status != TransactionStatus.IDLE:
+        connection.close()
+        return
+    timer = Timer(_MAX_IDLE_SECONDS, _close_kept, (key, connection))
+    timer.daemon = True
+    with _lock:
+        keeps = key not in _kept and closings == _closings
+        if keeps:
+            _kept[key] = (connection, timer)
+            timer.start()
+    if not keeps:
+        connection.close()
+
+
+def _close_kept(key, connection) -> None:
+    with _lock:
+        if _kept.get(key, (None, None))[0] is not connection:
+            return  # a pass took it just now
+        del _kept[key]
+    connection.close()
+
+
+def close_pools() -> None:
+    global _closings
+    with _lock:
+        _closings += 1
+        kept = list(_kept.values())
+        _kept.clear()
         pools = list(_pools.values())
         connect_states = list(_connect_states.values())
         _pools.clear()
         _connect_states.clear()
         _connection_warmers.clear()
+    for connection, timer in kept:
+        timer.cancel()
+        connection.close()
     for connect_state in connect_states:
         connect_state.closed()
     for pool in pools:

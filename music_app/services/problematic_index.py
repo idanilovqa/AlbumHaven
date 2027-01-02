@@ -28,7 +28,7 @@ from typing import Any, NoReturn
 from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
-from music_app.services.postgres_connections import tcp_keepalives
+from music_app.services.postgres_connections import kept_connection, tcp_keepalives
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -532,10 +532,14 @@ def _worker_connection(repository: Any) -> Any:
 
 
 @contextmanager
-def _evaluation_lock(repository: Any, *, deploy_step: bool = False) -> Iterator[tuple[Any, int | None, bool]]:
+def _evaluation_lock(repository: Any, *, deploy_step: bool = False,
+                     keep_connection: bool = False) -> Iterator[tuple[Any, int | None, bool]]:
     """(connection, library id, whether this pass holds the evaluation lock), on the worker's own
-    connection; the lock is released on every path."""
-    with _worker_connection(repository) as connection:
+    connection; the lock is released on every path. With ``keep_connection`` the next pass finds the
+    connection still open; the deploy step's second lock ends only when its connection closes."""
+    own = (kept_connection((repository._database_url, "problematic-index"), lambda: _worker_connection(repository))
+           if keep_connection else _worker_connection(repository))
+    with own as connection:
         library_id = _library_id(connection)
         locked = library_id is not None and bool(_value(connection.execute(
             "select pg_try_advisory_lock(%s, %s::integer) as locked", (_LOCK_NAMESPACE, library_id),
@@ -1340,7 +1344,7 @@ def _maintain(repository: Any, *, job: Any = None) -> None:
     report = None if job is None else (
         lambda phase, done, total: job.progress(done=done, total=total) if phase == _INDEX_PHASE else None)
     try:
-        with _evaluation_lock(repository) as (connection, library_id, locked):
+        with _evaluation_lock(repository, keep_connection=True) as (connection, library_id, locked):
             if not locked:
                 return
             _held, free = _bring_up_to_date(repository, connection, library_id, report=report)

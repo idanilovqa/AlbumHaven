@@ -31,6 +31,8 @@ def test_every_sites_rating_lands_on_one_scale(verdict, score):
 @pytest.mark.parametrize(("site", "verdict", "printed"), [
     ("Angry Metal Guy", "Good!", "3.0 / 5"), ("Angry Metal Guy", "Very Good", "3.5 / 5"), ("Angry Metal Guy", "Iconic", "5.0 / 5"),
     ("Angry Metal Guy", "Disappointing", "2.0 / 5"), ("Angry Metal Guy", "4.0 / 5", "4.0 / 5"),
+    ("Angry Metal Guy", "Very Good…", "3.5 / 5"), ("Angry Metal Guy", "Iconic! 1", "5.0 / 5"),
+    ("Angry Metal Guy", "Consensus: Great!! 3", "4.0 / 5"), ("Angry Metal Guy", "Good 45", "Good 45"),
     ("Angry Metal Guy", "Recommended", "Recommended"), ("Angry Metal Guy", "", ""), ("Clash", "Good!", "Good!"),
 ])
 def test_a_sites_own_scale_word_is_printed_as_its_number(site, verdict, printed):

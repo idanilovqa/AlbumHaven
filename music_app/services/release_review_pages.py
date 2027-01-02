@@ -29,7 +29,8 @@ _WORDED_SCORES = (
     (re.compile(r"highly recommended|очень рекомендую", re.I), 90),
     (re.compile(r"\brecommended\b|рекомендую", re.I), 80),
     # Angry Metal Guy's words for its own numbers, from 5.0 down.
-    *((re.compile(rf"^\s*{word}\s*!*\s*$", re.I), score) for word, score in (
+    # A verdict may end in "!", "…" or a footnote's digit, and a double review opens with "Consensus:".
+    *((re.compile(rf"^\s*(?:consensus:\s*)?{word}\s*[!….]*\s*\d?\s*$", re.I), score) for word, score in (
         ("iconic", 100), ("excellent", 90), ("great", 80), ("very good", 70), ("good", 60), ("mixed", 50),
         ("disappointing", 40), ("bad", 30), ("embarrassing", 20))),
 )

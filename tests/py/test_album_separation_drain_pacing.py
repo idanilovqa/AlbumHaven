@@ -10,6 +10,40 @@ from music_app.services import album_separation_drain as separation
 from music_app.services import foreground_requests
 
 
+def test_albums_queued_before_the_start_are_decided_after_the_first_pages_and_not_beside_the_first_save(monkeypatch):
+    """Left to the first save's request for the pass, a queue that waited since before the start was taken whole
+    beside that save's publications."""
+    import threading
+
+    events, first_pages_done = [], threading.Event()
+
+    def between_requests():
+        events.append("waited for requests")
+        assert first_pages_done.wait(5)
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://start", "ALBUM_HAVEN_BACKGROUND_MODE": "inprocess"}
+    monkeypatch.setattr(separation.time, "sleep", lambda seconds: events.append(("slept", seconds)))
+    monkeypatch.setattr(foreground_requests, "wait_between_requests", between_requests)
+    monkeypatch.setattr(separation, "drain", lambda _config: events.append("pass"))
+    monkeypatch.setattr(separation, "_QUEUED", set())
+
+    separation.queue_drain_after_start(config, after_seconds=5.0)
+    for _ in range(100):
+        if "waited for requests" in events:
+            break
+        threading.Event().wait(0.05)
+    assert events == [("slept", 5.0), "waited for requests"], "The pass ran beside the start's first pages."
+    separation.queue_drain(config)  # a save meanwhile: the waiting pass takes its albums too
+    first_pages_done.set()
+    separation.wait_for_background_work(5)
+    assert events == [("slept", 5.0), "waited for requests", "pass"]
+
+    del events[:]
+    separation.queue_drain(config)  # a save after the start's pass asks for its own, at once
+    separation.wait_for_background_work(5)
+    assert events == ["pass"]
+
+
 def test_the_pass_rests_as_long_as_each_batch_worked_and_one_second_at_most(monkeypatch):
     clock, events = [0.0], []
     batches = iter([(0.2, 300), (3.0, 100), (0.05, 7), (0.01, None)])

@@ -19997,6 +19997,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/album_separation_drain.py#_drain_after_start",
+      "action": "The album separation pass of the application's start: after the start's delay and between requests, the same pass as a save's request runs",
+      "entrypoints": [
+        "py:music_app/services/album_separation_drain.py#_drain_after_start:background:executor"
+      ],
+      "owners": [
+        "music_app/services/album_separation_drain.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/album_separation_drain.py#_drain_in_process",
       "action": "The album separation pass in this process: the albums 0464's triggers queued, a keyed batch per transaction, stepping aside and resting between batches",
       "entrypoints": [

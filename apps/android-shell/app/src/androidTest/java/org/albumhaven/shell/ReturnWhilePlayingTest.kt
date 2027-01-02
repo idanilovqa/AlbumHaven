@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.webkit.WebView
 import androidx.core.net.toUri
@@ -12,6 +13,8 @@ import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.albumhaven.playback.engine.DrawnFrame
+import org.albumhaven.playback.engine.drawnInTimeMs
 import org.albumhaven.shell.RealServerPhone.Companion.LONG_TRACK
 import org.albumhaven.shell.RealServerPhone.Companion.SHORT_TRACK
 import org.albumhaven.shell.RealServerPhone.Screen
@@ -66,7 +69,8 @@ class ReturnWhilePlayingTest {
      *  - the page is the same document, never loaded again, with nothing over it;
      *  - within [CURRENT_WITHIN_MS] the mini player and the album's row show the song playing now at
      *    the time the phone plays, and every frame drawn since the return showed either the page as
-     *    it was left or that song at its real time: never an earlier song or position racing by;
+     *    it was left or that song at its real time: never an earlier song or position racing by.
+     *    The limit holds for the time the page recorded with the frame, however late the check reads it;
      *  - no position the phone had played more than [STALE_MS] earlier reaches the page;
      *  - a tap on Pause pauses the phone at once, and a tap on Play plays it again.
      */
@@ -106,28 +110,41 @@ class ReturnWhilePlayingTest {
 
         // The current song at the phone's own time, at once, and drawn: the page's script can answer before
         // the page draws its first frame, and a tap then would end the frames checked below without one.
-        var now: Shown? = null
-        var heard = 0L
-        var heardWall = 0L
+        // A slow phone may answer this check long after that frame, so the frame's own time is judged.
+        var advancedWall = 0L
         while (true) {
             val playback = phone.playback()
-            heardWall = System.currentTimeMillis()
-            heard = playback.positionMs
-            now = shown(screen)
-            val current = playback.state == NativePlaybackState.PLAYING && playback.currentTitle == LONG_TRACK &&
-                now!!.plays(LONG_TRACK) && now!!.within(heard / 1000.0, before = CURRENT_SECONDS, after = CURRENT_SECONDS)
-            val drawn = framesAround(screen, returnedWall)
-            if (current && drawn.any { (after, frame) -> after >= 0 && frame.plays(LONG_TRACK) }) break
-            assertTrue(
-                "${SystemClock.elapsedRealtime() - returned} ms after the return the page shows $now while the phone plays " +
-                    "${playback.currentTitle} at ${playback.positionMs} ms (${playback.state}); limit $CURRENT_WITHIN_MS ms; " +
-                    "drawn, by ms after the return: $drawn",
-                SystemClock.elapsedRealtime() - returned < CURRENT_WITHIN_MS,
-            )
+            // The long song has played without a stop since Android advanced to it.
+            advancedWall = System.currentTimeMillis() - playback.positionMs
+            val page = phone.js(screen, PAGE_NOW) as JSONObject
+            val answeredMs = page.getLong("at") - returnedWall
+            val now = page.getJSONObject("shown").toShown()
+            val playing = playback.state == NativePlaybackState.PLAYING && playback.currentTitle == LONG_TRACK
+            val current = { shown: Shown, afterMs: Long ->
+                playing && shown.plays(LONG_TRACK) &&
+                    shown.within((returnedWall + afterMs - advancedWall) / 1000.0, before = CURRENT_SECONDS, after = CURRENT_SECONDS)
+            }
+            val frames = page.getJSONArray("frames").objects().map { frame ->
+                (if (frame.isNull("at")) null else frame.getLong("at") - returnedWall) to frame.toShown()
+            }
+            val drawn = frames.map { (afterMs, frame) -> DrawnFrame(afterMs, showsSong = current(frame, afterMs ?: 0)) }
+            val state = {
+                "$answeredMs ms after the return the page shows $now while the phone plays ${playback.currentTitle} at " +
+                    "${playback.positionMs} ms (${playback.state}); limit $CURRENT_WITHIN_MS ms; " +
+                    "drawn, by ms after the return: $frames"
+            }
+            val drawnMs = drawnInTimeMs(drawn, answeredMs, CURRENT_WITHIN_MS, state)
+            if (drawnMs != null && current(now, answeredMs)) {
+                Log.i(
+                    "ReturnWhilePlaying",
+                    "FTC-SHELL-028: $LONG_TRACK drawn $drawnMs ms after the return; this check had its answer after " +
+                        "${SystemClock.elapsedRealtime() - returned} ms",
+                )
+                break
+            }
+            if (answeredMs >= CURRENT_WITHIN_MS) throw AssertionError(state())
             SystemClock.sleep(50)
         }
-        // The long song has played without a stop since Android advanced to it.
-        val advancedWall = heardWall - heard
 
         // Taps reach the page at once.
         val tappedWall = System.currentTimeMillis()
@@ -330,10 +347,9 @@ class ReturnWhilePlayingTest {
             Regex("""^(\d+):(\d{2})""").find(time)?.destructured?.let { (m, s) -> m.toInt() * 60 + s.toInt() }
     }
 
-    private fun shown(screen: Screen): Shown {
-        val shown = phone.js(screen, "window.__ahReturn.shown()") as JSONObject
-        return Shown(shown.strings("titles"), shown.getString("time"), shown.strings("rows"), shown.getString("rowTime"))
-    }
+    private fun shown(screen: Screen) = (phone.js(screen, "window.__ahReturn.shown()") as JSONObject).toShown()
+
+    private fun JSONObject.toShown() = Shown(strings("titles"), getString("time"), strings("rows"), getString("rowTime"))
 
     /** What each drawn frame showed, whenever that changed, by milliseconds after the return: below zero before it. */
     private fun framesAround(screen: Screen, returnedWall: Long): List<Pair<Long, Shown>> =
@@ -392,6 +408,9 @@ class ReturnWhilePlayingTest {
 
         /** Past the foreground watchdog (5 s) and the return picture's longest stay (6 s). */
         const val SETTLED_AFTER_MS = 9_000L
+
+        /** What the page shows, every frame it recorded, and its clock at that moment, in one answer. */
+        const val PAGE_NOW = "({ at: Date.now(), shown: window.__ahReturn.shown(), frames: window.__ahReturn.frames })"
 
         /** Records, beside [RECORDER], the player's title and time after every change of either, drawn or not. */
         const val BAR_CHANGES = """(() => {

@@ -22,6 +22,7 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const { appStartWitness } = require('./ci/app-start-witness.cjs');
+const { slowMeasuresInAppLog } = require('./ci/slow-measure-app-log.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const { hardCeilingFailures } = require('./ci/flake-report.cjs');
@@ -2526,6 +2527,7 @@ function runPerformanceAttempt(
     fs.mkdirSync(artifactDir, { recursive: true });
     fs.writeFileSync(path.join(artifactDir, 'app-start-witness.json'), `${JSON.stringify({ starts: appStartWitness(combinedOutput) }, null, 1)}\n`);
   }
+  for (const entry of slowMeasuresInAppLog(combinedOutput)) console.log(`[slow-measure-app] ${JSON.stringify(entry)}`);
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
   const structuredJsonReport = jsonReport && artifactDir

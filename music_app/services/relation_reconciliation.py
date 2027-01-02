@@ -125,9 +125,12 @@ class RelationReconciliationOwner:
         return True
 
     def _run(self) -> None:
-        from music_app.services.relation_projection_postgres import RelationInitializationRequired
+        from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+        from music_app.services.relation_projection_postgres import (
+            RelationInitializationRequired, RelationReconciliationRequired,
+        )
 
-        attempt = 0
+        attempt = changes = 0  # failures in a row, and library changes that came while readiness ran
         while not self._stop.is_set():
             try:
                 self.run_once()
@@ -154,10 +157,23 @@ class RelationReconciliationOwner:
                     return
                 continue
             self._logger.info("Relation reconciliation replayed the journaled albums; tag edits may resume.")
+            attempt = 0  # the next failure is a streak of its own
             if self._needs_recovery_entry:
                 self._record("recovered", "")
-            if not self._stop.is_set():
+            if self._stop.is_set():
+                return
+            try:
                 self._reconciled()
+            except RelationReconciliationRequired as refusal:
+                if not isinstance(refusal.__cause__, GalleryPublicationConflict):
+                    raise  # another replay changes nothing
+                # The library changed again while readiness ran. It cannot start this running owner, so go on here.
+                wait = self._backoff[min(changes, len(self._backoff) - 1)]
+                changes += 1
+                self._logger.warning("Relation readiness needs another replay in %.0f s: %s", wait, refusal)
+                if self._stop.wait(wait):
+                    return
+                continue
             return
 
     def _record(self, event: str, message: str) -> None:

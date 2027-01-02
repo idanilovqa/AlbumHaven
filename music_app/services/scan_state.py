@@ -280,6 +280,40 @@ def publish_scan_folders(
     )
 
 
+def _adopt_saves_made_meanwhile(
+    adapter,
+    publication_state: dict[str, object],
+    *,
+    since: float,
+    inventory_revision: int | None,
+    cover_revision: int | None,
+    separate_release_keys,
+) -> None:
+    """What was saved while a first scan ran is stored already, and its batches left it alone; the scan's own copy,
+    which becomes this process's library, takes it too. Asked after the scan's end, which saves pass as well; that end
+    advances the inventory revision once itself. Nothing is read where nobody saved anything."""
+    if inventory_revision is not None and int(adapter.load_inventory_mutation_revision()) != inventory_revision + 1:
+        _merge_newer_published_inventory(
+            adapter, publication_state, since=since, separate_release_keys=separate_release_keys)
+    if cover_revision is not None and int(adapter.load_cover_mutation_revision()) != cover_revision:
+        _adopt_newer_cover_selections(
+            adapter, publication_state, since_revision=cover_revision, separate_release_keys=separate_release_keys)
+
+
+def _stores_no_file(adapter, logger) -> bool:
+    """Whether the library stores no file at all, a missing one included. An empty scan cache does not say so: after
+    a change of the library's folders, or a first scan that was interrupted, files are stored that only a scan's
+    whole publication settles."""
+    stores_any_file = getattr(adapter, "stores_any_file", None)
+    if not callable(stores_any_file):
+        return False
+    try:
+        return not stores_any_file()
+    except Exception:
+        logger.exception("Could not read whether the library stores any file; its scan publishes in full.")
+        return False
+
+
 def _without_newer_publications(
     scanned: Mapping[str, dict[str, object]],
     latest: Mapping[str, object],
@@ -518,6 +552,9 @@ def refresh_library_state(
             scan_generation=scan_generation,
          history_scope=history_scope)
 
+    # Asked once, before the first batch: a library that stores no file yet has nothing a scan could miss.
+    first_scan = (not ignore_existing_cache and not existing_cache and not file_cache and not disk_error
+                  and _stores_no_file(scan_cache_adapter, logger))
     library_at_start = existing_cache
     if file_cache and (not existing_cache or published_since_load or disk_last_scan > last_scan):
         library_at_start = dict(file_cache)  # its own copy: below it becomes the live library, which saves write into
@@ -657,6 +694,8 @@ def refresh_library_state(
         cover_check = LocalCoverScanCheck(scan_started_at, checked_at, full_rescan=ignore_existing_cache)
         publication_state["cover_inventory_check"] = cover_check
 
+    publication_state["_load_known_cue_sheets"] = getattr(scan_cache_adapter, "load_active_cue_sheets", None)
+
     # Albums publish as their folders finish reading; the final publication
     # below then writes only what the batches did not, plus stale-marking.
     publish_folders = getattr(scan_cache_adapter, "persist_targeted_inventory_mutation", None)
@@ -718,9 +757,11 @@ def refresh_library_state(
             }
         # A quick scan (the status button: cached entries, no Full Rescan) publishes only what changed (owner,
         # 2026-12-01): its batches wrote each folder with a file whose stat changed or that the folder cover rule
-        # changed, and its end only marks the files it no longer found.
+        # changed, and its end only marks the files it no longer found. A new library's first scan ends the same way:
+        # its batches wrote every folder. Writing them all once more held every save for the length of that write.
+        ends_as_first_scan = first_scan and not projection_explicitly_stale  # stale relations are rebuilt whole
         quick_publication = bool(
-            finish_quick_scan is not None and progressive_publisher is not None and existing_cache
+            finish_quick_scan is not None and progressive_publisher is not None and (existing_cache or ends_as_first_scan)
             and not ignore_existing_cache and requested_scan_mode != "manual_full_rescan"
             # Stale relations go to their owner (below), not into a full publication of this scan.
             and (not relations_need_refresh or request_relation_catch_up is not None)
@@ -777,7 +818,18 @@ def refresh_library_state(
                 expected_scan_generation=scan_generation,
                 publication_state=publication_state,
                 previous_file_cache=existing_cache,
+                first_scan=ends_as_first_scan,
             )
+            if ends_as_first_scan:
+                _adopt_saves_made_meanwhile(
+                    scan_cache_adapter, publication_state,
+                    since=scan_started_at - _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS,
+                    inventory_revision=expected_inventory_mutation_revision,
+                    cover_revision=expected_cover_mutation_revision,
+                    separate_release_keys=new_separate_release_keys,
+                )
+                rebuilt_albums = publication_state["albums"]
+                new_file_cache = publication_state["file_cache"]
             # A quick scan with stale relations runs only with their owner to hand them to (the gate above), once
             # per scan: an owner already handed them (a newer disk snapshot) has them, and its state has moved on.
             if relations_need_refresh and not relations_handed_off:
@@ -845,6 +897,7 @@ def refresh_library_state(
                     )
         publication_state.pop("cover_inventory_checked_at", None)
         publication_state.pop("scan_library_roots", None)
+        publication_state.pop("_known_cue_sheets", None)
         with cache_lock:
             library_state["published_root_identity"] = root_identity
         if ignore_existing_cache and local_cover_inventory is not None:

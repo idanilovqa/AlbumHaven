@@ -789,7 +789,8 @@
       "proof": "contract",
       "requestOwnership": {
         "allowed": [
-          "/app-copy/account"
+          "/app-copy/account",
+          "/health"
         ],
         "forbidden": []
       },
@@ -828,6 +829,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:app-copy.js#serverAnswers",
+      "action": "One /health request: in place of a repeated account check while the line shows, else at most one beside or after an account check",
+      "entrypoints": [
+        "js:music_app/static/js/app-copy.js#serverAnswers:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/app-copy.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/health"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:app-copy.js#setServerUnreachable",
@@ -18524,6 +18547,43 @@
       "rollback": "Resolving any path per write (for example every suppressed path) makes path_resolves exceed 0 and grow with the saves in flight, and the contract fails."
     },
     {
+      "id": "py:services/emptied_cover_return.py#EmptiedCoverReturn._run",
+      "action": "Look once in the own folders of the albums whose user-chosen cover was emptied for a file with the recorded bytes, in batches by album id, and show it again",
+      "entrypoints": [
+        "py:music_app/services/emptied_cover_return.py#EmptiedCoverReturn._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/emptied_cover_return.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 200,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 4,
+        "open_calls": 6,
+        "stat_calls": 4,
+        "pool_leases": 4,
+        "leases_held_across_io": 0,
+        "sql_statements": 14,
+        "worker_wakes": 1,
+        "scanned_rows": 500
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_emptied_cover_return_postgres.py::test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size",
+      "testIdentity": "test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size",
+      "rollback": "The look reads the emptied choices by their index and opens only their own folders; a version that reads the whole library, holds a connection while the disk answers, or runs again after it finished fails its budgets. Reverting drops the look: covers an earlier version emptied stay empty."
+    },
+    {
       "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",
       "action": "Stat the next batch of track files without a stored identity from the saved cursor and store their identities (migration 0358 one-time backfill)",
       "entrypoints": [
@@ -21458,7 +21518,7 @@
     },
     {
       "id": "py:services/scan_cache_persistence.py#_publish_album_credits",
-      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice gets one stat (one read only when it lies outside the album's folders) and shows absent when gone",
+      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice follows its file or shows absent as proven before the lock; at most 20 choices without a valid proof get one stat each",
       "entrypoints": [
         "py:music_app/services/scan_cache_persistence.py#_publish_album_credits:publisher:name"
       ],
@@ -21472,21 +21532,21 @@
       "workClass": "affected-set",
       "proof": "contract",
       "cardinalities": {
-        "small": 10,
-        "production": 200
+        "small": 200,
+        "production": 1000
       },
       "budgets": {
-        "stat_calls": 200,
+        "stat_calls": 20,
         "open_calls": 0,
         "filesystem_enumerations": 0
       },
       "growth": {
-        "metric": "open_calls",
+        "metric": "stat_calls",
         "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_absent_user_cover_bounded_contracts.py::test_an_album_publication_checks_the_disk_only_for_absent_user_choices",
       "testIdentity": "test_an_album_publication_checks_the_disk_only_for_absent_user_choices",
-      "rollback": "A folder listing, or reading every chosen file, per published album makes filesystem_enumerations or open_calls grow and the contract fails; stat_calls stays one per kept user choice (owner, 2026-12-07: absent chosen cover)."
+      "rollback": "A folder listing, or reading every chosen file, per published album makes filesystem_enumerations or open_calls grow and the contract fails; a stat per kept user choice under the lock makes stat_calls grow with the published albums (owner, 2026-12-07: absent chosen cover)."
     },
     {
       "id": "py:services/scan_cache_persistence.py#_published_artist_count_sql",
@@ -21801,7 +21861,7 @@
     },
     {
       "id": "py:services/stall_watch.py#StallWatch._run",
-      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
+      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms (ALBUM_HAVEN_STALL_WATCH_FROM_MS: 100 ms there) once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
       "entrypoints": [
         "py:music_app/services/stall_watch.py#StallWatch._run:background:thread"
       ],

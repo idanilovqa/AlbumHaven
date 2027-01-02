@@ -48,7 +48,7 @@ from music_app.services.library_scan_job import (
 )
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services import ignored_repair_intents, problematic_index
-from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+from music_app.services.gallery_projection_postgres import GalleryPublicationConflict, queue_journaled_relation_drain
 from music_app.services.library_browse_postgres import (
     invalidate_postgres_utility_projection_cache,
     refresh_postgres_utility_projections_after_edit,
@@ -1222,6 +1222,26 @@ def ensure_runtime_relation_projection_ready(
         if owner is not None:
             owner.request()
         raise
+    except GalleryPublicationConflict as conflict:
+        # Another writer changed the library during the replay; the journal keeps the albums. The replay owner
+        # publishes them in batches and runs readiness again. No failure: the status shows no error.
+        from music_app.services.scoped_relation_projection import relation_reconciliation_plan
+
+        library_state["relation_projection_failure"] = str(conflict)
+        library_state["relation_projection_rebuild_reason"] = "startup_rebuild_failed"
+        if relation_reconciliation_plan(app.config)["action"] == "backfill":
+            # A library-wide change waits. Readiness proves it itself; that owner would run the whole-library
+            # backfill for it. So readiness's own bounded retry runs it again.
+            retry = getattr(app, "relation_startup_retry", None)
+            if retry is not None:
+                retry.request()
+            raise
+        del library_state["relation_projection_failure"]
+        library_state["relation_projection_rebuild_reason"] = "reconciliation_required"
+        owner = getattr(app, "relation_reconciliation", None)
+        if owner is not None:
+            owner.request()
+        raise RelationReconciliationRequired(str(conflict)) from conflict
     except Exception as exc:
         library_state["last_error"] = str(exc)
         # Kept apart from last_error, which a scan clears: the start-up retry names this cause (U6.3a).
@@ -1607,6 +1627,7 @@ def refresh_relation_views_for_state(
         snapshot_options["cue_candidates"] = tuple(
             target_state.get("_cue_source_candidates") or ()
         )
+        snapshot_options["known_cue_sheets"] = target_state.get("_known_cue_sheets")
     elif guarded_live_repair:
         snapshot_options["publication_commit_guard"] = (
             lambda commit_action: _run_snapshot_commit_for_current_generation(
@@ -1696,6 +1717,7 @@ def finish_quick_scan_for_state(
     expected_scan_generation: int,
     publication_state: dict[str, object],
     previous_file_cache: Mapping[str, object],
+    first_scan: bool = False,
 ) -> None:
     """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). Its
     albums' relations are published first, with the relations step's progress, and the gallery scopes are made
@@ -1703,7 +1725,10 @@ def finish_quick_scan_for_state(
 
     While another owner holds the relations step (start-up readiness, its retry, reconciliation: relations not
     ready), the scan leaves that step to it. Reporting it finished here ended the step before that owner
-    published, and the page refreshed before the relations existed (FTC-RELATIONS-RETRY-001)."""
+    published, and the page refreshed before the relations existed (FTC-RELATIONS-RETRY-001).
+
+    ``first_scan``: a new library's first scan. This process has no relations of it yet, so it reads the stored ones
+    once they are published, as a whole publication would hand them back."""
     from music_app.services.gallery_projection_postgres import refresh_gallery_after_quick_scan
     from music_app.services.relation_reconciliation import relations_status_fields
 
@@ -1726,16 +1751,29 @@ def finish_quick_scan_for_state(
             lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"})
         ),
         after_missing_marks=_announce_missing_marks(library_state, config),
+        new_library_files=len(publication_state.get("file_cache") or {}) if first_scan else 0,
     )
     # Its walk found every root's CUE sheets, a sheet beside an unchanged file included: they publish as at a full
     # scan's end, or a sheet added beside a stored file never becomes an album.
-    reconcile_scan_cue_candidates(adapter, tuple(publication_state.get("_cue_source_candidates") or ()))
+    reconcile_scan_cue_candidates(
+        adapter, tuple(publication_state.get("_cue_source_candidates") or ()), config,
+        file_cache=publication_state.get("file_cache") or {},
+        known_sheets=publication_state.get("_known_cue_sheets"),
+    )
     # A startup preparation still running read the library before this scan (FTC-OPS-016): joined, then every
     # header still behind catches up by key (owner, 12-04: no whole-scope rebuild at a scan's end).
     refresh_gallery_after_quick_scan(config)
     # Read again: an owner may have taken the step (parked the index) while the scan ran.
     if library_state.get("relation_projection_ready") is not False:
         publication_state.update(_relations_ready_fields(finished["artist_count"]))
+        if first_scan:
+            from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+            from music_app.services.scoped_relation_projection import load_current_relation_state
+
+            # Start-up builds an empty library's gallery. Where that failed, nothing above builds it: it only catches
+            # up. One that is there is not built again.
+            ensure_gallery_projection_ready(config)
+            publication_state.update(load_current_relation_state(config))
 
 
 def _relations_ready_fields(canonical_artist_total: int) -> dict[str, object]:

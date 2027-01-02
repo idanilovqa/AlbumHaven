@@ -137,6 +137,30 @@ export function createScanStatusSampler(options = {}) {
   };
 }
 
+/** For a failed case only: when each status request left, how long its answer took, and what it said of the scan. */
+export async function attachScanStatusRequests(testInfo, samplesPath = process.env.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH) {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  let body;
+  try {
+    const lines = (await fs.promises.readFile(samplesPath, 'utf8')).split(/\r?\n/).filter(Boolean);
+    body = ['started (UTC), ms until answered, scan running, phase', ...lines.map((line) => {
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        return 'unfinished line';
+      }
+      if (!entry.status) return 'sampler error';
+      const { scan_in_progress: running, scan_phase: phase } = entry.status;
+      return `${new Date(entry.startedAtEpochMs).toISOString().slice(11, 23)} ${entry.durationMs} ${Boolean(running)} ${phase || 'idle'}`;
+    })].join('\n');
+  } catch (error) {
+    // The case keeps its own failure, never this record's.
+    body = `The status requests could not be read: ${error?.code || error?.name}`;
+  }
+  await testInfo.attach('scan-status-requests.txt', { body, contentType: 'text/plain' });
+}
+
 function statusPayloadFromSample(sample) {
   return {
     scan_in_progress: Boolean(sample.scanInProgress),

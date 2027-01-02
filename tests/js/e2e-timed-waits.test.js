@@ -16,6 +16,7 @@ const PLAIN_SLEEPS = {
   'tests/e2e/helpers/looseTracksPreparation.js': [1, 'samples the status'],
   'tests/e2e/helpers/managedAppLifecycle.js': [1, 'starts and stops the app'],
   'tests/e2e/helpers/ownedChromeLaunch.cjs': [1, 'ends the browser'],
+  'tests/e2e/helpers/programTimes.js': [1, 'gives up on a reader that does not answer, before and after the case'],
   'tests/e2e/helpers/realAppBenchmarkHelpers.js': [1, 'the warm-up before a measure'],
   'tests/e2e/helpers/scanPerformanceHelpers.js': [1, 'reads a half-written last sample again'],
   'tests/e2e/helpers/startupRelationProjectionReadiness.js': [1, 'the server is prepared before a measure'],
@@ -37,6 +38,7 @@ const PLAIN_TIMES = {
     startedAt: 'an unmeasured load', firstVisibleDecodedStartedAt: 'the page asks its own frames; the browser\'s paint time is judged',
   },
   'notificationHistoryPerformance.spec.js': { notificationCoverLookupStartedAt: 'read inside a measured action' },
+  'searchShownGalleryClock.js': { readAt: 'runs in the page, once per frame: what the page\'s own clock spends on reading' },
 };
 
 const lineOf = (source, index) => source.slice(0, index).split('\n').length;

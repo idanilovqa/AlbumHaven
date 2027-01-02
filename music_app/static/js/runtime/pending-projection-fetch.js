@@ -85,7 +85,11 @@ function tellAppCopyReachability(unreachable) {
 }
 
 function noteServerReachable() {
-  if (!serverReachability.unreachable) return;
+  if (!serverReachability.unreachable) {
+    // The page's line can be there without this state: a copy starts with it (app-copy.js).
+    if (typeof window !== 'undefined') window.AlbumHavenAppCopy?.serverAnswered?.();
+    return;
+  }
   serverReachability.unreachable = false;
   tellAppCopyReachability(false);
   // Scripts outside the runtime (settings sync, client-device-preferences.js) retry on it.
@@ -122,6 +126,8 @@ function noteServerUnreachable() {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('offline', () => noteServerUnreachable());
 }
+// The copy's own checks (app-copy.js) can get the first answer.
+if (typeof window !== 'undefined') window.AlbumHavenAppCopy?.onOwnCheckAnswered?.(noteServerReachable);
 
 function scheduleReachabilityProbe() {
   clearTimeout(serverReachability.timer);

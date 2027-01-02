@@ -9,6 +9,8 @@
 //   the page then brings itself up to date. Once the server's data names another build, kept pages
 //   of older builds go and a tab opened from one loads once more from the server (serverBuild).
 //   Back and Forward wait for the server as `web` does: nothing of the library paints before it answers.
+//   With nothing kept to show and the server unreachable, the page is loaded once more past the worker:
+//   the app hears only of a failed load the worker had no part in, and then shows its own Retry screen.
 // - `web` (a browser, `?mode=web`): the server answers first, however slowly; the copy answers only
 //   when the server cannot be reached or fails at its gateway.
 // A copy is shown for at most seven days, and never past the end of the session the server named.
@@ -104,6 +106,8 @@
   // waiting first: the copy still answers only after a check fails, so a server that answers is
   // waited for.
   const UNREACHABLE_KNOWN_MS = 60000;
+  // How soon the load sent past the worker follows; one that never came sends no later opening past it.
+  const PAST_WORKER_MS = 5000;
   // What places one page of the paged gallery, or names one artist in it, rather than naming a
   // different gallery (other categories, scope or display).
   const GALLERY_PAGE_PARAMS = [
@@ -207,6 +211,8 @@
       unreachableAt = now();
       answeredSince = false;
     };
+    // The one page load sent past the worker (loadPastWorker), until it comes.
+    let pastWorker = null;
     // The Android app's tabs opened from a kept page, by client id, with the build that page loads.
     const openedFromCopy = new Map();
     // The build the server last named on its data; kept pages of another build go once (serverBuild).
@@ -538,12 +544,32 @@
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     }
 
+    // The Android app only: [network], or, when the server cannot be reached and nothing kept was there to show,
+    // the same address again, which [route] then leaves to the network. That load's result stands, so there
+    // is never a second time round.
+    async function loadPastWorker(url, network) {
+      const response = await network.catch((error) => {
+        if (mode === 'web') throw error;
+        return null;
+      });
+      if (response && (mode === 'web' || !gatewayFailure(response))) return response;
+      pastWorker = { key: pageKey(url), at: now() };
+      return Response.redirect(url.href, 302);
+    }
+
+    function comesPastWorker(url) {
+      const expected = pastWorker;
+      if (expected?.key !== pageKey(url)) return false;
+      pastWorker = null;
+      return now() - expected.at < PAST_WORKER_MS;
+    }
+
     async function navigate(request, event) {
       const url = new URL(request.url);
       const throughHistory = request.isHistoryNavigation === true || request.cache === 'force-cache';
-      if (mode === 'web' || throughHistory) return pageAnswer(await serverFirst(url, event));
+      if (mode === 'web' || throughHistory) return pageAnswer(await loadPastWorker(url, serverFirst(url, event)));
       const copy = await readCopy(url);
-      if (!copy) return pageAnswer(await fetchPage(url, { running: true }, event));
+      if (!copy) return pageAnswer(await loadPastWorker(url, fetchPage(url, { running: true }, event)));
       if (event?.resultingClientId) openedFromCopy.set(event.resultingClientId, copy.version);
       shown(copy);
       return pageAnswer(await keptAnswer(copy.cache, copy.response));
@@ -1337,7 +1363,7 @@
       if (request.method === 'POST' && SIGN_IN_POSTS.has(url.pathname)) return 'forget';
       if (request.method !== 'GET') return null;
       if (request.mode === 'navigate') {
-        if (isAppPage(url)) return 'page';
+        if (isAppPage(url)) return comesPastWorker(url) ? null : 'page';
         return SIGN_IN_PAGES.test(url.pathname) ? 'forget' : null;
       }
       if (url.pathname.startsWith('/static/')) return url.searchParams.has('v') ? 'versioned-asset' : 'asset';

@@ -2259,6 +2259,16 @@ function decodedCoverDisplaySrc(coverSrc) {
     ? galleryCoverPreviewCache.heldDisplayUrl(coverSrc) : '';
 }
 
+// Draws the picture on hand in `image`, which keeps naming the cover's real address; false when none is on hand.
+function showCoverOnHand(image, coverSrc) {
+  const onHandSrc = decodedCoverDisplaySrc(coverSrc);
+  if (!onHandSrc) return false;
+  image.setAttribute('data-production-cover-src', coverSrc);
+  if (onHandSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(image, onHandSrc);
+  image.setAttribute('src', onHandSrc);
+  return true;
+}
+
 // A changed cover never blanks the one on screen: it loads and decodes off the page first. One
 // already decoded on the page, such as the cover just picked in Cover Look Up, needs no second
 // load, but its new element still decodes before the swap, since its src completes only in a
@@ -2999,6 +3009,12 @@ function renderTrackModalRelease(album) {
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
         modalCoverImage = mountedCoverImage;
+        // The loading state's picture on hand is decoded already, so no load event finishes it (its sharp tier, on a
+        // dense screen).
+        if (mountedCoverImage.hasAttribute?.('data-loading-cover-on-hand')) {
+          mountedCoverImage.removeAttribute('data-loading-cover-on-hand');
+          if (coverImageIsDecoded(mountedCoverImage)) handleTrackModalCoverImageLoad(mountedCoverImage);
+        }
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
@@ -3006,11 +3022,7 @@ function renderTrackModalRelease(album) {
         // (the gallery card's, on a reopen) shows with the artbox, never after an empty loading card (owner
         // 2026-12-09, FTC-ALBUM-DETAILS-045). The image still names the cover's real address; the picture on hand is
         // never loaded again, and the image's own load and error handlers finish it.
-        const decodedSrc = modalCoverImage instanceof HTMLImageElement ? decodedCoverDisplaySrc(coverSrc) : '';
-        if (decodedSrc) {
-          modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
-          if (decodedSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(modalCoverImage, decodedSrc);
-          modalCoverImage.setAttribute('src', decodedSrc);
+        if (modalCoverImage instanceof HTMLImageElement && showCoverOnHand(modalCoverImage, coverSrc)) {
           if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) handleTrackModalCoverImageLoad(modalCoverImage);
           mountedPictureShown = true;
         }
@@ -3580,17 +3592,29 @@ function setAlbumPlaybackQueue(album, startingTrackPath) {
   );
 }
 
-function peekNextQueuedTrack() {
-  const queue = state.player.playbackQueue;
-  if (!queue || !Array.isArray(queue.tracks) || !queue.tracks.length) return null;
+// Where the queue goes on after the current song: in it, or in the queue of an album after it. A song the
+// phone's queue was given without (its file is gone) is passed.
+function nextQueuedPlace() {
+  let queue = state.player.playbackQueue;
+  if (!Array.isArray(queue?.tracks) || !queue.tracks.length) return null;
   const currentPath = String(state.player.current?.path || '');
   const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-  const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-  const nextIndex = resolvedIndex + 1;
-  if (nextIndex >= queue.tracks.length) {
-    return resolveNextPlaybackContextQueue(queue)?.tracks?.[0] || null;
+  let from = (currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0) + 1;
+  const albums = new Set();
+  while (queue && !albums.has(queue.albumRef)) {
+    const index = queue.tracks.findIndex((track, place) => place >= from
+      && !(typeof isLeftOutOfAndroidNativeQueue === 'function' && isLeftOutOfAndroidNativeQueue(track)));
+    if (index >= 0) return { queue, index };
+    albums.add(queue.albumRef);
+    queue = resolveNextPlaybackContextQueue(queue);
+    from = 0;
   }
-  return queue.tracks[nextIndex];
+  return null;
+}
+
+function peekNextQueuedTrack() {
+  const place = nextQueuedPlace();
+  return place ? place.queue.tracks[place.index] : null;
 }
 
 // Natural playback into `track` crosses a consecutive album boundary only when `track` is the very
@@ -3606,29 +3630,11 @@ function isConsecutiveAlbumSuccessor(track) {
 }
 
 function getNextQueuedTrack() {
-  const queue = state.player.playbackQueue;
-  const nextTrack = peekNextQueuedTrack();
-  if (!queue || !Array.isArray(queue.tracks) || !queue.tracks.length || !nextTrack) {
-    if (queue && Array.isArray(queue.tracks)) {
-      const currentPath = String(state.player.current?.path || '');
-      const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-      const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-      if (resolvedIndex + 1 >= queue.tracks.length) {
-        state.player.playbackQueue = resolveNextPlaybackContextQueue(queue);
-      }
-    }
-    return state.player.playbackQueue?.tracks?.[0] || null;
-  }
-  const currentPath = String(state.player.current?.path || '');
-  const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-  const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-  const nextIndex = resolvedIndex + 1;
-  if (nextIndex >= queue.tracks.length) {
-    state.player.playbackQueue = resolveNextPlaybackContextQueue(queue);
-    return state.player.playbackQueue?.tracks?.[0] || null;
-  }
-  queue.currentIndex = nextIndex;
-  return nextTrack;
+  const place = nextQueuedPlace();
+  state.player.playbackQueue = place?.queue || null;
+  if (!place) return null;
+  place.queue.currentIndex = place.index;
+  return place.queue.tracks[place.index];
 }
 
 // Album Details and Loose Tracks show playback through the same AlbumTrackTable rows.

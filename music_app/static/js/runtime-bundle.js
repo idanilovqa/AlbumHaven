@@ -2311,7 +2311,11 @@ function tellAppCopyReachability(unreachable) {
 }
 
 function noteServerReachable() {
-  if (!serverReachability.unreachable) return;
+  if (!serverReachability.unreachable) {
+
+    if (typeof window !== 'undefined') window.AlbumHavenAppCopy?.serverAnswered?.();
+    return;
+  }
   serverReachability.unreachable = false;
   tellAppCopyReachability(false);
 
@@ -2348,6 +2352,8 @@ function noteServerUnreachable() {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('offline', () => noteServerUnreachable());
 }
+
+if (typeof window !== 'undefined') window.AlbumHavenAppCopy?.onOwnCheckAnswered?.(noteServerReachable);
 
 function scheduleReachabilityProbe() {
   clearTimeout(serverReachability.timer);
@@ -4719,6 +4725,15 @@ function findClearNotificationPosition(size, preferred, viewport, obstacles, gap
   return best;
 }
 
+
+
+const NOTIFICATION_QUESTION_BUTTONS_SELECTOR = '.confirm-modal-actions, .app-form-close, .musicbrainz-lookup-results-close';
+function findErrorNotificationPosition(size, viewport, obstacles) {
+  const kept = obstacles.filter(({ node }) => !node || node.closest?.(NOTIFICATION_QUESTION_BUTTONS_SELECTOR));
+  return findClearNotificationPosition(size,
+    { left: viewport.right - size.width - 16, top: viewport.top + 14 }, viewport, kept);
+}
+
 function scheduleFloatingNotificationPlacement() {
   if (!floatingNotifications.size || floatingNotificationFrame !== null) return;
   floatingNotificationFrame = requestAnimationFrame(() => {
@@ -4737,7 +4752,7 @@ function placeFloatingNotifications() {
     if (!rect || !rect.width || !rect.height) return [];
     const left = Math.max(viewport.left, rect.left), right = Math.min(viewport.right, rect.right);
     const top = Math.max(viewport.top, rect.top), bottom = Math.min(viewport.bottom, rect.bottom);
-    return right > left && bottom > top ? [{ left, right, top, bottom }] : [];
+    return right > left && bottom > top ? [{ node, left, right, top, bottom }] : [];
   });
   const waitingBySlot = new Map();
   for (const [node, entry] of floatingNotifications) {
@@ -4772,6 +4787,7 @@ function placeFloatingNotifications() {
         }
       }
     }
+    if (!position && entry.severity === 'error') position = findErrorNotificationPosition(size, viewport, obstacles);
     if (!position) {
       node.setAttribute('data-notification-deferred', '');
 
@@ -19793,6 +19809,8 @@ const androidNativePlayback = {
   resyncPending: 0,
   resyncSequence: 0,
   refs: new Map(),
+
+  leftOut: new Set(),
   snapshot: { currentTime: 0, duration: 0, paused: true, ended: false, src: '', readyState: 0 },
 };
 
@@ -19875,6 +19893,7 @@ function androidNativeReferenceIdentity(item) {
 
 
 
+
 async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
   const refs = items.map(item => cachedAndroidNativePlaybackRef(androidNativeReferenceIdentity(item)));
   const missing = items.map((item, index) => ({ index, item, identity: androidNativeReferenceIdentity(item) }))
@@ -19892,6 +19911,7 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ protocol: 1, tracks }),
   });
+  if (response.status === 404) return refs;
   if (!response.ok) throw new Error('Playback references are unavailable.');
   const result = await response.json();
   if (result?.protocol !== 1 || !Array.isArray(result.tracks) || result.tracks.length !== tracks.length) {
@@ -19899,6 +19919,7 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
   }
   const issuedRefs = tracks.map((track, index) => {
     const issued = result.tracks[index];
+    if (issued?.clientKey === track.clientKey && issued.playbackRef === null) return null;
     if (issued?.clientKey !== track.clientKey || typeof issued.playbackRef !== 'string' || !issued.playbackRef) {
       throw new Error('Playback references are unavailable.');
     }
@@ -19909,6 +19930,7 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
   const expiresAtMs = Date.parse(result.expiresAt);
   missing.forEach(({ index, item, identity }, position) => {
     refs[index] = issuedRefs[position];
+    if (!refs[index]) return;
 
     if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(String(item.path), issuedRefs[position].resumeToken);
     if (!(expiresAtMs > Date.now())) return;
@@ -19918,6 +19940,28 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
     if (cache.size > ANDROID_NATIVE_REFERENCE_CACHE_LIMIT) cache.delete(cache.keys().next().value);
   });
   return refs;
+}
+
+
+
+function playableAndroidNativeQueueWindow({ items, groups, currentIndex }, refs) {
+  const playable = items.map((_item, index) => index).filter(index => refs[index]);
+  return {
+    items: playable.map(index => items[index]),
+    groups: playable.map(index => groups[index]),
+    refs: playable.map(index => refs[index]),
+    currentIndex: playable.indexOf(currentIndex),
+    leftOut: new Set(items.filter((_item, index) => !refs[index]).map(androidNativeReferenceIdentity)),
+  };
+}
+
+
+function isLeftOutOfAndroidNativeQueue(track) {
+  return androidNativePlayback.leftOut.has(androidNativeReferenceIdentity(track));
+}
+
+function androidNativeQueueLeavesSongsOut() {
+  return androidNativePlayback.leftOut.size > 0;
 }
 
 
@@ -19988,6 +20032,12 @@ function androidNativeCurrentRole() {
   };
 }
 
+
+function refuseGoneAndroidNativeTrack(track) {
+  observeAndroidNativeFacade(stopAndroidNativePlayback('unplayable'), 'unplayable-stop-error');
+  if (typeof showUnplayablePlayerTrack === 'function') showUnplayablePlayerTrack(track);
+}
+
 async function startAndroidNativePlaybackTrack(track, {
   startSeconds = 0, autoplay = true, referenceRetry = false, keepCurrent = false, takeover = false,
 } = {}) {
@@ -19995,7 +20045,7 @@ async function startAndroidNativePlaybackTrack(track, {
   const revision = ++native.revision;
   native.startingRevision = keepCurrent ? 0 : revision;
   native.ownerIntent = Boolean(autoplay);
-  const queueWindow = androidNativeQueueWindow(track);
+  let queueWindow = androidNativeQueueWindow(track);
 
   if (referenceRetry) queueWindow.items.forEach(item => native.refs.delete(androidNativeReferenceIdentity(item)));
   let payload;
@@ -20003,9 +20053,14 @@ async function startAndroidNativePlaybackTrack(track, {
   try {
     const refs = await requestAndroidNativePlaybackRefs(queueWindow.items, queueWindow.currentIndex);
     if (revision !== native.revision) return null;
+    queueWindow = playableAndroidNativeQueueWindow(queueWindow, refs);
+    if (queueWindow.currentIndex < 0) {
+      if (autoplay && !keepCurrent) refuseGoneAndroidNativeTrack(track);
+      throw new Error('Playback track is unavailable.');
+    }
 
     if (keepCurrent) autoplay = !native.snapshot.paused;
-    ({ payload, first } = buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSeconds, autoplay, keepCurrent));
+    ({ payload, first } = buildAndroidNativeQueuePayload(revision, queueWindow, queueWindow.refs, startSeconds, autoplay, keepCurrent));
 
     if (takeover && autoplay && hasAndroidCapability(ANDROID_NATIVE_TAKEOVER_CAPABILITY)) payload.takeover = true;
     native.holdsQueue = true;
@@ -20020,10 +20075,16 @@ async function startAndroidNativePlaybackTrack(track, {
   if (revision !== native.revision) return null;
   native.appliedRevision = revision;
   native.items = queueWindow.items.slice(first, first + payload.items.length);
+  native.leftOut = queueWindow.leftOut;
+  state.player.unplayableTrackPath = '';
   saveAndroidNativeAttachment(revision, native.items);
   native.index = payload.currentIndex;
 
-  if (keepCurrent) return androidNativeCurrentRole();
+  if (keepCurrent) {
+
+    if (typeof updatePlayerUi === 'function') updatePlayerUi();
+    return androidNativeCurrentRole();
+  }
   native.generation += 1;
   native.streamId += 1;
   native.firstFrameNotified = false;
@@ -20237,8 +20298,10 @@ async function scheduleAndroidNativeContinuity(track, options = {}) {
 
 
     const queueWindow = androidNativeQueueWindow(current);
+    const following = queueWindow.items.slice(queueWindow.currentIndex + 1)
+      .find(item => !isLeftOutOfAndroidNativeQueue(item));
     if (!hasAndroidCapability(ANDROID_NATIVE_QUEUE_CAPABILITY)
-        || String(queueWindow.items[queueWindow.currentIndex + 1]?.path || '') !== String(track?.path || '')) {
+        || String(following?.path || '') !== String(track?.path || '')) {
       return androidNativeCurrentRole();
     }
     return startAndroidNativePlaybackTrack(current, {
@@ -25932,6 +25995,7 @@ function renderTrackModalLoadingState(album) {
 
 
 
+
   const slots = typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
   const activeIndex = slots.length > 1 && typeof getTrackModalSelectedCoverIndex === 'function'
     ? getTrackModalSelectedCoverIndex(album) : 0;
@@ -25948,11 +26012,13 @@ function renderTrackModalLoadingState(album) {
     && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
   const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
     ? collectAlbumDetailsRearPictures(albumDetailsArtboxCoverStack(els.cover, 0)) : null;
+  const coverOnHand = Boolean(coverSrc) && !keptFront
+    && typeof decodedCoverDisplaySrc === 'function' && Boolean(decodedCoverDisplaySrc(coverSrc));
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
       label: `Album cover for ${album.name || 'Album'}`,
-      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
+      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img ${coverOnHand ? 'data-loading-cover-on-hand' : `src="${escapeHtml(coverSrc)}"`} alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
   const coverHtml = `
@@ -25965,6 +26031,13 @@ function renderTrackModalLoadingState(album) {
   if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
   else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
+  if (coverOnHand) {
+    const image = els.cover.querySelector('.track-modal-cover-visual img');
+
+    if (!showCoverOnHand(image, coverSrc)) image.setAttribute('src', coverSrc);
+
+    void image.decode().catch(() => {}).finally(() => galleryCoverPreviewCache.releaseImageObjectUrl(image));
+  }
   if (keptRears) keepAlbumDetailsRearPictures(keptRears, albumDetailsArtboxCoverStack(els.cover, 0));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;
@@ -45802,6 +45875,7 @@ function invalidateLastfmScrobbleSummary() {
   owner.preSubmitSummary = null;
   owner.rememberedTotal = null;
   owner.refreshingTotal = false;
+  owner.totalCountsTo = 0;
   owner.loading = false;
   owner.loadPromise = null;
   owner.submitting = false;
@@ -45913,7 +45987,13 @@ async function refreshLastfmTotal(owner, requestGeneration, username) {
     const data = await response.json().catch(() => ({}));
     const total = data.lastfm_total == null ? NaN : Number(data.lastfm_total);
     if (!response.ok || !data.ok || !Number.isInteger(total) || total < 0 || !isCurrent() || !owner.summary) return;
-    owner.summary = { ...owner.summary, lastfm_total: total };
+
+
+    const { scrobbled, lastfm_total: shown } = owner.summary;
+    const answeredAt = Number.isInteger(data.scrobbled) ? data.scrobbled : scrobbled;
+    const counted = shown == null ? 0 : Math.max(0, scrobbled - answeredAt);
+    owner.summary = { ...owner.summary, lastfm_total: Math.min(total + counted, Math.max(total, shown ?? 0)) };
+    owner.totalCountsTo = Math.max(owner.totalCountsTo || 0, answeredAt);
     rememberLastfmTotal(username, total);
   } catch (error) {
     console.warn('[AlbumHaven][Integrations] Failed to refresh the Last.fm total.', error);
@@ -45945,8 +46025,13 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
       if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to load Last.fm scrobble status');
       if (state.utility.lastfmScrobbles === owner && owner.requestGeneration === requestGeneration) {
         const summary = normalizeLastfmScrobbleSummary(data, lastfm);
-        if (summary.lastfm_total == null) summary.lastfm_total = owner.summary?.lastfm_total ?? owner.rememberedTotal;
-        else rememberLastfmTotal(username, summary.lastfm_total);
+        if (summary.lastfm_total == null) {
+          summary.lastfm_total = owner.summary?.lastfm_total ?? owner.rememberedTotal;
+          owner.totalCountsTo = Math.max(owner.totalCountsTo || 0, owner.summary?.scrobbled || 0);
+        } else {
+          rememberLastfmTotal(username, summary.lastfm_total);
+          owner.totalCountsTo = 0;
+        }
 
         if (!(owner.submitting && owner.preSubmitSummary)) owner.summary = summary;
         if (data.lastfm_total_current === false) void refreshLastfmTotal(owner, requestGeneration, username);
@@ -46024,6 +46109,17 @@ async function readListenStatistics(read) {
   }
 }
 
+
+
+
+
+function countNewScrobbles(owner, summary) {
+  const held = Math.max(owner.summary.scrobbled, owner.totalCountsTo || 0);
+  owner.totalCountsTo = Math.max(held, summary.scrobbled);
+  return summary.lastfm_total == null
+    ? summary : { ...summary, lastfm_total: summary.lastfm_total + owner.totalCountsTo - held };
+}
+
 function showListenStatistics(utility, owner, data) {
   const lastfm = utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
   if (!lastfm) return;
@@ -46033,7 +46129,8 @@ function showListenStatistics(utility, owner, data) {
   if (owner.preSubmitSummary) Object.assign(owner.preSubmitSummary, { playback_statistics });
   if (owner.summary) {
     owner.summary = owner.submitting
-      ? { ...owner.summary, playback_statistics } : normalizeLastfmScrobbleSummary(data, owner.summary);
+      ? { ...owner.summary, playback_statistics }
+      : countNewScrobbles(owner, normalizeLastfmScrobbleSummary(data, owner.summary));
   }
   const detail = getUtilityModalElements().detail;
   const numbers = describeLastfmNumbers(lastfm);
@@ -46044,6 +46141,7 @@ function showListenStatistics(utility, owner, data) {
   show(listeningTime, numbers.listeningTime);
   show(detail?.querySelector('[data-lastfm-scrobbled]'), numbers.scrobbled);
   show(detail?.querySelector('[data-lastfm-pending]'), numbers.pending);
+  show(detail?.querySelector('[data-lastfm-total]'), `LastFM Total: ${formatLastfmTotal(owner)}`);
   const submit = detail?.querySelector('[data-submit-lastfm-scrobbles]');
   if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
 }
@@ -59215,6 +59313,16 @@ function decodedCoverDisplaySrc(coverSrc) {
 }
 
 
+function showCoverOnHand(image, coverSrc) {
+  const onHandSrc = decodedCoverDisplaySrc(coverSrc);
+  if (!onHandSrc) return false;
+  image.setAttribute('data-production-cover-src', coverSrc);
+  if (onHandSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(image, onHandSrc);
+  image.setAttribute('src', onHandSrc);
+  return true;
+}
+
+
 
 
 
@@ -59954,6 +60062,12 @@ function renderTrackModalRelease(album) {
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
         modalCoverImage = mountedCoverImage;
+
+
+        if (mountedCoverImage.hasAttribute?.('data-loading-cover-on-hand')) {
+          mountedCoverImage.removeAttribute('data-loading-cover-on-hand');
+          if (coverImageIsDecoded(mountedCoverImage)) handleTrackModalCoverImageLoad(mountedCoverImage);
+        }
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
@@ -59961,11 +60075,7 @@ function renderTrackModalRelease(album) {
 
 
 
-        const decodedSrc = modalCoverImage instanceof HTMLImageElement ? decodedCoverDisplaySrc(coverSrc) : '';
-        if (decodedSrc) {
-          modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
-          if (decodedSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(modalCoverImage, decodedSrc);
-          modalCoverImage.setAttribute('src', decodedSrc);
+        if (modalCoverImage instanceof HTMLImageElement && showCoverOnHand(modalCoverImage, coverSrc)) {
           if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) handleTrackModalCoverImageLoad(modalCoverImage);
           mountedPictureShown = true;
         }
@@ -60535,17 +60645,29 @@ function setAlbumPlaybackQueue(album, startingTrackPath) {
   );
 }
 
-function peekNextQueuedTrack() {
-  const queue = state.player.playbackQueue;
-  if (!queue || !Array.isArray(queue.tracks) || !queue.tracks.length) return null;
+
+
+function nextQueuedPlace() {
+  let queue = state.player.playbackQueue;
+  if (!Array.isArray(queue?.tracks) || !queue.tracks.length) return null;
   const currentPath = String(state.player.current?.path || '');
   const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-  const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-  const nextIndex = resolvedIndex + 1;
-  if (nextIndex >= queue.tracks.length) {
-    return resolveNextPlaybackContextQueue(queue)?.tracks?.[0] || null;
+  let from = (currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0) + 1;
+  const albums = new Set();
+  while (queue && !albums.has(queue.albumRef)) {
+    const index = queue.tracks.findIndex((track, place) => place >= from
+      && !(typeof isLeftOutOfAndroidNativeQueue === 'function' && isLeftOutOfAndroidNativeQueue(track)));
+    if (index >= 0) return { queue, index };
+    albums.add(queue.albumRef);
+    queue = resolveNextPlaybackContextQueue(queue);
+    from = 0;
   }
-  return queue.tracks[nextIndex];
+  return null;
+}
+
+function peekNextQueuedTrack() {
+  const place = nextQueuedPlace();
+  return place ? place.queue.tracks[place.index] : null;
 }
 
 
@@ -60561,29 +60683,11 @@ function isConsecutiveAlbumSuccessor(track) {
 }
 
 function getNextQueuedTrack() {
-  const queue = state.player.playbackQueue;
-  const nextTrack = peekNextQueuedTrack();
-  if (!queue || !Array.isArray(queue.tracks) || !queue.tracks.length || !nextTrack) {
-    if (queue && Array.isArray(queue.tracks)) {
-      const currentPath = String(state.player.current?.path || '');
-      const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-      const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-      if (resolvedIndex + 1 >= queue.tracks.length) {
-        state.player.playbackQueue = resolveNextPlaybackContextQueue(queue);
-      }
-    }
-    return state.player.playbackQueue?.tracks?.[0] || null;
-  }
-  const currentPath = String(state.player.current?.path || '');
-  const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-  const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-  const nextIndex = resolvedIndex + 1;
-  if (nextIndex >= queue.tracks.length) {
-    state.player.playbackQueue = resolveNextPlaybackContextQueue(queue);
-    return state.player.playbackQueue?.tracks?.[0] || null;
-  }
-  queue.currentIndex = nextIndex;
-  return nextTrack;
+  const place = nextQueuedPlace();
+  state.player.playbackQueue = place?.queue || null;
+  if (!place) return null;
+  place.queue.currentIndex = place.index;
+  return place.queue.tracks[place.index];
 }
 
 
@@ -70234,12 +70338,22 @@ function currentQueueIndex() {
   return found >= 0 ? found : Number(queue.currentIndex) || 0;
 }
 
+
+function compactQueueTarget(index, offset) {
+  const tracks = state.player.playbackQueue?.tracks || [];
+  if (index < 0) return -1;
+  let target = index + offset;
+  if (typeof androidNativeQueueLeavesSongsOut === 'function' && androidNativeQueueLeavesSongsOut()) {
+    while (tracks[target] && isLeftOutOfAndroidNativeQueue(tracks[target])) target += offset;
+  }
+  return target >= 0 && target < tracks.length ? target : -1;
+}
+
 async function playCompactQueueOffset(offset) {
   const queue = state.player.playbackQueue;
   const index = currentQueueIndex();
-  if (!queue?.tracks?.length || index < 0) return;
-  const targetIndex = index + offset;
-  if (targetIndex < 0 || targetIndex >= queue.tracks.length) return;
+  const targetIndex = compactQueueTarget(index, offset);
+  if (targetIndex < 0) return;
   const track = queue.tracks[targetIndex];
   const selection = { queue, index: targetIndex, path: String(track?.path || '') };
   compactPlayerPendingSelection = selection;
@@ -70318,9 +70432,10 @@ function syncCompactPlayerUi(snapshot = {}) {
     els.play.disabled = !hasTrack || unplayable || (locked && !elsewhere);
   }
   const queue = state.player.playbackQueue;
-  const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: currentQueueIndex() });
-  if (els.previous) els.previous.disabled = controls.previousDisabled || locked;
-  if (els.next) els.next.disabled = controls.nextDisabled || locked;
+  const index = currentQueueIndex();
+  const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: index });
+  if (els.previous) els.previous.disabled = controls.previousDisabled || locked || compactQueueTarget(index, -1) < 0;
+  if (els.next) els.next.disabled = controls.nextDisabled || locked || compactQueueTarget(index, 1) < 0;
 }
 
 function initCompactPlayer() {
@@ -76773,8 +76888,19 @@ function syncMobileAlbumHeader() {
   }
   const thumbnailSrc = albumPage ? active.coverSrc : collectionCoverSrc;
   thumbnail.hidden = !presentation.showCover;
-  if (presentation.showCover && thumbnail.getAttribute('src') !== thumbnailSrc) thumbnail.src = thumbnailSrc;
-  if (!albumPage && !collectionCoverSrc) thumbnail.removeAttribute('src');
+
+  if (presentation.showCover && thumbnail.getAttribute('data-production-cover-src') !== thumbnailSrc) {
+    galleryCoverPreviewCache.releaseImageObjectUrl(thumbnail);
+    if (!showCoverOnHand(thumbnail, thumbnailSrc)) {
+      thumbnail.setAttribute('data-production-cover-src', thumbnailSrc);
+      thumbnail.src = thumbnailSrc;
+    }
+  }
+  if (!albumPage && !collectionCoverSrc) {
+    galleryCoverPreviewCache.releaseImageObjectUrl(thumbnail);
+    thumbnail.removeAttribute('data-production-cover-src');
+    thumbnail.removeAttribute('src');
+  }
   const showCollectionAdd = Boolean(collectionPage && !collectionCoverSrc);
   collectionAdd.hidden = !showCollectionAdd;
   if (showCollectionAdd && collectionAdd.dataset.collectionName !== active.collectionName) {

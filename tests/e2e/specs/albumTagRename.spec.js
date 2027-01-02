@@ -184,6 +184,9 @@ test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged
     } finally {
       liveSession.page.off('framenavigated', recordLiveNavigation);
     }
+    // Each extra client goes once it has shown its last: every open page redraws after a save, and with six of them
+    // open the page under test went without a frame for over a second.
+    await liveSession.context.close();
   });
 
   // Owner rule: a gallery-opened album never offers the split chooser, because the
@@ -230,6 +233,7 @@ test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged
       expect(await session.trackModalActions.readTrackTitles()).toHaveLength(1);
       await expect(session.trackModalActions.trackModal.splitChooser).toHaveCount(0);
       await session.trackModalActions.close();
+      await session.context.close();
     });
   }
 
@@ -270,6 +274,7 @@ test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged
     expect(mergedSummary.title).toBe(albumDetailsTitle(FAILURE_FIXTURE_ALBUM));
     expect(mergedSummary.trackRows).toBe(1);
     await staleMergeSession.trackModalActions.close();
+    await staleMergeSession.context.close();
 
     // Owner 2026-11-22: "In one tab I opened Ремиксы, merged two albums. In another tab I checked - still two album
     // cards were shown." A second tab of the same browser profile shows both albums in a searched artist, as theirs did.

@@ -68,3 +68,23 @@ export function prepositionSwipeDistance(plan, scrollTop, maximumStep = 280) {
   }
   return distance;
 }
+
+// The root gallery opens with one artist's albums and asks for more by itself. Waits while such a request is open
+// and too little lies below the viewport. Returns once no request is open or one ended without albums: the caller
+// then fails on too little content.
+export async function waitForOpenRootPages({ readGeometry, readLoaded, waitForFrame, waitUntil }, prefetchViewports) {
+  for (;;) {
+    const loadedBefore = await readLoaded();
+    const { remaining, viewport, pageRequestInFlight } = await readGeometry();
+    if (!pageRequestInFlight || remaining > viewport * prefetchViewports) return;
+    let loaded;
+    await waitUntil(async () => {
+      const { pageRequestInFlight: open } = await readGeometry();
+      loaded = await readLoaded();
+      return !open || loaded > loadedBefore;
+    });
+    if (loaded <= loadedBefore) return;
+    // After a merge the page asks for its next part, if it needs one, in the next frame.
+    await waitForFrame();
+  }
+}

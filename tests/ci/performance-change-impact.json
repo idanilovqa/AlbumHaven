@@ -28,6 +28,7 @@
     "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
     "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
     "migrations/postgres/0374_page_gallery_artist_tree.sql",
+    "migrations/postgres/0985_write_only_the_gallery_rows_that_differ.sql",
     "music_app/services/gallery_artist_tree.py",
     "music_app/services/runtime_asset_versions.py",
     "music_app/services/compressed_static_files.py",
@@ -41,6 +42,7 @@
     "music_app/services/moved_track_files.py",
     "music_app/services/deferred_missing_marks.py",
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
+    "migrations/postgres/0904_match_changed_files_without_comparing_each_with_each.sql",
     "music_app/services/empty_local_album_retirement.py",
     "music_app/services/relation_projection_postgres.py",
     "music_app/services/keyset_pages.py",
@@ -135,6 +137,8 @@
     "music_app/routes/api_wave_d_asgi_routes.py",
     "tests/e2e/syntheticLargeLibrary/coverLookupPerformance.spec.js",
     "tests/e2e/syntheticLargeLibrary/projectionPendingWindows.js",
+    "tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js",
+    "tests/e2e/syntheticLargeLibrary/searchShownGalleryClock.js",
     "music_app/services/cover_reference_boundary.py",
     "music_app/services/cover_references.py",
     "migrations/postgres/0200_create_cover_references.sql",
@@ -200,6 +204,7 @@
         "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
         "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
         "migrations/postgres/0374_page_gallery_artist_tree.sql",
+        "migrations/postgres/0985_write_only_the_gallery_rows_that_differ.sql",
         "music_app/services/gallery_artist_tree.py",
         "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py"
@@ -264,6 +269,7 @@
         "music_app/services/deferred_missing_marks.py",
         "migrations/postgres/0314_index_auto_removal_touch_lookups.sql",
         "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
+        "migrations/postgres/0904_match_changed_files_without_comparing_each_with_each.sql",
         "music_app/services/relation_projection_postgres.py",
         "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py",
@@ -725,6 +731,15 @@
       ],
       "targets": [
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js",
+        "tests/e2e/syntheticLargeLibrary/searchShownGalleryClock.js"
+      ],
+      "targets": [
+        "artist-family"
       ]
     },
     {

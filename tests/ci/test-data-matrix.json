@@ -9987,7 +9987,7 @@
         "provesConsistency": true,
         "evidence": "no server data is written; browser copy state belongs to the discarded case context"
       },
-      "integrity": "samples every startup frame of a normal load and of a load across a server stop and start: no \"Unable to load the library\", no Reload, any message is Offline or Server unavailable and never beside the bar; the gallery becomes ready",
+      "integrity": "samples every startup frame of a normal load and of a load across a server stop and start: no \"Unable to load the library\", no Reload, any message is Can't connect to the server with Retry and never beside the bar; the gallery becomes ready",
       "processGroup": "own-app: stops and starts the managed app while a page loads",
       "boundary": {
         "kind": "cold-start",
@@ -11018,6 +11018,7 @@
       "writes": {
         "database": [
           "REVOKE INSERT on library.local_track_files from the job-suffixed runtime role, verified revoked, GRANT restored in finally (tests/e2e/helpers/postgresPrivilegeHelpers.js:196-241,146-170): a catalog privilege change, not a row write",
+          "library.local_track_files.file_size_bytes of one song raised by 1 through the setup connection while INSERT is revoked, so the scan has a row to write; the recovery rescan stores the real size again, asserted by the case (tests/e2e/helpers/postgresPrivilegeHelpers.js, makeOneStoredSongDiffer)",
           "first Full Rescan (POST /refresh-api full_rescan, music_app/routes/web_asgi.py:1320; tests/e2e/actions/appBarActions.js:289-300) fails publication with permission denied; the publication transaction rolls back (tests/e2e/scanPerformance/scanPerformance.spec.js:72-80)",
           "ops.log_history_events insert + ops.log_history_heads update for \"Library indexing failed\" via log_app_event(history=True) (music_app/services/scan_state.py:795-807; music_app/services/log_history.py:122-127; music_app/services/log_history_postgres.py:15)",
           "recovery Full Rescan republishes the whole library: scan publication save_snapshot (music_app/services/scan_cache_persistence.py:2443-2822): library.local_artists upsert :2606, library.local_albums upsert :2624 (vacated albums deleted :3098-3109, music_app/services/empty_local_album_retirement.py:130), library.local_album_featured_artists :2629-2654, library.local_tracks :2655, library.local_track_files upsert :2656 and missing marks :2675-2702, library.libraries metadata scan_cache + inventory revision :2786-2801, relation projection rows when the publication is ready :2779-2795 (music_app/services/scoped_relation_projection.py:129)",
@@ -78938,7 +78939,7 @@
         "reason": "Writes the shared worker-account gallery view preference row (account-scoped, not case-owned) with no scoped restore; an existing scoped restore (layoutPreferenceIsolation) would make it owned-bounded-cleanup."
       },
       "evidence": [
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:350",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:356",
         "tests/e2e/poms/mobileLayoutPage.js:513",
         "music_app/static/js/runtime/gallery-main-interactions.js:1280",
         "music_app/static/js/runtime/client-preferences-helpers.js:180",
@@ -79103,10 +79104,10 @@
         "reason": "Writes owned inventory through the real watcher and restarts the app in cleanup; the scoped cleanup does not prove baseline (library revision, derived rows), and no whole restore follows this target today."
       },
       "evidence": [
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:481",
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:521",
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:552",
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:651",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:487",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:527",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:558",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:657",
         "tests/e2e/helpers/libraryFilesystemWatcherFixture.js:141",
         "tests/e2e/helpers/managedAppLifecycle.js:242",
         "scripts/run-playwright.cjs:1591",
@@ -79314,7 +79315,7 @@
         "reason": "Writes the shared worker-account gallery view preference row (account-scoped, not case-owned) with no scoped restore; an existing scoped restore (layoutPreferenceIsolation) would make it owned-bounded-cleanup."
       },
       "evidence": [
-        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:664",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js:670",
         "tests/e2e/poms/mobileLayoutPage.js:513",
         "music_app/static/js/runtime/gallery-main-interactions.js:1280",
         "music_app/static/js/runtime/client-preferences-helpers.js:180",
@@ -83644,6 +83645,81 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/startupProgress.spec.js",
+    "case": "a load that failed stands centred on black, in a light palette too, at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-failure-centred-on-black"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
+    "case": "a load that failed stands centred on black, in a light palette too, at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-failure-centred-on-black"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
+    "case": "a click on Retry turns the record once and asks a refused server at once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-failure-retry-turns-record-once"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
+    "case": "a click on Retry turns the record once and asks a silent server at once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-failure-retry-turns-record-once"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
+    "case": "a click on Retry shows the bar at once where motion is reduced",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-failure-retry-reduced-motion"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
     "case": "startup progress keeps a colored bar without a themed palette or the sign-in stylesheet",
     "profile": null,
     "setupScope": "suite",
@@ -83690,7 +83766,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/startupProgress.spec.js",
-    "case": "the startup screen offers Reload only for a broken load, never beside the bar",
+    "case": "an unreachable server says it cannot connect, with Retry; Reload is only for a broken load, never beside the bar",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -118275,6 +118351,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "an album opened before its details are ready draws the card's picture and asks for no cover again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-opened-before-its-details-are-ready-draws-the-card-s-picture-and-asks-for-no-cover-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "with no picture on hand the cover is asked for once and stays when the details arrive",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "with-no-picture-on-hand-the-cover-is-asked-for-once-and-stays-when-the-details-arrive"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "on a dense screen the picture drawn while loading still takes the sharp one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-dense-screen-the-picture-drawn-while-loading-still-takes-the-sharp-one"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "the phone page header draws the picture on hand, and the address only when there is none",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-phone-page-header-draws-the-picture-on-hand-and-the-address-only-when-there-is-none"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsOrderedCovers.spec.js",
     "case": "ordered covers keep front art size and rear art outside the track table",
     "profile": null,
@@ -120038,6 +120174,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "the unselected word of a text switch is readable in every light palette, on a page, in a dialog and on a phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-unselected-word-of-a-text-switch-is-readable-in-every-light-palette-on-a-page-in-a-dialog-and-on-a-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/looseTracksFoundRowBlink.spec.js",
     "case": "the found track row blinks exactly twice, 1.2 s each, and then shows no highlight",
     "profile": null,
@@ -120661,6 +120812,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "poll-and-locator-state-look-per-frame-and-topass-is-refused"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/slowMeasure.spec.js",
+    "case": "a slow measure names the page's own long task or the test's own pause, whichever held it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "slow-measure-names-what-held-it"
     ],
     "ownerApproval": "approved"
   }

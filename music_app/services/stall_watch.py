@@ -5,7 +5,8 @@ before ForegroundRequestMiddleware sees it (event loop blocked) leaves no slow-r
 logs an event loop or threadpool that runs late, and garbage-collector passes long enough to be the cause.
 What it sees stays in memory until the stall ends: 700 lines written during one kept a performance case's own
 output waiting for half a second while its clock ran.
-Off unless ALBUM_HAVEN_STALL_WATCH=1; only the CI performance jobs set it.
+Off unless ALBUM_HAVEN_STALL_WATCH=1; only the CI performance jobs set it. ALBUM_HAVEN_STALL_WATCH_FROM_MS has it
+write shorter stalls too. It looks just as often then: a stall's line and stacks are all that is added.
 """
 from __future__ import annotations
 
@@ -85,10 +86,11 @@ def _stacks() -> dict[int, tuple[str, list[str]]]:
 class _Stall:
     """One late answer of the loop or the threadpool, kept in memory: `wait` polls for it, `text` describes it."""
 
-    def __init__(self, sent: float, app_started: float, answered) -> None:
+    def __init__(self, sent: float, app_started: float, answered, stall_seconds: float) -> None:
         self._sent = sent
         self._app_started = app_started
         self._answered = answered
+        self._stall_seconds = stall_seconds
         self._last = sent
         self._gap = 0.0
         self._before: _Usage | None = None
@@ -101,7 +103,7 @@ class _Stall:
             self._gap, self._last = max(self._gap, now - self._last), now
             if self._before is None and now - self._sent >= _LATE_SECONDS:
                 self._before = _usage()
-            if not self._stacks and now - self._sent >= _STALL_SECONDS:
+            if not self._stacks and now - self._sent >= self._stall_seconds:
                 # Taken while the stall is on, so they show what blocks it.
                 self._stacks = _stacks()
             if now - self._sent >= until:
@@ -136,8 +138,9 @@ class _Stall:
 
 
 class StallWatch:
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, loop: asyncio.AbstractEventLoop, stall_seconds: float = _STALL_SECONDS) -> None:
         self._loop = loop
+        self._stall_seconds = stall_seconds
         self._stop = threading.Event()
         self._gc_started = 0.0
         self._thread = threading.Thread(target=self._run, daemon=True, name="stall-watch")
@@ -146,7 +149,7 @@ class StallWatch:
         gc.callbacks.append(self._on_gc)
         self._thread.start()
         _LOGGER.info("Stall watch on: stall %.0f ms, garbage-collector pass %.0f ms",
-                     _STALL_SECONDS * 1000, _GC_PASS_SECONDS * 1000)
+                     self._stall_seconds * 1000, _GC_PASS_SECONDS * 1000)
 
     def stop(self) -> None:
         # No join: stop runs on the event loop, and waiting here would be the stall the thread reports.
@@ -167,7 +170,7 @@ class StallWatch:
         slept_from, app_started = perf_counter(), process_time()
         while not self._stop.wait(_INTERVAL_SECONDS):
             over = perf_counter() - slept_from - _INTERVAL_SECONDS
-            if over >= _STALL_SECONDS:  # the loop was held as long, and is back by the time it is asked
+            if over >= self._stall_seconds:  # the loop was held as long, and is back by the time it is asked
                 _LOGGER.warning("Stall watch: the watch itself slept %.0f ms too long; app processor %.0f ms",
                                 over * 1000, (process_time() - app_started) * 1000)
             try:
@@ -180,7 +183,7 @@ class StallWatch:
         ran = threading.Event()
         sent, app_started = perf_counter(), process_time()
         self._loop.call_soon_threadsafe(ran.set)
-        if self._report_if_late(_Stall(sent, app_started, ran.wait), "event loop", "blocked", "ran"):
+        if self._report_if_late(_Stall(sent, app_started, ran.wait, self._stall_seconds), "event loop", "blocked", "ran"):
             return
         sent, app_started = perf_counter(), process_time()
         started = asyncio.run_coroutine_threadsafe(_threadpool_start_lag(), self._loop)
@@ -188,7 +191,7 @@ class StallWatch:
         def answered(seconds: float) -> bool:
             return bool(concurrent.futures.wait([started], seconds).done)
 
-        self._report_if_late(_Stall(sent, app_started, answered), "threadpool start", "waiting", "came")
+        self._report_if_late(_Stall(sent, app_started, answered, self._stall_seconds), "threadpool start", "waiting", "came")
 
     def _report_if_late(self, stall: _Stall, what: str, still: str, ended: str) -> bool:
         if not stall.wait(_WRITE_AFTER_SECONDS):
@@ -197,7 +200,7 @@ class StallWatch:
             _LOGGER.warning("Stall watch: %s still %s after %s", what, still, stall.text())
             if not stall.wait(_RECOVERY_SECONDS):
                 ended = f"still {still}"
-        if stall.seconds < _STALL_SECONDS:
+        if stall.seconds < self._stall_seconds:
             return False
         if not self._stop.is_set():
             _LOGGER.warning("Stall watch: %s %s after %s", what, ended, stall.text())
@@ -213,6 +216,7 @@ def start_if_enabled() -> StallWatch | None:
     """Starts the watch on the running loop when ALBUM_HAVEN_STALL_WATCH=1; otherwise does nothing."""
     if os.environ.get("ALBUM_HAVEN_STALL_WATCH", "").strip() != "1":
         return None
-    watch = StallWatch(asyncio.get_running_loop())
+    from_ms = float(os.environ.get("ALBUM_HAVEN_STALL_WATCH_FROM_MS", "").strip() or _STALL_SECONDS * 1000)
+    watch = StallWatch(asyncio.get_running_loop(), from_ms / 1000)
     watch.start()
     return watch

@@ -1864,15 +1864,21 @@ INVENTORY_LOCK_CALLERS = (
     "unnamed", "album_move", "cover_write", "credit_repair", "cue", "duplicate_removal", "entry_update",
     "gallery_catch_up", "maintenance", "missing_album_removal", "missing_album_rescan", "missing_marks",
     "moved_covers", "publication_wait", "quick_scan", "reconciliation", "relation_rebuild", "relation_replay", "relation_upgrade",
-    "rule_intents", "rule_save", "scan_batch", "snapshot_save", "tag_edit",
+    "rule_intents", "rule_save", "scan_batch", "scan_cue", "snapshot_save", "tag_edit",
 )
+# A scan's own transactions. New entries of a GIN index wait in a list beside it, up to 4 MB, which every search reads
+# whole; a first scan fills those lists faster than the server's cleaner empties them. So a scan sorts them in at 64 kB
+# (the smallest limit there is) as it writes. Every other writer keeps the server's limit: no user's save waits for it.
+_KEEP_SEARCH_LISTS_SHORT = frozenset({"scan_batch", "scan_cue", "quick_scan"})
 
 
 def inventory_publication_advisory_lock_sql(*, shared: bool = False, caller: str = "unnamed") -> str:
     if caller not in INVENTORY_LOCK_CALLERS:
         raise ValueError("Unknown caller of the inventory publication lock.")
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
-    return f"select {lock}(hashtext('album-haven:local-inventory-publication')) /* {caller} */;"
+    # In the lock's own statement, and for this transaction only: nothing stays on a pooled connection.
+    limit = ", set_config('gin_pending_list_limit', '64', true)" if caller in _KEEP_SEARCH_LISTS_SHORT else ""
+    return f"select {lock}(hashtext('album-haven:local-inventory-publication')){limit} /* {caller} */;"
 
 
 def relation_projection_advisory_lock_sql() -> str:

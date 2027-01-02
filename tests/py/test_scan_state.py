@@ -2005,6 +2005,133 @@ def test_a_quick_scan_publishes_only_what_changed_and_a_full_rescan_publishes_ev
     assert set(quick["previous_file_cache"]) - set(quick["publication_state"]["file_cache"]) == {gone["path"]}
 
 
+_ONE_SONG = {"/m/A/01.flac": {"path": "/m/A/01.flac", "library_root_id": "root-1"}}
+
+
+@pytest.mark.parametrize("case, ends", [
+    ("new library", ["short"]),
+    # An interrupted first scan begun again, and a scan after a change of the library's folders, find an empty scan
+    # cache too; files are stored that only the whole publication settles.
+    ("files stored", ["whole"]),
+    ("could not ask", ["whole"]),
+    ("full rescan", ["whole"]),
+    ("folders changed during the scan", ["whole"]),
+    ("relations stale", ["whole"]),
+    ("a batch fails once", ["short"]),
+    ("a batch fails for good", []),
+])
+def test_only_a_new_librarys_first_scan_ends_without_publishing_the_whole_library(
+    runtime_config, runtime_logger, library_state, monkeypatch, case, ends,
+):
+    library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []},
+                          "scan_mode": "background"})
+    if case == "full rescan":
+        library_state.update(rescan_ignore_existing_cache=True, scan_mode="manual_full_rescan")
+    if case == "relations stale":
+        library_state.update(relation_projection_ready=False, relation_projection_rebuild_reason="startup_rebuild_failed")
+    adapter = _install_scan_cache_adapter(monkeypatch)
+    steps, finished = [], []
+
+    def stores_any_file():
+        steps.append("asked")
+        if case == "could not ask":
+            raise RuntimeError("no connection")
+        return case == "files stored" or "stored" in steps
+
+    def persist_targeted_inventory_mutation(**_options):
+        steps.append("batch")
+        if case == "a batch fails for good" or (case == "a batch fails once" and steps.count("batch") == 1):
+            raise RuntimeError("permission denied for table local_track_files")
+        steps.append("stored")
+        return {"inventory_mutation_revision": 0}
+
+    adapter.stores_any_file = stores_any_file
+    adapter.persist_targeted_inventory_mutation = persist_targeted_inventory_mutation
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+
+    def walk(*, on_entries_ready, **_options):
+        if case == "folders changed during the scan":
+            library_state[scan_state.QUEUED_ROOT_CHANGE_KEY] = "other folders"
+        on_entries_ready("root-1", {"A": dict(_ONE_SONG)}, True, frozenset(_ONE_SONG))
+        return dict(_ONE_SONG), 60.0
+
+    def short_end(**options):
+        steps.append("short")
+        finished.append(options)
+
+    def scan():
+        scan_state.refresh_library_state(
+            library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+            scan_music_incremental=walk, refresh_relation_views=lambda **_options: steps.append("whole"),
+            finish_quick_scan=short_end, start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+            start_background_cover_refresh=lambda **_: None, request_relation_catch_up=lambda: None,
+        )
+
+    if ends:
+        scan()
+    else:
+        with pytest.raises(RuntimeError, match="permission denied"):
+            scan()
+    assert [step for step in steps if step in ("short", "whole")] == ends
+    assert library_state["scan_outcome"] == ("completed" if ends else "failed")
+    # Asked once and before its own batches store files: asked at the end, no scan would be a first one.
+    assert steps.count("asked") == (0 if case == "full rescan" else 1)
+    assert case == "full rescan" or steps[0] == "asked"
+    for options in finished:
+        assert options["first_scan"] is True and options["previous_file_cache"] == {}
+
+
+@pytest.mark.parametrize("when", ["while it read", "while it ended", "never"])
+def test_a_first_scan_keeps_in_memory_what_was_saved_while_it_ran(
+    runtime_config, runtime_logger, library_state, monkeypatch, when,
+):
+    """The batches leave a newer save alone in the database; the scan's own copy then becomes the app's library."""
+    path, = _ONE_SONG
+    library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []},
+                          "scan_mode": "background"})
+    adapter = _install_scan_cache_adapter(monkeypatch)
+    revision = {"inventory": 4, "cover": 2}
+    saved = {path: {**_ONE_SONG[path], "title": "Saved", "mtime": 20.0}}
+    adapter.stores_any_file = lambda: False
+    adapter.persist_targeted_inventory_mutation = lambda **_options: {"inventory_mutation_revision": 5}
+    adapter.load_inventory_mutation_revision = lambda: revision["inventory"]
+    adapter.load_cover_mutation_revision = lambda: revision["cover"]
+    adapter.load_inventory_published_since = lambda _since: pytest.fail("read for nothing") if when == "never" else (saved, set())
+    adapter.load_cover_changes_since = lambda _revision: (3, {path: {"cover_path": "/m/A/chosen.jpg"}})
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+
+    def walk(*, on_entries_ready, **_options):
+        read = {path: {**_ONE_SONG[path], "title": "Read", "mtime": 10.0}}
+        on_entries_ready("root-1", {"A": read}, True, frozenset(read))
+        revision["inventory"] += 1  # the batch
+        if when == "while it read":
+            a_user_saves()
+        return read, 60.0
+
+    def a_user_saves():
+        revision["inventory"] += 1
+        revision["cover"] += 1
+
+    def short_end(**_options):
+        revision["inventory"] += 1
+        if when == "while it ended":
+            a_user_saves()
+
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=walk, refresh_relation_views=lambda **_options: pytest.fail("published as a whole"),
+        finish_quick_scan=short_end,
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None, request_relation_catch_up=lambda: None,
+    )
+
+    kept = library_state["file_cache"][path]
+    assert (kept["title"], kept.get("cover_path")) == (
+        ("Read", None) if when == "never" else ("Saved", "/m/A/chosen.jpg"))
+
+
 @pytest.mark.parametrize("full_rescan", [False, True])
 def test_a_scan_hands_stale_relations_to_their_owner_and_publishes_only_what_changed(
     runtime_config, runtime_logger, library_state, monkeypatch, full_rescan,

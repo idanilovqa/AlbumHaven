@@ -138,10 +138,12 @@ test('a startup failure hides the whole meter, never a lone percent', async ({ p
 });
 
 // Owner 2026-12-09: a normal, slow or restarting load never shows Reload or "Unable to load the library".
-test('the startup screen offers Reload only for a broken load, never beside the bar', async ({ page }) => {
+test('an unreachable server says it cannot connect, with Retry; Reload is only for a broken load, never beside the bar', async ({ page }) => {
   await loadProgress(page, 50);
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
   const reload = page.getByRole('button', { name: 'Reload' });
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await expect(retry).toBeHidden();
   await expect(reload).toBeHidden();
   await expect(page.getByText('Unable to load the library')).toBeHidden();
 
@@ -151,7 +153,17 @@ test('the startup screen offers Reload only for a broken load, never beside the 
   await expect(page.getByText('Unable to load the library')).toBeHidden();
 
   await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
-  await expect(page.getByRole('alert')).toContainText('Server unavailable');
+  await expect(page.getByRole('heading', { name: "Can't connect to the server" })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('Album Haven opens on its own as soon as it can.');
+  await expect(page.getByText('Just a sec')).toBeHidden();
+  await expect(retry).toBeVisible();
+  const [icon, label, button] = await Promise.all([
+    retry.locator('svg').boundingBox(), retry.getByText('Retry').boundingBox(), retry.boundingBox(),
+  ]);
+  expect(icon.y + icon.height, 'the record stands above its word').toBeLessThanOrEqual(label.y);
+  for (const part of [icon, label]) {
+    expect(Math.abs((part.x + part.width / 2) - (button.x + button.width / 2)), 'centred in the button').toBeLessThanOrEqual(1);
+  }
   await expect(reload).toBeHidden();
   await expect(page.getByText('Unable to load the library')).toBeHidden();
 
@@ -159,6 +171,111 @@ test('the startup screen offers Reload only for a broken load, never beside the 
   await expect(page.locator('[data-startup-progress]')).toBeHidden();
   await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ broken: true }));
   await expect(page.locator('[data-startup-progress]')).toBeHidden();
+});
+
+for (const width of [390, 1280]) {
+  test(`a load that failed stands centred on black, in a light palette too, at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    await loadProgress(page, 50);
+    // The app-wide press and hover rules for buttons live in the second file.
+    for (const file of ['button-component.css', 'appearance-backgrounds.css']) {
+      await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
+    }
+    await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
+    const overlay = page.locator('[data-startup-progress]');
+    const info = overlay.locator('.startup-progress-info');
+    const title = page.getByRole('heading', { name: "Can't connect to the server" });
+    const message = overlay.locator('[data-startup-error-message]');
+    const retry = page.getByRole('button', { name: 'Retry' });
+
+    await expect(overlay).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+    await expect(overlay.locator('img')).toHaveCount(0);
+    await expect(info).toHaveCSS('color', 'rgb(85, 199, 255)');
+    await expect(title).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(retry).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(retry).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(retry).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+
+    const boxes = [];
+    for (const part of [info, title, message, retry]) boxes.push(await part.boundingBox());
+    boxes.forEach((box, index) => {
+      expect(Math.abs(box.x + box.width / 2 - width / 2), `part ${index} is centred`).toBeLessThanOrEqual(1);
+      expect(box.x, `part ${index} is on the screen`).toBeGreaterThanOrEqual(0);
+      if (index) expect(box.y, `part ${index} stands below the one before`).toBeGreaterThanOrEqual(boxes[index - 1].y + boxes[index - 1].height);
+    });
+    expect(boxes[0].y, 'the whole stands above the middle').toBeLessThan(844 - (boxes.at(-1).y + boxes.at(-1).height) - 100);
+    const record = retry.locator('.ui-icon');
+    const word = await retry.getByText('Retry').boundingBox();
+    const showsOnlyAGrownRecord = async () => {
+      // The record grows over as long a time as a fill or a border would need to appear.
+      await expect(record).toHaveCSS('scale', '1.2');
+      for (const property of ['background-color', 'border-top-color', 'outline-color']) {
+        await expect(retry, property).toHaveCSS(property, 'rgba(0, 0, 0, 0)');
+      }
+      const grown = await record.boundingBox();
+      expect(grown.y + grown.height, 'the grown record leaves its word free').toBeLessThanOrEqual(word.y);
+      expect(await retry.getByText('Retry').boundingBox(), 'the word stays in place').toEqual(word);
+    };
+    await expect(record).toHaveCSS('scale', 'none');
+    await retry.hover();
+    await showsOnlyAGrownRecord();
+    await page.mouse.down();
+    await showsOnlyAGrownRecord();
+    await page.screenshot({ path: testInfo.outputPath(`startup-failure-${width}.png`) });
+  });
+}
+
+for (const answer of ['refused', 'silent']) {
+  test(`a click on Retry turns the record once and asks a ${answer} server at once`, async ({ page }) => {
+    await loadProgress(page, 50);
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+    await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
+    const retry = page.getByRole('button', { name: 'Retry' });
+    await expect(retry).toBeVisible();
+    const seen = await retry.evaluate(async (button, silent) => {
+      const noted = { asked: 0, turns: 0, angles: [], barDuringTurn: false };
+      window.fetch = () => {
+        noted.asked += 1;
+        return silent ? new Promise(() => {}) : Promise.reject(new TypeError('refused'));
+      };
+      button.click();
+      await Promise.resolve();
+      noted.askedAtOnce = noted.asked > 0;
+      const record = button.querySelector('.ui-icon');
+      const turn = record.getAnimations().find(animation => animation.effect.getKeyframes().some(frame => frame.rotate));
+      button.click();
+      noted.turns = record.getAnimations().filter(animation => animation === turn || animation.effect.getKeyframes().some(frame => frame.rotate)).length;
+      const meter = document.querySelector('[data-startup-meter]');
+      let running = true;
+      const ended = turn.finished.then(() => { running = false; });
+      while (running) {
+        noted.angles.push(Number.parseFloat(getComputedStyle(record).rotate) || 0);
+        noted.barDuringTurn ||= !meter.hidden;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      await ended;
+      return noted;
+    }, answer === 'silent');
+    expect(seen.askedAtOnce, 'the server is asked before the turn ends').toBe(true);
+    expect(seen.turns, 'a second click during the turn adds none').toBe(1);
+    expect(Math.max(...seen.angles), 'it goes all the way round').toBeGreaterThan(180);
+    expect(seen.angles.every((angle, index) => !index || angle >= seen.angles[index - 1] || angle === 0), 'one way only').toBe(true);
+    expect(seen.barDuringTurn, 'the record stays on screen while it turns').toBe(false);
+    if (answer === 'silent') await expect(page.getByRole('progressbar')).toBeVisible();
+    else await expect(retry).toBeVisible();
+  });
+}
+
+test('a click on Retry shows the bar at once where motion is reduced', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loadProgress(page, 50);
+  await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
+  const barShown = await page.getByRole('button', { name: 'Retry' }).evaluate((button) => {
+    window.fetch = () => new Promise(() => {});
+    button.click();
+    return !document.querySelector('[data-startup-meter]').hidden;
+  });
+  expect(barShown).toBe(true);
 });
 
 // Default accounts set no player tokens, and the app page does not load login.css.

@@ -295,6 +295,13 @@ test('FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a s
     }
     await artist.actions.waitForSidebarSelection(ARTIST);
     await appBarActions.waitForIncrementalScanComplete();
+    // The scan's end is read from the server; each tab hears of the publication with its own next poll, later in the back.
+    for (const [name, { recorded }] of Object.entries({ library, artist, search })) {
+      await expect.poll(() => recorded.statuses().some(({ body }) => typeof body.gallery_publication_revision === 'string'
+        && body.gallery_publication_revision !== missed), {
+        timeout: 60_000, message: `${name}: expected a status poll to report the later publication`,
+      }).toBe(true);
+    }
   });
 
   await stepLogger.step('Each page read each published tree once', async () => {

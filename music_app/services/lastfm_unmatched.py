@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 
-from music_app.services.scrobble_matching import LocalSong, Match, Play
+from music_app.services.scrobble_matching import SESSION_GAP_SECONDS, LocalSong, Match, Play
 from music_app.services.song_identity import same_album, same_artist
 from music_app.services.song_names import album_key, artist_key, numbers_in, title_key
 
@@ -25,6 +25,10 @@ CHOOSABLE_LIKENESS = 0.6
 # title is only suggested when it is no further from it than this.
 AS_LONG_SECONDS = 3
 NEAR_LENGTH_SECONDS = 10
+# The next play began this near the song's end: it was played through. So many signs of its place on the album
+# (the track before it played before, the track after it after, played through) place a similar name on a song.
+PLAYED_THROUGH_SECONDS = 8
+SIGNS_OF_ITS_PLACE = 2
 # A library artist many of a name's plays are on is that name's artist, whatever it is called.
 KNOWN_PLAYS, KNOWN_PART = 10, 0.1
 # Plays of an album that were placed by its name show that the library has it.
@@ -64,6 +68,8 @@ class _Name:
     answers: Counter
     # When it was first played.
     first: int
+    # Where its plays are among the matched ones.
+    at: list[int] = field(default_factory=list)
 
 
 def can_be(played: str, title: str) -> bool:
@@ -139,8 +145,9 @@ def unmatched_names(matched: Sequence[tuple[int, Play, Match]], songs: Mapping[i
     as that is placed on it (section "length"): the caller counts its plays there."""
     lengths = lengths or {}
     names: dict[tuple[str, str, str], _Name] = {}
-    for name_id, play, match in matched:
+    for index, (name_id, play, match) in enumerate(matched):
         name = names.setdefault((play.artist, play.title, play.album), _Name(name_id, keys[name_id], Counter(), play.timestamp))
+        name.at.append(index)
         name.name_id = min(name.name_id, name_id)
         name.first = min(name.first, play.timestamp)
         section = {"ambiguous": "split", "other_version": "version"}.get(
@@ -179,6 +186,10 @@ def unmatched_names(matched: Sequence[tuple[int, Play, Match]], songs: Mapping[i
             row.section = "need" if row.candidates else "none"
             as_long = [] if wrong_album or not near else [
                 song_id for song_id in near if _as_long(songs[song_id], length, AS_LONG_SECONDS)]
+            if not as_long and near and not wrong_album:
+                # Heard in its place on the album, and no length that says otherwise.
+                as_long = [song_id for song_id in _in_their_place(matched, songs, name.at, near)
+                           if _as_long(songs[song_id], length, NEAR_LENGTH_SECONDS, unknown=True)]
             if as_long and len({title_key(songs[song_id].title) for song_id in as_long}) == 1:
                 # Copies of one title, all as long: one song, and its first copy stands for it.
                 row.section, row.track_id = "length", min(as_long)
@@ -190,6 +201,31 @@ def unmatched_names(matched: Sequence[tuple[int, Play, Match]], songs: Mapping[i
             row.reason = "several_recordings" if section == "split" else "other_version"
         rows.append(row)
     return rows
+
+
+def _in_their_place(matched: Sequence[tuple[int, Play, Match]], songs: Mapping[int, LocalSong],
+                    at: Sequence[int], candidates: Sequence[int]) -> list[int]:
+    """The candidates the plays around a name's plays speak for: the play before was the track before the song on
+    its disc, the play after the track after it, the next play began when the song ended. Each is a sign; an album
+    heard through gives several, on every play of it."""
+    signs: Counter = Counter()
+    for index in at:
+        started = matched[index][1].timestamp
+        for song_id in candidates:
+            song = songs[song_id]
+            for step in (-1, 1):
+                other = index + step
+                if not 0 <= other < len(matched) or abs(matched[other][1].timestamp - started) > SESSION_GAP_SECONDS:
+                    continue
+                beside = songs.get(matched[other][2].song_id)
+                signs[song_id] += (
+                    beside is not None and song.album_id is not None and song.number is not None
+                    and beside.album_id == song.album_id and (beside.disc or 1) == (song.disc or 1)
+                    and beside.number == song.number + step)
+                signs[song_id] += bool(
+                    step == 1 and song.duration
+                    and abs(matched[other][1].timestamp - started - song.duration) <= PLAYED_THROUGH_SECONDS)
+    return [song_id for song_id in candidates if signs[song_id] >= SIGNS_OF_ITS_PLACE]
 
 
 def _as_long(song: LocalSong, length: int | None, within: int, *, unknown: bool = False) -> bool:

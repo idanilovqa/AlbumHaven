@@ -8661,7 +8661,8 @@
       "id": "js:runtime/ratings-and-love.js#noteAppOpened",
       "action": "Say that the app was opened or is looked at again: one request, and the server reads at most once in half a minute",
       "entrypoints": [
-        "js:music_app/static/js/runtime/ratings-and-love.js#noteAppOpened:request:fetch"
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteAppOpened:request:fetch",
+        "js:music_app/static/js/runtime/ratings-and-love.js#noteAppOpenedSoon:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/ratings-and-love.js"

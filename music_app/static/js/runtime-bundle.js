@@ -7590,6 +7590,14 @@ function noteAppOpened() {
   fetch('/lastfm-listens/visit', preferenceRequest({ app: true })).catch(() => {});
 }
 
+
+const APP_OPENED_NOTE_MS = 5000;
+let appOpenedTimer = null;
+function noteAppOpenedSoon() {
+  clearTimeout(appOpenedTimer);
+  appOpenedTimer = document.visibilityState === 'hidden' ? null : setTimeout(noteAppOpened, APP_OPENED_NOTE_MS);
+}
+
 async function loadGalleryListens() {
   galleryListens.timer = null;
   const asked = [...galleryListens.wanted].slice(0, GALLERY_LISTENS_MOST_KEYS);
@@ -7748,8 +7756,8 @@ function initRatingsAndLove() {
     showLoveDifference(heart);
   });
   document.addEventListener('scroll', hideLoveDifference, true);
-  document.addEventListener('visibilitychange', noteAppOpened);
-  noteAppOpened();
+  document.addEventListener('visibilitychange', noteAppOpenedSoon);
+  noteAppOpenedSoon();
 
   document.body.insertAdjacentHTML('beforeend', `<div class="love-difference" id="love-difference" role="group" aria-label="Love differs from Last.fm" hidden><p class="love-difference__note"></p><div class="love-difference__actions">${
       ButtonComponent.renderButton({ label: 'Love back on Last.fm', size: 'small', attributes: { 'data-love-difference': 'send' } })

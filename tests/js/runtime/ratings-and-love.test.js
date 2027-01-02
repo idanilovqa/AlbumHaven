@@ -247,6 +247,21 @@ test('opening the app, or looking at it again, asks for your new plays and loves
   assert.deepEqual(plain(requests), [['/lastfm-listens/visit', { app: true }]]);
 });
 
+test('the app asks a few seconds after it opens or comes back, and not at all when it was left meanwhile', () => {
+  const { context, requests, timers } = loadListens();
+  context.clearTimeout = () => {};
+  context.document.visibilityState = 'visible';
+  context.noteAppOpenedSoon();
+  assert.equal(requests.length, 0, 'the return itself asks for nothing');
+  context.document.visibilityState = 'hidden';
+  timers.pop()();
+  assert.equal(requests.length, 0);
+  context.document.visibilityState = 'visible';
+  context.noteAppOpenedSoon();
+  timers.pop()();
+  assert.equal(requests.length, 1);
+});
+
 test('with Last.fm listens hidden, opening an artist asks for nothing and an album still for its loves', () => {
   const { context, requests, plain } = load();
   context.getLocalStorageItem = () => 'off';

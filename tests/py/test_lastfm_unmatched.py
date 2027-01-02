@@ -14,8 +14,8 @@ def _songs(*rows):
             for number, (artist, title, album, album_id) in enumerate(rows, 1)}
 
 
-def _lists(songs, plays, *, linked=None, related=None, lengths=None):
-    plays = [Play(T + 1000 * number, *play) for number, play in enumerate(plays)]
+def _lists(songs, plays, *, linked=None, related=None, lengths=None, apart=1000):
+    plays = [Play(T + apart * number, *play) for number, play in enumerate(plays)]
     names = {}
     matched = [(names.setdefault((play.artist, play.title, play.album), len(names) + 1), play, match)
                for play, match in zip(plays, PlayMatcher(list(songs.values())).match_plays(plays))]
@@ -127,6 +127,23 @@ def test_the_one_similar_song_that_is_as_long_as_last_fm_says_is_the_played_one(
     rows, _albums = _lists(HELD, [("Quiet Harbour", "Evening Lantern Parade", "")] * 2, lengths={1: length})
     [row] = rows.values()
     assert (row.section, row.track_id, row.candidates) == (section, song, [1])
+
+
+ALBUM = _songs(("Quiet Harbour", "First Light", "Harbour Songs", 1), ("Quiet Harbour", "Evening Lanterns", "Harbour Songs", 1),
+               ("Quiet Harbour", "Salt Road", "Harbour Songs", 1))
+
+
+@pytest.mark.parametrize("before, apart, length, section", [
+    # Song 2 lasts 202 s. Between its neighbours and played through: placed. One sign alone, or a length on
+    # Last.fm that is another song's: still a suggestion.
+    (True, 202, None, "length"), (True, 1000, None, "length"), (False, 202, None, "length"),
+    (False, 1000, None, "need"), (True, 202, 300, "need")])
+def test_a_similar_name_heard_in_its_place_on_the_album_is_that_song(before, apart, length, section):
+    plays = [("Quiet Harbour", "First Light", "")] * before + [
+        ("Quiet Harbour", "Evening Lantern Parade", ""), ("Quiet Harbour", "Salt Road", "")]
+    rows, _albums = _lists(ALBUM, plays, lengths={1 + before: length}, apart=apart)
+    [row] = rows.values()
+    assert (row.section, row.track_id) == (section, 2 if section == "length" else None)
 
 
 @pytest.mark.parametrize("length, year, suggested", [

@@ -52856,6 +52856,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "Listen on shows each service as a sign above the table, and a song out before its album carries its own signs left of its length",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "listen-on-shows-each-service-as-a-sign-above-the-table-and-a-song-out-before-its-album-carries-its-own-signs-left-of-its-length"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/appearanceWorkspace.spec.js",
     "case": "Album page group panels fit the production Utilities shell at 1024px",
     "profile": null,

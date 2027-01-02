@@ -77,7 +77,8 @@ from music_app.services.album_separation_postgres import (
     record_edit_tags_keep_together,
 )
 from music_app.services.empty_local_album_retirement import (
-    HOLDS_ALBUM_IDENTITY_SQL, remember_song_origins, retire_vacated_local_albums)
+    HOLDS_ALBUM_IDENTITY_SQL, SONG_ORIGIN_CTES, read_emptied_albums, remember_song_origins, retire_emptied_albums,
+    retire_vacated_local_albums, song_origin_parameters)
 from music_app.services.emptied_album_choices import follow_renamed_album
 from music_app.services.library import (
     _is_various_artist,
@@ -3118,18 +3119,18 @@ class PostgresScanCacheAdapter:
             if any(result.get("retired_album_keys") or "retained_album_membership" in result for result in results):
                 # The files are named only where an album that was there under its name took them; songs that stay
                 # in their album join none.
-                def rebind_ended_albums(kept_for_songs):
+                with persistence_stage("vacated_albums"):
+                    emptied = read_emptied_albums(connection, vacated_album_moves, moved_paths=[
+                        path for paths, result in zip(groups, results) for path in paths
+                        if result.get("source_album_id") != result.get("destination_album_id")
+                        and int(result["destination_album_id"]) not in named_anew])
                     # An album that joined one that was there and is not kept for its songs (they went home, or
                     # the other held none) ended: its notifications go with its songs, as for a new name, before
                     # its row goes and would take them along.
                     for rebind in joined_rebinds:
-                        if rebind["source_album_id"] not in kept_for_songs:
+                        if rebind["source_album_id"] not in emptied.kept:
                             connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
-
-                retire_vacated_local_albums(connection, vacated_album_moves, moved_paths=[
-                    path for paths, result in zip(groups, results) for path in paths
-                    if result.get("source_album_id") != result.get("destination_album_id")
-                    and int(result["destination_album_id"]) not in named_anew], before_retiring=rebind_ended_albums)
+                    retire_emptied_albums(connection, emptied)
             # Songs that left an album which keeps songs: where they came from is kept.
             emptied_keys = {key for result in results for key in result.get("retired_album_keys") or ()}
             remember_song_origins(connection, [
@@ -3665,35 +3666,33 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
+            joined_another = bool(source_album_id) and source_album_id != destination_album_id
+            # Where the songs came from is kept in the same read, for an album that keeps songs after they left
+            # it. A multi-group save keeps it after its last group.
             retired_album_keys = _retired_album_keys(connection, {
                 **{album_id: str(merged["redundant_album_key"]) for album_id, merged in merged_albums.items()},
                 **({source_album_id: source_album_key} if source_album_id != destination_album_id else {}),
-            })
-            if source_album_id and source_album_id != destination_album_id:
+            }, song_origins=[(path, source_album_id, destination_album_id) for path in normalized_paths]
+                if joined_another and vacated_album_moves is None else ())
+            if joined_another:
                 # Tracks joined another album: the row they emptied goes; its ratings and artist identity move with
-                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs one
-                # statement, for where its songs came from.
+                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs nothing.
                 # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
                 # every destination is known (a split carries nothing).
                 if vacated_album_moves is not None:
                     vacated_album_moves.append((source_album_id, destination_album_id))
                 elif source_album_key in retired_album_keys:
-                    def rebind_ended_album(kept_for_songs):
-                        # Not kept for its songs (they went home, or the other album held none): the album ended,
-                        # and its notifications go with its songs, as for a new name, before its row goes and
-                        # would take them along.
-                        if joined_rebind is not None and source_album_id not in kept_for_songs:
+                    with persistence_stage("vacated_albums"):
+                        emptied = read_emptied_albums(
+                            connection, [(source_album_id, destination_album_id)],
+                            moved_paths=() if result.get("inserted_destination_album") else normalized_paths)
+                        if joined_rebind is not None and source_album_id not in emptied.kept:
+                            # Not kept for its songs (they went home, or the other album held none): the album
+                            # ended, and its notifications go with its songs, as for a new name, before its row
+                            # goes and would take them along.
                             connection.execute(
                                 _rebind_cover_lookup_tasks_after_structural_edit_sql(), joined_rebind)
-
-                    retire_vacated_local_albums(
-                        connection, [(source_album_id, destination_album_id)],
-                        moved_paths=() if result.get("inserted_destination_album") else normalized_paths,
-                        before_retiring=rebind_ended_album)
-                else:
-                    # The album keeps songs and these left it: where they came from is kept.
-                    remember_song_origins(connection, [
-                        (path, source_album_id, destination_album_id) for path in normalized_paths])
+                        retire_emptied_albums(connection, emptied)
             elif source_album_id and source_album_key != destination_album_key:
                 with persistence_stage("renamed_album_choices"):
                     follow_renamed_album(connection, source_album_id, source_album_key)
@@ -12530,21 +12529,26 @@ def _publish_album_credits(
     return published_albums
 
 
-def _retired_album_keys(connection, album_keys_by_id: Mapping[int, str]) -> list[str]:
+def _retired_album_keys(connection, album_keys_by_id: Mapping[int, str], song_origins=()) -> list[str]:
     """The keys of these albums that hold no track after the save: it moved every track out, or an
-    album merge deleted the row. Open pages drop their cards (EDIT-TAGS-REMIX-01)."""
+    album merge deleted the row. Open pages drop their cards (EDIT-TAGS-REMIX-01).
+
+    ``song_origins`` (remember_song_origins' moves): the same statement keeps where those songs came from, for
+    the albums among them that still hold a track."""
     album_ids = sorted(album_id for album_id, key in album_keys_by_id.items() if album_id and key)
     if not album_ids:
+        remember_song_origins(connection, song_origins)
         return []
+    origins = song_origin_parameters(song_origins)
     rows = connection.execute(
-        """
+        (f"with {SONG_ORIGIN_CTES}" if origins else "") + """
         select candidate.album_id
         from unnest(%(album_ids)s::bigint[]) as candidate(album_id)
         where not exists (
           select 1 from library.local_tracks tracks where tracks.album_id = candidate.album_id
         )
         """,
-        {"album_ids": album_ids},
+        {"album_ids": album_ids, **origins},
     ).fetchall()
     return sorted(album_keys_by_id[int(_row_mapping(row)["album_id"])] for row in rows)
 

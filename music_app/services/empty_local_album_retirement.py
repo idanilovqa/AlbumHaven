@@ -24,7 +24,8 @@ out of the joined album after which none of those songs is on it any more.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from music_app.services.album_part_carry_over import _DISC_RAW_SQL, DISC_KEY_SQL
@@ -220,16 +221,18 @@ _EMPTIED_CHOICES_SQL = f"""with emptied as materialized (
 # that joined, found by its id (a scan names the songs it moved) or by its file (a tag save names the files).
 # A song that joined the album it once left for a new name (its ``origin_only`` row) went home: no row is kept for
 # it, and its origin is forgotten. An album whose songs all went home is kept for none and is retired.
-_KEEP_FOR_SONGS_SQL = f"""with moved as (
+_KEEP_FOR_SONGS_CTES = f"""moved as (
       select pair.album_id, pair.successor_id, pair.track_id
       from unnest(%(song_album_ids)s::bigint[], %(song_successor_ids)s::bigint[], %(song_ids)s::bigint[])
         as pair(album_id, successor_id, track_id)
+      where pair.album_id in (select emptied.id from emptied where not emptied.waited)
       union
       select pair.album_id, pair.successor_id, file.track_id
       from unnest(%(file_album_ids)s::bigint[], %(file_successor_ids)s::bigint[]) as pair(album_id, successor_id)
       join library.local_tracks as song on song.album_id = pair.successor_id
       join library.local_track_files as file on file.track_id = song.id
       where file.private_path = any(%(moved_paths)s::text[])
+        and pair.album_id in (select emptied.id from emptied where not emptied.waited)
     ), home as (
       delete from {_SONG_RETURNS} as origin using moved, library.local_albums as successor
       where successor.id = moved.successor_id and origin.library_id = successor.library_id
@@ -257,73 +260,87 @@ _KEEP_FOR_SONGS_SQL = f"""with moved as (
       insert into {_WITHOUT_SONGS} (library_id, album_key)
       select distinct kept.library_id, kept.album_key from kept
       on conflict (library_id, album_key) do nothing
-    )
-    select distinct album.id from kept
-    join library.local_albums as album on album.library_id = kept.library_id and album.album_key = kept.album_key"""
+    )"""
+# The first read of a move that names its songs: the emptied albums as above, each with whether it is now kept
+# for its songs, which the same statement writes. ``emptied`` is read as the rows were before it.
+_EMPTIED_AND_KEPT_SQL = f"""with emptied as materialized ({_EMPTIED_ALBUMS_SQL}), {_KEEP_FOR_SONGS_CTES}
+    select emptied.*, exists (
+      select 1 from kept
+      join library.local_albums as album on album.library_id = kept.library_id and album.album_key = kept.album_key
+      where album.id = emptied.id) as kept_for_songs
+    from emptied"""
 
 
 # Where the songs of a tag save came from, when they left an album that keeps songs: one row for each, found by
 # its file on the album it is on now. A song of several files is one row. A song that went to the album it once
 # came from, or to its own album that was kept for it, went home: that row is forgotten and none is written.
-_REMEMBER_ORIGIN_SQL = f"""
-    with moved as materialized (
+SONG_ORIGIN_CTES = f"""origin_moved as materialized (
       select distinct home.library_id, home.album_key, taker.album_key as joined_album_key, song.id as track_id
-      from unnest(%(paths)s::text[], %(album_ids)s::bigint[], %(new_album_ids)s::bigint[])
+      from unnest(%(origin_paths)s::text[], %(origin_album_ids)s::bigint[], %(origin_new_album_ids)s::bigint[])
         as given(path, album_id, new_album_id)
       join library.local_albums as home on home.id = given.album_id
       join library.local_albums as taker on taker.id = given.new_album_id and taker.library_id = home.library_id
       join library.local_track_files as file on file.private_path = given.path
       join library.local_tracks as song on song.id = file.track_id and song.album_id = taker.id
-    ), went_home as (
-      delete from {_SONG_RETURNS} as origin using moved
+      -- Only of an album that keeps songs: one the move emptied is the retirement's.
+      where exists (select 1 from library.local_tracks as own where own.album_id = home.id)
+    ), origin_went_home as (
+      delete from {_SONG_RETURNS} as origin using origin_moved as moved
       where origin.library_id = moved.library_id and origin.album_key = moved.joined_album_key
         and origin.local_track_id = moved.track_id
-    )
-    insert into {_SONG_RETURNS} (library_id, album_key, joined_album_key, local_track_id, origin_only)
-    select moved.library_id, moved.album_key, moved.joined_album_key, moved.track_id, true
-    from moved
-    -- Read as it was before ``went_home`` deleted it.
-    where not exists (
-      select 1 from {_SONG_RETURNS} as origin
-      where origin.library_id = moved.library_id and origin.album_key = moved.joined_album_key
-        and origin.local_track_id = moved.track_id)
-    on conflict (library_id, album_key, local_track_id)
-      do update set joined_album_key = excluded.joined_album_key, origin_only = true"""
+    ), origin_kept as (
+      insert into {_SONG_RETURNS} (library_id, album_key, joined_album_key, local_track_id, origin_only)
+      select moved.library_id, moved.album_key, moved.joined_album_key, moved.track_id, true
+      from origin_moved as moved
+      -- Read as it was before ``origin_went_home`` deleted it.
+      where not exists (
+        select 1 from {_SONG_RETURNS} as origin
+        where origin.library_id = moved.library_id and origin.album_key = moved.joined_album_key
+          and origin.local_track_id = moved.track_id)
+      on conflict (library_id, album_key, local_track_id)
+        do update set joined_album_key = excluded.joined_album_key, origin_only = true
+    )"""
+
+
+def song_origin_parameters(moves: Iterable[tuple[str, int, int]]) -> dict[str, list]:
+    """The parameters of SONG_ORIGIN_CTES for ``moves``: (a song's file, the album it left, the album it is on
+    now) for the songs a person's rename took from an album. Empty without one."""
+    rows = sorted({(str(path), int(album_id), int(new_album_id)) for path, album_id, new_album_id in moves})
+    if not rows:
+        return {}
+    return {"origin_paths": [row[0] for row in rows], "origin_album_ids": [row[1] for row in rows],
+            "origin_new_album_ids": [row[2] for row in rows]}
 
 
 def remember_song_origins(connection: Any, moves: Iterable[tuple[str, int, int]]) -> None:
-    """``moves``: (a song's file, the album it left, the album it is on now) for the songs a person's rename took
-    from an album that keeps songs. One statement, and none without such a song."""
-    rows = sorted({(str(path), int(album_id), int(new_album_id)) for path, album_id, new_album_id in moves})
-    if rows:
-        connection.execute(_REMEMBER_ORIGIN_SQL, {
-            "paths": [row[0] for row in rows], "album_ids": [row[1] for row in rows],
-            "new_album_ids": [row[2] for row in rows]})
+    """Keeps where the songs of ``moves`` (song_origin_parameters) came from, for those that left an album which
+    keeps songs. One statement, and none without such a song."""
+    parameters = song_origin_parameters(moves)
+    if parameters:
+        connection.execute(f"with {SONG_ORIGIN_CTES} select 1", parameters)
 
 
-def _keep_for_songs(
-    connection: Any,
+def _named_songs(
     successors: Mapping[int, set[int | None]],
-    holding: set[int],
     moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None,
     moved_paths: Iterable[str] | None,
-) -> set[int]:
-    """The emptied albums now kept for their songs: those of ``holding`` (the emptied ones) whose songs all joined
-    one album that held songs of its own. One statement, and none when no such album is named."""
+) -> dict[str, list]:
+    """The parameters that name the songs of each album whose songs all went to one album, by id or by file, for
+    the first read to keep the emptied ones among them. Empty when no song is named."""
     pairs = [(album_id, next(iter(targets))) for album_id, targets in sorted(successors.items())
-             if album_id in holding and len(targets) == 1 and None not in targets]
+             if len(targets) == 1 and None not in targets]
     paths = sorted({str(path) for path in moved_paths or ()})
     by_song = [(album_id, successor_id, int(track_id)) for album_id, successor_id in pairs
                for track_id in sorted(set((moved_tracks or {}).get((album_id, successor_id), ())))]
     by_file = pairs if paths else []
     if not by_song and not by_file:
-        return set()
-    return {int(row["id"]) for row in connection.execute(_KEEP_FOR_SONGS_SQL, {
+        return {}
+    return {
         "song_album_ids": [pair[0] for pair in by_song], "song_successor_ids": [pair[1] for pair in by_song],
         "song_ids": [pair[2] for pair in by_song],
         "file_album_ids": [pair[0] for pair in by_file], "file_successor_ids": [pair[1] for pair in by_file],
         "moved_paths": paths,
-    }).fetchall()}
+    }
 
 
 def _holds_disc_sql(album_id: str, disc_key: str) -> str:
@@ -402,6 +419,16 @@ def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> N
         append_many(connection, library_id, logged)
 
 
+@dataclass
+class EmptiedAlbums:
+    """What read_emptied_albums found, for retire_emptied_albums: the emptied albums that are to be retired, where
+    each one's tracks went, and ``kept``, the ids of the emptied albums kept for their songs."""
+    rows: list[Mapping[str, Any]] = field(default_factory=list)
+    successors: dict[int, set[int | None]] = field(default_factory=dict)
+    parameters: dict[str, list] = field(default_factory=dict)
+    kept: set[int] = field(default_factory=set)
+
+
 @persistence_stage("vacated_albums")
 def retire_vacated_local_albums(
     connection: Any,
@@ -409,53 +436,42 @@ def retire_vacated_local_albums(
     *,
     moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None = None,
     moved_paths: Iterable[str] | None = None,
-    before_retiring: Callable[[set[int]], object] | None = None,
 ) -> set[int]:
     """Retire album rows that tracks moved out of and left empty, after carrying their ratings, artist identity
-    and what a person decided about them to each successor.
+    and what a person decided about them to each successor: read_emptied_albums, then retire_emptied_albums. A
+    caller with something to move off the albums that end before their rows go calls the two itself.
+
+    Returns the ids of the emptied albums kept for their songs; every other emptied album is retired.
+    """
+    emptied = read_emptied_albums(connection, moves, moved_tracks=moved_tracks, moved_paths=moved_paths)
+    retire_emptied_albums(connection, emptied)
+    return emptied.kept
+
+
+def read_emptied_albums(
+    connection: Any,
+    moves: Iterable[tuple[int, int | None]],
+    *,
+    moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None = None,
+    moved_paths: Iterable[str] | None = None,
+) -> EmptiedAlbums:
+    """The first step of a retirement: which albums the moves emptied. Deletes no album.
 
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
 
     A caller whose moves are a person's renames names the songs that moved: ``moved_tracks`` by their ids for
-    each pair of albums, or ``moved_paths`` by their files. Only then an album is kept for its songs (above), at
-    the cost of one statement for the emptied albums whose songs all joined one album.
+    each pair of albums, or ``moved_paths`` by their files. Only then an album is kept for its songs (above), which
+    this statement writes.
 
-    One statement when no album was emptied; two for emptied ones that hold nothing. Else one more for the delete and
-    one for each kind of state held, with one for its ratings to be logged, one that finds the other choices dropped
-    (carry_choices) and one that queues the albums a split left to be matched again.
-
-    Returns the ids of the emptied albums it kept for their songs; every other emptied album is retired.
-
-    ``before_retiring`` is called once with those ids, before any row is deleted: what must leave a retired album
-    first (its Cover Look Up notifications go with the row) is moved there.
+    One statement, and none without a move.
     """
-    told: list[set[int]] = []
-
-    def kept_is_known(kept: set[int]) -> None:
-        if before_retiring is not None and not told:
-            told.append(kept)
-            before_retiring(kept)
-
-    kept = _retire_vacated_local_albums(connection, moves, moved_tracks, moved_paths, kept_is_known)
-    kept_is_known(kept)
-    return kept
-
-
-def _retire_vacated_local_albums(
-    connection: Any,
-    moves: Iterable[tuple[int, int | None]],
-    moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None,
-    moved_paths: Iterable[str] | None,
-    kept_is_known: Callable[[set[int]], None],
-) -> set[int]:
     successors: dict[int, set[int | None]] = {}
-    kept: set[int] = set()
     for album_id, successor_id in moves:
         successors.setdefault(int(album_id), set()).add(successor_id)
     if not successors:
-        return kept
+        return EmptiedAlbums()
     # One row for each successor; one without, for an album whose tracks all left without a new one.
     rows = [(album_id, target) for album_id in sorted(successors)
             for target in sorted(filter(None, successors[album_id])) or [None]]
@@ -463,32 +479,42 @@ def _retire_vacated_local_albums(
         "album_ids": [album_id for album_id, _target in rows],
         "successor_ids": [target for _album_id, target in rows],
     }
-    emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
+    songs = _named_songs(successors, moved_tracks, moved_paths)
+    emptied = connection.execute(
+        _EMPTIED_AND_KEPT_SQL if songs else _EMPTIED_ALBUMS_SQL, {**parameters, **songs}).fetchall()
     if not emptied:
-        return kept
+        return EmptiedAlbums()
     for album_id in sorted({int(row["id"]) for row in emptied if row.get("waited")}):
         # A row kept for songs that have now left the album they joined: its songs went to no album.
         successors[album_id] = {None}
         parameters["album_ids"].append(album_id)
         parameters["successor_ids"].append(None)
-    if moved_tracks or moved_paths:
+    kept = {int(row["id"]) for row in emptied if row.get("kept_for_songs")}
+    if kept:
         # Before anything of an emptied album is read or deleted: the kept ones are no longer among them.
-        kept = _keep_for_songs(connection, successors, {int(row["id"]) for row in emptied if not row.get("waited")},
-                               moved_tracks, moved_paths)
-        if kept:
-            emptied = [row for row in emptied if int(row["id"]) not in kept]
-            successors = {album_id: targets for album_id, targets in successors.items() if album_id not in kept}
-            left = [(album_id, target) for album_id, target in zip(parameters["album_ids"], parameters["successor_ids"])
-                    if album_id not in kept]
-            parameters["album_ids"] = [album_id for album_id, _target in left]
-            parameters["successor_ids"] = [target for _album_id, target in left]
-            if not emptied:
-                return kept
-    kept_is_known(kept)
+        emptied = [row for row in emptied if int(row["id"]) not in kept]
+        successors = {album_id: targets for album_id, targets in successors.items() if album_id not in kept}
+        left = [(album_id, target) for album_id, target in zip(parameters["album_ids"], parameters["successor_ids"])
+                if album_id not in kept]
+        parameters["album_ids"] = [album_id for album_id, _target in left]
+        parameters["successor_ids"] = [target for _album_id, target in left]
+    return EmptiedAlbums(emptied, successors, parameters, kept)
+
+
+def retire_emptied_albums(connection: Any, found: EmptiedAlbums) -> None:
+    """The second step: retires the albums read_emptied_albums found, in the same transaction.
+
+    One statement for emptied albums that hold nothing, and none without an emptied album. Else one more for the
+    delete and one for each kind of state held, with one for its ratings to be logged, one that finds the other
+    choices dropped (carry_choices) and one that queues the albums a split left to be matched again.
+    """
+    emptied, successors, parameters = found.rows, found.successors, found.parameters
+    if not emptied:
+        return
     bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
     choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
     if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):
-        return kept
+        return
     carry_choices(connection, choices)
     parameters["split_ids"] = [album_id for album_id, targets in sorted(successors.items())
                                if len(targets - {None}) > 1]
@@ -536,4 +562,3 @@ def _retire_vacated_local_albums(
         """,
         parameters,
     )
-    return kept

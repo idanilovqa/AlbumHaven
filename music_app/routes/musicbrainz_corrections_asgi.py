@@ -59,7 +59,8 @@ _FINISHED_ROW_FIELDS = ("made", "old_file")
 # what the songs' sound found: "sound" is an album's release and how many songs are on it, "found_by" a loose track's.
 # "undo_ref": the write that wrote it, for its Undo; "shown": the app shows the change while it waits; "held": it waits
 # because its write was taken back; "to_write": Write to files writes it next; "shown_only": it never does.
-_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "undo_ref", "shown", "held", "to_write", "shown_only", "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
+# "by_hand": an album title typed and kept against the match, which only an approval applies.
+_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "undo_ref", "shown", "held", "to_write", "shown_only", "by_hand", "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")

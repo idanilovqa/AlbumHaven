@@ -290,6 +290,38 @@ def test_live_differing_ratings_keep_the_albums_apart(pair):
         connection.rollback()
 
 
+def _cover(connection, album, path, *, chosen):
+    """A cover marked the user's; ``chosen`` adds the record of its selection in the app."""
+    fields = {"cover_selection_origin": "user", **({"cover_selection_provenance": "explicit"} if chosen else {})}
+    connection.execute("update library.local_albums set cover_path = %s, metadata = metadata || %s where id = %s",
+                       (path, Jsonb(fields), album["id"]))
+
+
+def _cover_of(connection, album):
+    return connection.execute("select cover_path from library.local_albums where id = %s",
+                              (album["id"],)).fetchone()["cover_path"]
+
+
+@pytest.mark.parametrize(("chosen_main", "chosen_bonus", "joins"), [
+    (False, False, True), (True, True, False), (True, False, False), (False, True, False)])
+def test_live_differing_covers_keep_the_albums_apart_only_when_one_was_chosen_in_the_app(
+        pair, chosen_main, chosen_bonus, joins):
+    """The mark alone is also on covers nobody chose: two of those join, and each album's row keeps its own."""
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _cover(connection, main, "/covers/main.jpg", chosen=chosen_main)
+        _cover(connection, bonus, "/covers/bonus.jpg", chosen=chosen_bonus)
+        _record(connection, library_id, main, bonus)
+
+        applied = apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert (applied != ()) is joins
+        assert _on(connection, bonus["track_ids"]) == {(main if joins else bonus)["album_key"]}
+        assert (_stored(connection, library_id, bonus)["applied_at"] is not None) is joins
+        assert (_cover_of(connection, main), _cover_of(connection, bonus)) == ("/covers/main.jpg", "/covers/bonus.jpg")
+        connection.rollback()
+
+
 def test_live_a_join_decided_again_while_not_applied_queues_its_albums_for_the_pass(pair):
     """The matcher's next decision of a join the pass could not apply makes the pass look again (0484); the pass's
     own record of applying one does not."""

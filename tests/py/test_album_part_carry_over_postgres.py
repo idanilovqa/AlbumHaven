@@ -146,10 +146,12 @@ def _joined_by_one_release(connection, library_id, solenium):
     return part_key, release
 
 
-def _user_cover(connection, library_id, key, url):
+def _user_cover(connection, library_id, key, url, *, chosen=True):
+    """A cover marked the user's; ``chosen`` adds the record of its selection in the app."""
+    fields = {"remote_cover_url": url, "cover_selection_origin": "user",
+              "cover_selection_provenance": "explicit" if chosen else None}
     connection.execute("update library.local_albums set metadata = metadata || %s where library_id = %s"
-                       " and album_key = %s", (Jsonb({"remote_cover_url": url, "cover_selection_origin": "user"}),
-                                                library_id, key))
+                       " and album_key = %s", (Jsonb(fields), library_id, key))
 
 
 def test_a_join_carries_what_only_a_part_holds_and_a_decision_by_hand_for_the_joining_release(library):  # noqa: F811
@@ -202,6 +204,25 @@ def test_covers_chosen_differently_keep_the_parts_apart_and_the_same_cover_joins
         _user_cover(connection, library_id, part_key, "https://covers.example/one.jpg")
         refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
         assert _family(connection, library_id, key) == {key: 19}, "the same cover chosen: no difference, one album"
+        connection.rollback()
+
+
+def test_differing_covers_nobody_chose_join_the_parts_and_one_chosen_in_the_app_keeps_them_apart(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+        _user_cover(connection, library_id, key, "https://covers.example/one.jpg", chosen=False)
+        _user_cover(connection, library_id, part_key, "https://covers.example/other.jpg")
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert sorted(_family(connection, library_id, key).values()) == [9, 10], "one was chosen in the app: two albums"
+        _user_cover(connection, library_id, part_key, "https://covers.example/other.jpg", chosen=False)
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert _family(connection, library_id, key) == {key: 19}, "neither was chosen in the app: one album"
+        assert connection.execute("select metadata ->> 'remote_cover_url' as cover from library.local_albums"
+                                  " where library_id = %s and album_key = %s", (library_id, key)).fetchone()["cover"] \
+            == "https://covers.example/one.jpg", "the album keeps the cover it had"
         connection.rollback()
 
 

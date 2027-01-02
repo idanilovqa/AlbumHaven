@@ -736,7 +736,10 @@ def test_an_edition_saved_on_one_song_updates_the_stored_flags(watcher_repair_in
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             return [(row["title"], row["edition"], row["other_local_edition"]) for row in connection.execute(
                 "select title, coalesce(metadata ->> 'edition', '') as edition, other_local_edition"
-                " from library.local_albums order by 1, 2").fetchall()]
+                # An edition's row whose songs went back to the album may be kept, empty: it is no album.
+                " from library.local_albums where exists ("
+                "   select 1 from library.local_tracks held where held.album_id = local_albums.id)"
+                " order by 1, 2").fetchall()]
 
     assert stored() == [("Quiet Harbour", "", False)]
     _save(fixture, entries[:1], edition="Deluxe Edition")

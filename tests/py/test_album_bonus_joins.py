@@ -385,6 +385,54 @@ def test_every_later_disc_under_its_own_name_joins_the_album_of_the_first_and_no
     assert [item for item in twice if item["state"] == "joined"] == []
 
 
+def _held(titles, positions, *, release_title):
+    """The decisions for albums the matcher holds for the named discs of one three-disc release."""
+    third = _songs(17, 3)
+    edition = {**_two_discs("00000000-0000-4000-8000-000000000046"), "title": release_title}
+    edition["media"].append({"position": 3, "title": None, "tracks": _release("x", third)["media"][0]["tracks"]})
+    songs = {1: MAIN, 2: BONUS, 3: third}
+    decided = bonus_join_decisions(
+        [_album(position, title, songs[position]) for title, position in zip(titles, positions)],
+        [{**_result(position, edition), "disc_position": position} for position in positions],
+        {edition["id"]: edition})
+    return sorted((item["bonus_album_id"], item["state"], item["reason"], item["main_album_id"], item["release_mbid"],
+                   item["bonus_disc"]) for item in decided), edition["id"]
+
+
+def test_the_volumes_of_a_box_are_albums_of_their_own_and_keep_the_box_and_their_disc():
+    """Each album is titled as the box, then its volume's number, then a name of its own."""
+    for titles in (("Cellar Tapes Volume 1: Early Rooms", "Cellar Tapes Volume 2: Night Rooms",
+                    "Cellar Tapes Volume 3: Last Rooms"),
+                   ("Cellar Tapes I: Early Rooms", "Cellar Tapes II - Night Rooms", "Cellar Tapes III. Last Rooms"),
+                   ("cellar tapes vol. 1 - Early Rooms", "Cellar Tapes Part 2: Night Rooms", "Cellar Tapes 3: Last Rooms")):
+        decided, box = _held(titles, (1, 2, 3), release_title="Cellar Tapes")
+        assert decided == [(position, "apart", "box_volumes", None, box, position) for position in (1, 2, 3)], titles
+    # Two of its volumes are enough, whichever discs they are.
+    decided, box = _held(("Cellar Tapes Volume 2: Night Rooms", "Cellar Tapes Volume 3: Last Rooms"), (2, 3),
+                         release_title="Cellar Tapes")
+    assert decided == [(position, "apart", "box_volumes", None, box, position) for position in (2, 3)]
+
+
+def test_discs_numbered_as_volumes_without_names_of_their_own_are_one_album():
+    for titles in (("Cellar Tapes Vol. 1", "Cellar Tapes Vol. 2", "Cellar Tapes Vol. 3"),
+                   # A word that reads as a number is none without "Volume" before it or a dash or colon after it.
+                   ("Cellar Tapes", "Cellar Tapes I Kept", "Cellar Tapes V Sides"),
+                   ("Cellar Tapes", "Cellar Tapes Volume 2: Night Rooms", "Cellar Tapes (Disc 3)")):
+        decided, box = _held(titles, (1, 2, 3), release_title="Cellar Tapes")
+        assert decided == [(2, "joined", None, 1, box, 2), (3, "joined", None, 1, box, 3)], titles
+
+
+def test_albums_under_different_names_are_one_by_the_release_s_title_only_from_its_first_disc():
+    """Held for discs 2 and 3 alone, the album titled as the release is not the release's first disc."""
+    decided, box = _held(("Cellar Tapes", "Night Rooms"), (1, 3), release_title="Cellar Tapes")
+    assert decided == [(3, "joined", None, 1, box, 3)]
+    decided, _box = _held(("Cellar Tapes", "Night Rooms"), (2, 3), release_title="Cellar Tapes")
+    assert [item for item in decided if item[1] == "joined"] == []
+    # Under one name before the disc's number they are that album's discs, whichever it holds.
+    decided, box = _held(("Cellar Tapes CD2", "Cellar Tapes CD3"), (2, 3), release_title="Cellar Tapes")
+    assert decided == [(3, "joined", None, 2, box, 3)]
+
+
 def test_three_whole_discs_of_one_release_join_the_album_of_the_first():
     third = _songs(17, 3)
     edition = {**_two_discs("00000000-0000-4000-8000-000000000036"), "title": "Glasswork"}

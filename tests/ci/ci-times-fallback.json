@@ -2121,6 +2121,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzAlbumInfo.spec.js|FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown ID, warns of another track count, saves nothing over a change made meanwhile, and a choice unlinked since cannot be undone": [
       18.5
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzAlbumInfo.spec.js|FTC-MBID-089 a pasted link to a release of the album's own band names the release and the band before saving, and closing then keeps nothing": [
+      30
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzShownAlbums.spec.js|FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a phone, and a tap still switches tabs": [
       17.0
     ],

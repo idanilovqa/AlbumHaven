@@ -740,6 +740,14 @@ const CASES = {
       tracks.map(([title, seconds]) => [title === misspelt.shown ? misspelt.tag : title, seconds]));
     await fixture.albumsDecided(artist, band.mbid);
   },
+  // MusicBrainz Info with a release of the album's own band: the band is the one the stand-in's release credits, and
+  // its one undecided album holds exactly that release's songs.
+  'FTC-MBID-089': async (fixture) => {
+    const { pasted } = MUSICBRAINZ_INFO;
+    const artist = await fixture.infoAlbums('Soundtrack Signal Guest', pasted.artist.name, [pasted.title], pasted.artist);
+    await fixture.albumTracks(artist, artist.keys[pasted.title], pasted.tracks);
+    await fixture.albumsDecided(artist, pasted.artist.mbid);
+  },
   // MusicBrainz Info's refusals and a choice taken back (musicbrainzAlbumInfo.spec.js): two undecided albums of one
   // band, one with fewer songs than the release the stand-in serves, one with exactly its songs.
   'FTC-MBID-019': async (fixture) => {

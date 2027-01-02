@@ -88662,6 +88662,28 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+    "case": "FTC-MBID-089 a pasted link to a release of the album's own band names the release and the band before saving, and closing then keeps nothing",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:album-info-own-band-release"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-album-info-own-band-link-names-release-and-band",
+      "mbid-album-info-close-with-checked-release-saves-nothing"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-album-info-own-band"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/soundLookups.spec.js",
     "case": "FTC-MBID-058 a release found by the songs' sound waits in the Edits Queue, is the album's once approved, and MusicBrainz Info says where nothing or several were found",
     "profile": "functional-core",

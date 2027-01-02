@@ -240,6 +240,31 @@ def test_a_library_change_while_readiness_runs_again_is_replayed_too_after_a_wai
     assert readiness == [True, True] and waits == [30.0]
 
 
+@pytest.mark.parametrize(("outcomes", "entries", "expected_waits"), [
+    ([True, RuntimeError("busy"), True], ["failed", "recovered"], [30.0, 30.0]),
+    ([RuntimeError("busy"), True, RuntimeError("busy"), True], ["failed", "recovered"] * 2, [30.0, 30.0, 30.0]),
+], ids=["a failure after the library change", "a failure before it and one after it"])
+def test_a_library_change_during_readiness_hides_no_failure_from_the_log_history(outcomes, entries, expected_waits):
+    """One entry for each failing streak and one when it works again; a library change is no failure."""
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    readiness, waits, history, reported = [], [], [], []
+    owner = _owner(outcomes, None, waits)
+
+    def reconciled():
+        readiness.append(True)
+        if len(readiness) == 1:
+            raise relations.RelationReconciliationRequired("Library sources changed") from GalleryPublicationConflict()
+
+    owner._reconciled, owner._failed = reconciled, reported.append
+    owner._history = lambda event, _message: history.append(event)
+    owner._run()
+
+    assert history == entries
+    assert all("attempt 1 failed" in message for message in reported) and len(reported) == entries.count("failed")
+    assert waits == expected_waits
+
+
 def test_readiness_refused_for_another_reason_is_not_asked_again_for_ever():
     """No stored relation rows to serve: asking again reads the same and changes nothing."""
     readiness, waits = [], []

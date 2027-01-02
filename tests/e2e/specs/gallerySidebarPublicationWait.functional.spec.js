@@ -70,10 +70,15 @@ function recordTreeReads(page) {
 // The tree reads of a page that waited, by the publication that ended its wait: those before it, and those after it for
 // each tree the status named. A Full Rescan can publish more than once; a page reads each tree it is told of once.
 async function readsAroundPublication({ events }, missed) {
-  await Promise.all(events.map((event) => event.read));
-  const published = events.findIndex((event) => event.kind === 'status'
+  const later = (event) => event.kind === 'status'
     && typeof event.body?.gallery_publication_revision === 'string'
-    && event.body.gallery_publication_revision !== missed);
+    && event.body.gallery_publication_revision !== missed;
+  // A page hears of a publication from its own next status poll, a second or three after the rescan's end that the
+  // case itself reads from /status: a page nothing else waited for (the search) may not have polled yet.
+  await expect.poll(() => events.some(later), { timeout: 60_000, message: 'A status poll reported the later publication.' })
+    .toBe(true);
+  await Promise.all(events.map((event) => event.read));
+  const published = events.findIndex(later);
   expect(published, 'A status poll reported the later publication.').toBeGreaterThanOrEqual(0);
   const perTree = new Map();
   let tree = null;

@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
+import { runIsolatedSetupStatement } from './postgresProjectionFixture.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -112,6 +113,10 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " count(*) filter (where mode = 'review') as waiting"
         " from library.local_album_musicbrainz_correction_rows where album_key like 'long-album::%'").fetchone()))
 `;
+
+/** The albums whose relations the server has still to replay: storing the fixture marks every one of its albums. */
+export const relationJournalAlbumsLeft = async () => Number(await runIsolatedSetupStatement(
+  'select count(*) from library.local_relation_dirty_albums'));
 
 /** Store long albums' changes in the isolated performance database; returns its albums, applied and waiting changes. */
 export async function seedLongAlbumCorrections({ appliedAlbums = 4667, waitingAlbums = 1000 } = {}) {

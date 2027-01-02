@@ -26929,7 +26929,8 @@ const ALBUM_DETAILS_FULL_SIZE_ART_LIMIT = 4;
 const GALLERY_FULL_SIZE_ART_CARD_LIMIT = 24;
 
 
-const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [] };
+
+const fullSizeArtPreload = { planned: [], entries: new Map(), opened: new Map(), running: 0, idle: null, generation: 0, base: [] };
 
 function cancelFullSizeArtPreloadIdle() {
   const idle = fullSizeArtPreload.idle;
@@ -26942,6 +26943,7 @@ function settleFullSizeArtPreload(entry, decoded) {
   if (entry.settled) return;
   entry.settled = true;
   entry.decoded = decoded;
+  if (entry.openedAs) fullSizeArtPreload.opened.delete(entry.openedAs);
   if (!entry.viewerOwned) fullSizeArtPreload.running -= 1;
   entry.resolve(decoded);
 }
@@ -27041,11 +27043,13 @@ function dropFullSizeArtPreload(url) {
 
 function markFullSizeArtOpened(url, entry) {
   entry.opened = true;
-
-  fullSizeArtPreload.entries.delete(url);
   fullSizeArtPreload.entries.set(url, entry);
-  const running = [...fullSizeArtPreload.entries].filter(([, kept]) => kept.opened && !kept.settled);
-  running.slice(0, Math.max(0, running.length - OPENED_FULL_SIZE_ART_LIMIT)).forEach(([kept]) => dropFullSizeArtPreload(kept));
+  if (entry.settled) return;
+
+  entry.openedAs = url;
+  fullSizeArtPreload.opened.delete(url);
+  fullSizeArtPreload.opened.set(url, entry);
+  if (fullSizeArtPreload.opened.size > OPENED_FULL_SIZE_ART_LIMIT) dropFullSizeArtPreload(fullSizeArtPreload.opened.keys().next().value);
 }
 
 
@@ -77735,6 +77739,8 @@ function releaseCountdownTimerRunning() {
 const floatingWindowState = { current: null };
 const FLOATING_WINDOW_EDGE = 8;
 
+const FLOATING_WINDOW_COVERS = '#track-modal, #utility-modal, #tag-editor-modal, #cover-lookup-modal, #non-album-modal, #image-lightbox';
+
 function floatingWindowUsesSheet() {
   return Number(window.innerWidth) <= 900;
 }
@@ -77764,6 +77770,7 @@ function closeFloatingWindow(options = {}) {
   window.removeEventListener('resize', current.onResize);
   window.removeEventListener('keydown', current.onKeyDown, true);
   document.removeEventListener('click', current.onOutsideClick);
+  current.covers?.disconnect();
   if (options.restoreFocus !== false && current.returnFocus?.isConnected) current.returnFocus.focus({ preventScroll: true });
   current.onClose?.();
 }
@@ -77810,6 +77817,14 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
     });
   };
   document.addEventListener('click', current.onOutsideClick);
+
+  const closed = [...document.querySelectorAll(FLOATING_WINDOW_COVERS)].filter(cover => cover.hidden);
+  if (closed.length && typeof MutationObserver === 'function') {
+    current.covers = new MutationObserver((changes) => {
+      if (changes.some(({ target }) => !target.hidden)) closeFloatingWindow({ restoreFocus: false });
+    });
+    closed.forEach(cover => current.covers.observe(cover, { attributes: true, attributeFilter: ['hidden'] }));
+  }
   current.onResize = () => {
     if (floatingWindowUsesSheet() !== sheet) closeFloatingWindow();
     else if (!sheet) { const box = element.getBoundingClientRect(); placeFloatingWindow(element, box.left, box.top); }
@@ -77973,15 +77988,202 @@ function handleChoiceSelectKeyDown(event) {
 
 // END js/runtime/floating-window.js
 
+// BEGIN js/runtime/extended-dropdown.js
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const EXTENDED_DROPDOWN_ICONS = Object.freeze({
+  calendar: '<path d="M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
+  person: '<circle cx="8" cy="5.3" r="2.6"/><path d="M3 13.5c.6-3 2.5-4.3 5-4.3s4.4 1.3 5 4.3"/>',
+  disc: '<circle cx="8" cy="8" r="5.7"/><circle cx="8" cy="8" r="1.5"/><path d="M8 4.5A3.5 3.5 0 0 1 11.5 8"/>',
+  plays: '<path d="M3 13V9M8 13V3M13 13V6"/>',
+  clock: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
+  hourglass: '<path d="M4 2.5h8M4 13.5h8M5 2.5c0 3 6 3.5 6 5.5s-6 2.5-6 5.5M11 2.5c0 3-6 3.5-6 5.5s6 2.5 6 5.5"/>',
+  star: '<path d="m8 2.2 1.75 3.65 4 .55-2.9 2.8.7 4L8 11.3l-3.55 1.9.7-4L2.25 6.4l4-.55z"/>',
+  paper: '<path d="M2.5 3h9v10h-9zM11.5 6h2v5.5a1.5 1.5 0 0 1-3 0M4.7 5.7h4.6M4.7 8h4.6M4.7 10.3h2.6"/>',
+  shop: '<path d="M3.2 5.5h9.6l.7 8h-11zM5.7 7.3V4.6a2.3 2.3 0 0 1 4.6 0v2.7"/>',
+  parcel: '<path d="m8 2.2 5.5 2.7v6.2L8 13.8l-5.5-2.7V4.9zM2.5 4.9 8 7.6l5.5-2.7M8 7.6v6.2M5.2 3.6l5.5 2.7"/>',
+});
+const extendedDropdowns = new Map();
+let extendedDropdownsBound = false;
+
+function defineExtendedDropdown(name, definition) {
+  extendedDropdowns.set(name, definition);
+}
+function extendedDropdownChoice(name) {
+  const { options, value } = extendedDropdowns.get(name);
+  const listed = options();
+  return listed.find(option => option.key === value()) || listed[0];
+}
+function extendedDropdownName(name) {
+  const { label, turned } = extendedDropdowns.get(name);
+  const option = extendedDropdownChoice(name);
+  return `${label}: ${option.label}${option.turns ? `, ${option.turns[turned() ? 1 : 0]}` : ''}`;
+}
+function buildExtendedDropdownIconHtml(icon) {
+  return `<svg class="extended-dropdown__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${EXTENDED_DROPDOWN_ICONS[icon]}</svg>`;
+}
+function buildExtendedDropdownTurnHtml(name) {
+  const option = extendedDropdownChoice(name);
+  const turned = extendedDropdowns.get(name).turned?.() === true;
+  const other = option.turns ? `Turn round: ${option.turns[turned ? 0 : 1]}` : '';
+  return `<button class="extended-dropdown__turn${turned ? ' is-turned' : ''}" type="button" data-extended-dropdown-turn="${escapeHtml(name)}" aria-label="${escapeHtml(other)}" title="${escapeHtml(other)}"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M4.5 9.5 8 13l3.5-3.5"/></svg></button>`;
+}
+function buildExtendedDropdownPartsHtml(name) {
+  const { icon, options } = extendedDropdowns.get(name);
+  const option = extendedDropdownChoice(name);
+  const named = escapeHtml(extendedDropdownName(name));
+  return `<button class="extended-dropdown__trigger" type="button" data-extended-dropdown-open="${escapeHtml(name)}" aria-haspopup="menu" aria-expanded="false" aria-label="${named}" title="${named}">${buildExtendedDropdownIconHtml(option.icon || icon)}<span class="extended-dropdown__words">${escapeHtml(option.label)}</span><svg class="extended-dropdown__chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4.5 6.3 3.5 3.5 3.5-3.5"/></svg></button>${options().some(({ turns }) => turns) ? buildExtendedDropdownTurnHtml(name) : ''}`;
+}
+function buildExtendedDropdownHtml(name) {
+  if (!extendedDropdownsBound) {
+    extendedDropdownsBound = true;
+    window.addEventListener('click', handleExtendedDropdownClick, true);
+  }
+  return `<span class="extended-dropdown${extendedDropdownClasses(name)}" data-extended-dropdown="${escapeHtml(name)}">${buildExtendedDropdownPartsHtml(name)}</span>`;
+}
+function extendedDropdownClasses(name) {
+  const { options, orders } = extendedDropdowns.get(name);
+  const option = extendedDropdownChoice(name);
+  return `${option.turns ? ' can-turn' : ''}${!orders && option.key !== options()[0].key ? ' is-set' : ''}`;
+}
+
+function buildExtendedDropdownRowHtml(name, option, selected) {
+  return `<div class="extended-dropdown-row${selected ? ' is-selected' : ''}" role="none"><button class="extended-dropdown-row__choice" type="button" role="menuitemradio" aria-checked="${selected}" data-extended-dropdown-choice="${escapeHtml(option.key)}">${option.icon ? buildExtendedDropdownIconHtml(option.icon) : ''}<span>${escapeHtml(option.label)}</span></button>${selected && option.turns ? buildExtendedDropdownTurnHtml(name) : ''}</div>`;
+}
+function fillExtendedDropdownMenu(menu, name) {
+  const chosen = extendedDropdownChoice(name);
+  menu.innerHTML = extendedDropdowns.get(name).options().map(option => buildExtendedDropdownRowHtml(name, option, option.key === chosen.key)).join('');
+}
+
+function openExtendedDropdown(trigger, name) {
+  let menu = document.getElementById('extended-dropdown-menu');
+  if (!menu) {
+    menu = document.createElement('div');
+    menu.id = 'extended-dropdown-menu';
+    menu.className = 'gallery-anchored-menu extended-dropdown-menu';
+    menu.hidden = true;
+    menu.dataset.triggerAnchorContext = 'content';
+    menu.setAttribute('role', 'menu');
+    document.body.append(menu);
+  }
+  const open = openExtendedDropdownName();
+  if (open !== name) {
+
+    if (open) closeGalleryMainSurface(false, { immediate: true });
+    menu.setAttribute('aria-label', extendedDropdowns.get(name).label);
+    menu.style.minWidth = `${Math.round(trigger.getBoundingClientRect().width)}px`;
+    fillExtendedDropdownMenu(menu, name);
+  }
+  trigger.setAttribute('aria-controls', menu.id);
+  openGalleryMainSurface(`extended-dropdown:${name}`, trigger, menu);
+}
+function openExtendedDropdownName() {
+  const key = typeof galleryMainSurfaceController === 'undefined' ? '' : String(galleryMainSurfaceController?.current?.()?.key || '');
+  return key.startsWith('extended-dropdown:') ? key.slice('extended-dropdown:'.length) : '';
+}
+function closeExtendedDropdown() {
+  if (openExtendedDropdownName()) closeGalleryMainSurface(false);
+}
+
+function refreshExtendedDropdown(name) {
+  const { icon } = extendedDropdowns.get(name);
+  const option = extendedDropdownChoice(name);
+  const named = extendedDropdownName(name);
+  document.querySelectorAll(`[data-extended-dropdown="${name}"]`).forEach((dropdown) => {
+    const trigger = dropdown.querySelector('.extended-dropdown__trigger');
+    trigger.title = named;
+    trigger.setAttribute('aria-label', named);
+    trigger.querySelector('.extended-dropdown__icon').outerHTML = buildExtendedDropdownIconHtml(option.icon || icon);
+    trigger.querySelector('.extended-dropdown__words').textContent = option.label;
+    dropdown.className = `extended-dropdown${extendedDropdownClasses(name)}${dropdown.classList.contains('is-compact') ? ' is-compact' : ''}`;
+    markExtendedDropdownTurn(dropdown.querySelector('.extended-dropdown__turn'), name);
+  });
+  const menu = document.getElementById('extended-dropdown-menu');
+  if (openExtendedDropdownName() !== name || !menu) return;
+  menu.querySelectorAll('.extended-dropdown-row').forEach((row) => {
+    const choice = row.querySelector('[data-extended-dropdown-choice]');
+    const selected = choice.dataset.extendedDropdownChoice === option.key;
+    row.classList.toggle('is-selected', selected);
+    choice.setAttribute('aria-checked', String(selected));
+    const turn = row.querySelector('.extended-dropdown__turn');
+    if (!selected || !option.turns) turn?.remove();
+    else if (turn) markExtendedDropdownTurn(turn, name);
+    else choice.insertAdjacentHTML('afterend', buildExtendedDropdownTurnHtml(name));
+  });
+  const trigger = document.querySelector(`[data-extended-dropdown-open="${name}"][aria-expanded="true"]`);
+  if (trigger) positionGalleryAnchoredSurface(menu, trigger);
+}
+function markExtendedDropdownTurn(turn, name) {
+  if (!turn) return;
+  const { turns } = extendedDropdownChoice(name);
+  const turned = extendedDropdowns.get(name).turned?.() === true;
+  turn.classList.toggle('is-turned', turned);
+  turn.title = turns ? `Turn round: ${turns[turned ? 0 : 1]}` : '';
+  turn.setAttribute('aria-label', turn.title);
+}
+function handleExtendedDropdownClick(event) {
+  const pressed = event.target.closest?.('[data-extended-dropdown-open], [data-extended-dropdown-turn], [data-extended-dropdown-choice]');
+  if (!pressed) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const { extendedDropdownOpen, extendedDropdownTurn, extendedDropdownChoice: key } = pressed.dataset;
+  if (extendedDropdownOpen) { openExtendedDropdown(pressed, extendedDropdownOpen); return; }
+  const name = extendedDropdownTurn || openExtendedDropdownName();
+  const dropdown = extendedDropdowns.get(name);
+  if (!dropdown) return;
+  if (extendedDropdownTurn) dropdown.turn();
+  else {
+    const option = dropdown.options().find(listed => listed.key === key);
+
+    if (!option?.turns) closeGalleryMainSurface(true);
+    if (!option || option.key === dropdown.value()) return;
+    dropdown.choose(key);
+  }
+  refreshExtendedDropdown(name);
+}
+
+function fitExtendedDropdowns(dropdowns, fits) {
+  dropdowns.forEach(dropdown => dropdown.classList.remove('is-compact'));
+  const isOrder = dropdown => extendedDropdowns.get(dropdown.dataset.extendedDropdown)?.orders === true;
+  for (const dropdown of [...dropdowns.filter(isOrder), ...dropdowns.filter(item => !isOrder(item)).reverse()]) {
+    if (fits()) return true;
+    dropdown.classList.add('is-compact');
+  }
+  return fits();
+}
+
+// END js/runtime/extended-dropdown.js
+
 // BEGIN js/runtime/home-releases.js
 
 
 
 const HOME_RECENT_PERIODS = Object.freeze([['week', 'Last 7 days'], ['month', 'Last month'], ['half_year', 'Last 6 months'], ['year', 'Last year']]);
 
-const HOME_RECENT_ORDERS = Object.freeze([['plays', 'Most played'], ['last', 'Last played'], ['time', 'Time spent'], ['artist', 'Artist'], ['year', 'Album year']]);
-const HOME_SHOP_SORTS = Object.freeze([['date', 'Release date'], ['artist', 'Artist'], ['shop', 'Shop']]);
-const HOME_SHOP_FORMATS = Object.freeze([['all', 'All', null], ['vinyl', 'Vinyl', /LP|vinyl/i], ['cd', 'CD', /CD/i], ['video', 'Blu-ray & DVD', /Blu-?ray|DVD/i]]);
+const HOME_RECENT_ORDERS = Object.freeze([
+  { key: 'plays', label: 'Plays', icon: 'plays', turns: ['most first', 'fewest first'] },
+  { key: 'last', label: 'Last played', icon: 'clock', turns: ['latest first', 'longest ago first'] },
+  { key: 'time', label: 'Time spent', icon: 'hourglass', turns: ['most first', 'least first'] },
+  { key: 'artist', label: 'Artist', icon: 'person', turns: ['A to Z', 'Z to A'] },
+  { key: 'year', label: 'Album year', icon: 'calendar', turns: ['newest first', 'oldest first'] }]);
+const HOME_SHOP_SORTS = Object.freeze([
+  { key: 'date', label: 'Release date', icon: 'calendar', turns: ['coming soonest first', 'oldest first'] },
+  { key: 'artist', label: 'Artist', icon: 'person', turns: ['A to Z', 'Z to A'] },
+  { key: 'shop', label: 'Shop', icon: 'shop', turns: ['A to Z', 'Z to A'] }]);
+const HOME_SHOP_FORMATS = Object.freeze([['all', 'All formats', null], ['vinyl', 'Vinyl', /LP|vinyl/i], ['cd', 'CD', /CD/i], ['video', 'Blu-ray & DVD', /Blu-?ray|DVD/i]]);
+const HOME_SHOP_AVAILABILITY = Object.freeze([['all', 'Any availability'], ['preorder', 'Pre-order'], ['out', 'Out now']]);
 const HOME_SHOP_VISIBLE_EDITIONS = 5;
 const HOME_RELEASE_LONG_PRESS_MS = 500;
 const HOME_RELEASE_LONG_PRESS_MOVE_PX = 12;
@@ -77992,11 +78194,11 @@ const homeReleasesState = {
   bound: false,
   shown: false,
   section: 'recent',
-  recent: { period: 'week', order: 'plays', query: '', albums: null, playsFrom: '', status: 'idle', request: 0 },
+  recent: { period: 'week', order: 'plays', turned: false, query: '', albums: null, playsFrom: '', status: 'idle', request: 0 },
   new: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   upcoming: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
-  shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
-  reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', sites: [], years: [] },
+  shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', turned: false, format: 'all', availability: 'all', expanded: new Set() },
+  reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', turned: false, sites: [], years: [] },
   recentMenuRequest: 0,
   longPress: null,
   swallowClickId: '',
@@ -78021,52 +78223,37 @@ function homeSectionTabs() {
 }
 
 
-
-const HOME_DROPDOWN_ICONS = Object.freeze({
-  period: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.6"/>',
-  sort: '<path d="M2.5 4h7M2.5 8h5M2.5 12h3M12 4v8.5m-2.2-2.2L12 12.5l2.2-2.2"/>',
-  site: '<path d="M2.5 3h9v10h-9zM11.5 6h2v5.5a1.5 1.5 0 0 1-3 0M4.7 5.7h4.6M4.7 8h4.6M4.7 10.3h2.6"/>',
-  year: '<path d="M2.5 4h11v9h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
-});
-function buildHomeDropdownHtml({ id, menuId, label, value, icon }) {
-  return `<div class="ui-dropdown-control ui-dropdown-control--small ui-dropdown-control--pictured home-section-dropdown"><svg class="ui-dropdown-control__picture" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${HOME_DROPDOWN_ICONS[icon]}</svg><input id="${escapeHtml(id)}" type="text" value="${escapeHtml(value)}" readonly role="combobox" aria-label="${escapeHtml(label)}" aria-haspopup="menu" aria-controls="${escapeHtml(menuId)}" aria-expanded="false" autocomplete="off" data-home-dropdown="${escapeHtml(menuId)}"></div>`;
+function defineHomeDropdown(name, { section, field, options, load, ...drawn }) {
+  const sectionState = () => homeReleasesState[section];
+  const follow = () => { fitHomeControls(); void load(); };
+  defineExtendedDropdown(name, {
+    ...drawn,
+    options: () => options().map(option => (Array.isArray(option) ? { key: option[0], label: option[1] } : option)),
+    value: () => sectionState()[field],
+    turned: () => sectionState().turned === true,
+    choose(key) { Object.assign(sectionState(), { [field]: key }, drawn.orders ? { turned: false } : {}); refreshExtendedDropdown(name); follow(); },
+    turn() { sectionState().turned = !sectionState().turned; refreshExtendedDropdown(name); follow(); },
+  });
 }
-
-function homeChoiceLabel(choices, key) {
-  return (choices.find(([value]) => value === key) || choices[0])[1];
+function buildHomeDropdownsHtml(...names) {
+  if (!homeReleasesState.dropdownsDefined) defineHomeDropdowns();
+  return names.map(buildExtendedDropdownHtml).join('');
 }
-
-
-
-const HOME_ORDERS = Object.freeze({
-  recent: { menuId: 'home-recent-order-menu', field: 'order', label: 'Sort albums', orders: () => HOME_RECENT_ORDERS, load: () => loadHomeRecent() },
-  reviews: { menuId: 'home-review-sort-menu', field: 'sort', label: 'Sort reviews', orders: () => HOME_REVIEW_SORTS, load: () => loadHomeReviews() },
-});
-const HOME_ORDER_SIGNS = Object.freeze({
-  plays: '<path d="M3 13V9M8 13V3M13 13V6"/>',
-  last: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
-  time: '<path d="M4 2.5h8M4 13.5h8M5 2.5c0 3 6 3.5 6 5.5s-6 2.5-6 5.5M11 2.5c0 3-6 3.5-6 5.5s6 2.5 6 5.5"/>',
-  artist: '<circle cx="8" cy="5.3" r="2.6"/><path d="M3 13.5c.6-3 2.5-4.3 5-4.3s4.4 1.3 5 4.3"/>',
-  year: '<path d="M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
-  newest: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
-  rating: '<path d="m8 2.2 1.75 3.65 4 .55-2.9 2.8.7 4L8 11.3l-3.55 1.9.7-4L2.25 6.4l4-.55z"/>',
-});
-function buildHomeOrderSignHtml(order) {
-  return `<svg class="home-order-sign" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${HOME_ORDER_SIGNS[order]}</svg>`;
-}
-function buildHomeOrderButtonHtml(section) {
-  const { field, label, menuId, orders } = HOME_ORDERS[section];
-  const order = homeReleasesState[section][field];
-  const named = `${label}: ${homeChoiceLabel(orders(), order)}`;
-  return ButtonComponent.renderActionButton({
-    icon: 'sort', ariaLabel: named, title: named, className: 'gallery-action-button home-order-button',
-    attributes: { 'data-home-order-button': section, 'aria-haspopup': 'menu', 'aria-controls': menuId, 'aria-expanded': 'false' },
-  }).replace(/<\/button>\s*$/, `${buildHomeOrderSignHtml(order)}</button>`);
+function defineHomeDropdowns() {
+  homeReleasesState.dropdownsDefined = true;
+  defineHomeDropdown('home-recent-order', { section: 'recent', field: 'order', label: 'Sort albums', orders: true, options: () => HOME_RECENT_ORDERS, load: () => loadHomeRecent() });
+  defineHomeDropdown('home-recent-period', { section: 'recent', field: 'period', label: 'Recent period', icon: 'clock', options: () => HOME_RECENT_PERIODS, load: () => loadHomeRecent() });
+  defineHomeDropdown('home-shop-format', { section: 'shops', field: 'format', label: 'Format', icon: 'disc', options: () => HOME_SHOP_FORMATS, load: () => renderHomeShops() });
+  defineHomeDropdown('home-shop-availability', { section: 'shops', field: 'availability', label: 'Availability', icon: 'parcel', options: () => HOME_SHOP_AVAILABILITY, load: () => renderHomeShops() });
+  defineHomeDropdown('home-shop-order', { section: 'shops', field: 'sort', label: 'Sort shop editions', orders: true, options: () => HOME_SHOP_SORTS, load: () => renderHomeShops() });
+  defineHomeDropdown('home-review-site', { section: 'reviews', field: 'site', label: 'Review site', icon: 'paper', options: () => homeReviewSiteChoices(), load: () => loadHomeReviews() });
+  defineHomeDropdown('home-review-year', { section: 'reviews', field: 'year', label: 'Review year', icon: 'calendar', options: () => homeReviewYearChoices(), load: () => loadHomeReviews() });
+  defineHomeDropdown('home-review-order', { section: 'reviews', field: 'sort', label: 'Sort reviews', orders: true, options: () => HOME_REVIEW_SORTS, load: () => loadHomeReviews() });
 }
 
 
 function buildHomeRecentPeriodHtml() {
-  return `<span data-home-order-slot="recent">${buildHomeOrderButtonHtml('recent')}</span>` + buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', icon: 'period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
+  return buildHomeDropdownsHtml('home-recent-order', 'home-recent-period');
 }
 function buildHomeRecentListHtml() {
   return '<div class="home-section-body" data-home-recent-list></div>';
@@ -78146,7 +78333,7 @@ async function loadHomeRecent() {
   recent.status = 'loading';
   if (!recent.albums) renderHomeRecent();
   try {
-    const asked = new URLSearchParams({ period: recent.period, order: recent.order });
+    const asked = new URLSearchParams({ period: recent.period, order: recent.order, ...(recent.turned ? { turned: '1' } : {}) });
     if (recent.query) asked.set('q', recent.query);
     const payload = await fetchHomeJson(`/home/recent-albums?${asked}`);
     if (request !== recent.request) return;
@@ -78456,19 +78643,19 @@ function homeReleaseShelfHtml(albumKey) {
   const id = Number(HOME_RELEASE_KEY.exec(String(albumKey || ''))?.[1]);
   const inLibrary = homeReleasesState.inLibrary.get(id);
   if (inLibrary !== true && (inLibrary !== false || !homeReleasesAllowed('add'))) return '';
-  return ButtonComponent.renderShelf({ inLibrary, attributes: { 'data-home-release-shelf': String(id) } });
+  return ButtonComponent.renderShelf({ inLibrary, removable: homeReleasesAllowed('remove'), attributes: { 'data-home-release-shelf': String(id) } });
 }
-async function addHomeReleaseFromShelf(button) {
+
+async function toggleHomeReleaseOnShelf(button) {
   const id = Number(button.dataset.homeReleaseShelf);
-  if (homeReleasesState.inLibrary.get(id) === true) return;
-  homeReleasesState.inLibrary.set(id, true);
-  button.classList.add('is-in');
-  if (await setHomeReleaseInLibrary(id, true)) {
-    button.title = 'In your library';
-    button.setAttribute('aria-label', 'In your library');
-    return;
-  }
-  button.classList.remove('is-in');
+  const add = homeReleasesState.inLibrary.get(id) !== true;
+  if (button.getAttribute('aria-busy') === 'true' || !homeReleasesAllowed(add ? 'add' : 'remove')) return;
+  const show = inLibrary => ButtonComponent.markShelf(button, { inLibrary, removable: homeReleasesAllowed('remove') });
+  button.setAttribute('aria-busy', 'true');
+  homeReleasesState.inLibrary.set(id, add);
+  show(add);
+  show(await setHomeReleaseInLibrary(id, add) ? add : !add);
+  button.removeAttribute('aria-busy');
 }
 async function setHomeReleaseInLibrary(id, add) {
   try {
@@ -78504,6 +78691,8 @@ function clearHomeReleaseLongPress() {
 
 
 function refreshHomeAfterSiteChange() {
+
+  albumDetailsReviews.key = '';
   for (const section of ['reviews', 'shops']) {
     homeReleasesState[section].status = 'idle';
     if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
@@ -78534,7 +78723,7 @@ function homeShopToday() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
-function selectHomeShopAlbums(albums, { sort, format, availability }, today = homeShopToday()) {
+function selectHomeShopAlbums(albums, { sort, turned, format, availability }, today = homeShopToday()) {
   const pattern = (HOME_SHOP_FORMATS.find(([key]) => key === format) || HOME_SHOP_FORMATS[0])[2];
   const upcoming = album => String(album.date || '') > today;
   const kept = (Array.isArray(albums) ? albums : []).map(album => ({
@@ -78549,13 +78738,13 @@ function selectHomeShopAlbums(albums, { sort, format, availability }, today = ho
     const order = String(left.date || '').localeCompare(String(right.date || ''));
     return (leftUpcoming ? order : -order) || homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist));
   };
-  if (sort === 'artist') {
-    return kept.sort((left, right) => homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist)) || byDate(left, right));
-  }
-  return kept.sort(byDate);
+  const order = sort === 'artist' ? (left, right) => homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist)) || byDate(left, right) : byDate;
+  kept.sort(order);
+
+  return turned && sort !== 'shop' ? kept.reverse() : kept;
 }
 
-function groupHomeShopAlbums(albums) {
+function groupHomeShopAlbums(albums, turned = false) {
   const groups = new Map();
   for (const album of albums) {
     for (const edition of album.editions) {
@@ -78569,7 +78758,7 @@ function groupHomeShopAlbums(albums) {
       }
     }
   }
-  return [...groups].sort(([left], [right]) => homeShopSortName(left).localeCompare(homeShopSortName(right)))
+  return [...groups].sort(([left], [right]) => homeShopSortName(left).localeCompare(homeShopSortName(right)) * (turned ? -1 : 1))
     .map(([shop, listed]) => ({ shop, albums: [...listed.values()] }));
 }
 function buildHomeShopAlbumHtml(album, scope = '') {
@@ -78603,19 +78792,7 @@ function buildHomeSectionControlsHtml() {
   return Object.entries(controls).filter(([section]) => tabs.includes(section)).map(([section, build]) => `<div class="home-section-controls" data-home-controls="${section}"${section === homeReleasesState.section ? '' : ' hidden'}>${build()}</div>`).join('');
 }
 function buildHomeShopControlsHtml() {
-  const { shops } = homeReleasesState;
-  const pill = (label, selected, name, value) => buildHomeFilterPillHtml(label, selected, { [name]: value });
-  return `${buildHomeSearchHtml('shops', 'Search shop editions')}${buildHomeDropdownHtml({ id: 'home-shop-sort', menuId: 'home-shop-sort-menu', label: 'Sort shop editions', icon: 'sort', value: homeChoiceLabel(HOME_SHOP_SORTS, shops.sort) })}<div class="home-shop-controls__filters" role="group" aria-label="Format">${HOME_SHOP_FORMATS.map(([key, label]) => pill(label, shops.format === key, 'home-shop-format', key)).join('')}</div><div class="home-shop-controls__filters" role="group" aria-label="Availability">${pill('Pre-order', shops.availability === 'preorder', 'home-shop-availability', 'preorder')}${pill('Out now', shops.availability === 'out', 'home-shop-availability', 'out')}</div>`;
-}
-
-function refreshHomeShops() {
-  const controls = homeReleasesState.host?.querySelector('[data-home-controls="shops"]');
-  if (controls) {
-    const { scrollLeft } = controls;
-    controls.innerHTML = buildHomeShopControlsHtml();
-    controls.scrollLeft = scrollLeft;
-  }
-  renderHomeShops();
+  return buildHomeSearchHtml('shops', 'Search shop editions') + buildHomeDropdownsHtml('home-shop-format', 'home-shop-availability', 'home-shop-order');
 }
 function renderHomeShops() {
   const panel = homeReleasesState.host?.querySelector('[data-home-section="shops"]');
@@ -78630,7 +78807,7 @@ function renderHomeShops() {
   let body;
   if (!albums.length) body = buildHomeStatusHtml('empty', shops.albums.length ? 'No editions match.' : 'No shop editions yet.');
   else if (shops.sort === 'shop') {
-    body = groupHomeShopAlbums(albums).map(group => `<section class="home-shop-group"><div class="gallery-divider"><span>${escapeHtml(group.shop)}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(group.albums.length, 'album'))}</span></div>${group.albums.map(album => buildHomeShopAlbumHtml(album, group.shop)).join('')}</section>`).join('');
+    body = groupHomeShopAlbums(albums, shops.turned).map(group => `<section class="home-shop-group"><div class="gallery-divider"><span>${escapeHtml(group.shop)}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(group.albums.length, 'album'))}</span></div>${group.albums.map(album => buildHomeShopAlbumHtml(album, group.shop)).join('')}</section>`).join('');
   } else body = albums.map(album => buildHomeShopAlbumHtml(album)).join('');
   panel.innerHTML = `<div class="home-shop-list">${body}</div>`;
 }
@@ -78659,9 +78836,7 @@ function homeSectionLoaded(section) {
 }
 function showHomeSection(section) {
   if (!homeSectionTabs().some(tab => tab.key === section)) return;
-  const surfaces = typeof galleryMainSurfaceController === 'undefined' ? null : galleryMainSurfaceController;
-  const open = surfaces?.current?.()?.key;
-  if (HOME_DROPDOWNS[open] || Object.values(HOME_ORDERS).some(({ menuId }) => menuId === open)) closeGalleryMainSurface(false);
+  closeExtendedDropdown();
   homeReleasesState.section = section;
   homeReleasesState.host?.querySelectorAll('[data-home-controls]').forEach((controls) => { controls.hidden = controls.dataset.homeControls !== section; });
   keepHomeSearchInView();
@@ -78678,6 +78853,7 @@ function keepHomeSearchInView() {
   const bar = homeReleasesState.host?.querySelector('[data-gallery-bar-instance="gallery"]');
   const controls = bar?.querySelector('.home-section-controls:not([hidden])');
   if (!bar) return;
+  fitHomeControls();
 
   if (!bar.homeSearchObserver && typeof ResizeObserver === 'function') {
     bar.homeSearchObserver = new ResizeObserver(keepHomeSearchInView);
@@ -78687,81 +78863,48 @@ function keepHomeSearchInView() {
   if (controls) bar.style.setProperty('--home-bar-gone', `${Math.round(bar.getBoundingClientRect().top - controls.getBoundingClientRect().top) + 6}px`);
 }
 
-const HOME_DROPDOWNS = Object.freeze({
-  'home-recent-period-menu': { choices: () => HOME_RECENT_PERIODS, section: 'recent', field: 'period', load: () => loadHomeRecent() },
-  'home-shop-sort-menu': { choices: () => HOME_SHOP_SORTS, section: 'shops', field: 'sort', load: () => renderHomeShops() },
-  'home-review-site-menu': { choices: () => homeReviewSiteChoices(), section: 'reviews', field: 'site', load: () => loadHomeReviews() },
-  'home-review-year-menu': { choices: () => homeReviewYearChoices(), section: 'reviews', field: 'year', load: () => loadHomeReviews() },
-});
-function openHomeDropdown(input) {
-  const menu = document.getElementById(input.dataset.homeDropdown);
-  const dropdown = HOME_DROPDOWNS[menu?.id];
-  if (!dropdown) return;
-  const choices = dropdown.choices();
-  const selected = homeReleasesState[dropdown.section][dropdown.field];
-  menu.classList.add('home-dropdown-menu');
-  menu.innerHTML = choices.map(([key, label]) => ButtonComponent.renderButton({
-    label, className: 'gallery-menu-action', attributes: { 'data-home-dropdown-choice': key, 'aria-pressed': String(key === selected) },
-  })).join('');
 
-  menu.style.width = `${Math.round(input.getBoundingClientRect().width)}px`;
-  openGalleryMainSurface(menu.id, input, menu, 'right');
-}
 
-function openHomeOrders(button) {
-  const { menuId, field, orders } = HOME_ORDERS[button.dataset.homeOrderButton];
-  const menu = document.getElementById(menuId);
-  menu.classList.add('home-order-menu');
-  menu.innerHTML = orders().map(([key, label]) => {
-    const selected = key === homeReleasesState[button.dataset.homeOrderButton][field];
-    return `<button class="utility-problem-filter-option${selected ? ' is-selected' : ''}" type="button" role="menuitemradio" aria-checked="${selected}" data-home-order="${key}"><span class="utility-problem-filter-check" aria-hidden="true">${selected ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}</span>${buildHomeOrderSignHtml(key)}<span class="utility-problem-filter-label">${label}</span></button>`;
-  }).join('');
-  openGalleryMainSurface(menuId, button, menu);
-}
-function chooseHomeOrder(choice) {
-  const menuId = choice.closest('.gallery-anchored-menu')?.id;
-  const [section, { field, load } = {}] = Object.entries(HOME_ORDERS).find(([, orders]) => orders.menuId === menuId) || [];
-  closeGalleryMainSurface(true);
-  if (!section || homeReleasesState[section][field] === choice.dataset.homeOrder) return;
-  homeReleasesState[section][field] = choice.dataset.homeOrder;
-  const slot = homeReleasesState.host?.querySelector(`[data-home-order-slot="${section}"]`);
-  if (slot) slot.innerHTML = buildHomeOrderButtonHtml(section);
-  void load();
-}
-function chooseHomeDropdown(choice) {
-  const menu = choice.closest('.gallery-anchored-menu');
-  const key = choice.dataset.homeDropdownChoice;
-  closeGalleryMainSurface(true);
-  const dropdown = HOME_DROPDOWNS[menu?.id];
-  const sectionState = dropdown && homeReleasesState[dropdown.section];
-  if (!sectionState || sectionState[dropdown.field] === key || !dropdown.choices().some(([value]) => value === key)) return;
-  sectionState[dropdown.field] = key;
-  const input = homeReleasesState.host?.querySelector(`[data-home-dropdown="${menu.id}"]`);
-  if (input) input.value = homeChoiceLabel(dropdown.choices(), key);
-  void dropdown.load();
+const HOME_SEARCH_WIDTH = 210;
+const HOME_TIGHT_SEARCH_WIDTH = 150;
+function fitHomeControls() {
+  const bar = homeReleasesState.host?.querySelector('[data-gallery-bar-instance="gallery"]');
+  const tabs = bar?.querySelector('.gallery-bar__home-tabs > .in-page-tabs');
+  if (!tabs) return;
+  const controls = bar.querySelector('.home-section-controls:not([hidden])');
+  const phone = usesMobilePageLayout();
+  const dropdowns = [...(controls?.querySelectorAll('.extended-dropdown') || [])];
+  const beside = homeReleasesState.section === 'recent' ? [...bar.querySelectorAll('.gallery-bar__home-period .extended-dropdown')] : [];
+  const tighten = tight => controls?.classList.toggle('is-tight', tight);
+  const spare = () => {
+    const search = controls?.querySelector('.home-section-search')?.offsetWidth;
+    return search ? Math.max(0, (controls.classList.contains('is-tight') ? HOME_TIGHT_SEARCH_WIDTH : HOME_SEARCH_WIDTH) - search) : 0;
+  };
+  const besideTabs = () => [...tabs.children].reduce((right, tab) => Math.max(right, tab.offsetLeft + tab.offsetWidth), 0) - tabs.offsetLeft + spare() <= tabs.clientWidth;
+  controls?.classList.toggle('takes-row', phone);
+  tighten(phone);
+
+  if (phone) fitExtendedDropdowns(beside, () => beside.some(dropdown => dropdown.classList.contains('is-compact')));
+  else {
+    for (const dropdown of [...beside, ...dropdowns]) dropdown.classList.remove('is-compact');
+    if (!besideTabs()) {
+      tighten(true);
+      if (!fitExtendedDropdowns([...beside, ...dropdowns], besideTabs)) {
+        controls?.classList.add('takes-row');
+        tighten(false);
+      }
+    }
+  }
+  if (controls?.classList.contains('takes-row')) fitExtendedDropdowns(dropdowns, () => controls.scrollWidth <= controls.clientWidth);
 }
 function handleHomeReleasesClick(event) {
   const target = event.target;
-  const choice = target.closest?.('[data-home-dropdown-choice]');
-  if (choice) { event.preventDefault(); chooseHomeDropdown(choice); return; }
-  const order = target.closest?.('[data-home-order]');
-  if (order) { event.preventDefault(); chooseHomeOrder(order); return; }
   const shelf = target.closest?.('[data-home-release-shelf]');
-  if (shelf) { event.preventDefault(); void addHomeReleaseFromShelf(shelf); return; }
+  if (shelf) { event.preventDefault(); void toggleHomeReleaseOnShelf(shelf); return; }
   const host = homeReleasesState.host;
   if (!host?.contains(target)) return;
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');
   if (tab && !tab.disabled) { showHomeSection(tab.dataset.inPageTab); return; }
-  const sort = target.closest('[data-home-order-button]');
-  if (sort) { event.preventDefault(); openHomeOrders(sort); return; }
-  const dropdown = target.closest('[data-home-dropdown]');
-  if (dropdown) {
-    event.preventDefault();
-
-
-    if (event.detail === 0) openHomeDropdown(dropdown);
-    return;
-  }
   const genre = target.closest('[data-home-release-genre]');
   if (genre) {
     const section = genre.closest('[data-home-section]')?.dataset.homeSection;
@@ -78773,15 +78916,10 @@ function handleHomeReleasesClick(event) {
     void loadHomeReleases(section);
     return;
   }
-  const format = target.closest('[data-home-shop-format]');
-  const availability = target.closest('[data-home-shop-availability]');
   const more = target.closest('[data-home-shop-more]');
-  if (format || availability || more) {
-    const shops = homeReleasesState.shops;
-    if (format) shops.format = format.dataset.homeShopFormat;
-    if (availability) shops.availability = shops.availability === availability.dataset.homeShopAvailability ? 'all' : availability.dataset.homeShopAvailability;
-    if (more) shops.expanded.add(more.dataset.homeShopMore);
-    refreshHomeShops();
+  if (more) {
+    homeReleasesState.shops.expanded.add(more.dataset.homeShopMore);
+    renderHomeShops();
     return;
   }
   if (target.closest('[data-home-reviews-more]')) { void loadHomeReviews({ more: true }); return; }
@@ -78811,7 +78949,9 @@ function bindHomeReleases() {
   homeReleasesState.bound = true;
   window.addEventListener('click', handleHomeReleasesClick, true);
   window.addEventListener('input', handleHomeSearchInput, true);
-  for (const type of ['focusin', 'focusout', 'click']) window.addEventListener(type, handleHomeSearchFocus, true);
+  window.addEventListener('focusin', handleHomeSearchFocus, true);
+  window.addEventListener('focusout', handleHomeSearchFocus, true);
+  window.addEventListener('click', handleHomeSearchFocus, true);
   window.addEventListener('contextmenu', (event) => {
     const recentCard = event.target.closest?.('[data-home-recent-grid] .album-card, .home-review-card[data-home-local-album]');
     if (recentCard) {
@@ -78917,9 +79057,9 @@ function decorateAddedReleaseCardHtml(html, album) {
   return withReleaseCountdown(html, html.includes('data-gallery-display="cards"') ? addedReleaseCountdownTarget(album) : 0);
 }
 
-function withReleaseCountdown(html, target) {
+function withReleaseCountdown(html, target, preference = null) {
   if (!target) return html;
-  const { style, position } = readReleaseCountdownPreference();
+  const { style, position } = preference || readReleaseCountdownPreference();
   const positionClass = { under: 'rc-under', bottom: 'rc-bottom-bar', over: 'rc-over' }[position];
   const card = html.replace('<section class="album-card', `<section class="album-card has-release-countdown ${positionClass}`);
   const bar = buildReleaseCountdownHtml(style, target);
@@ -79012,7 +79152,11 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 
 
-const HOME_REVIEW_SORTS = Object.freeze([['newest', 'Newest first'], ['rating', 'Highest rated']]);
+const HOME_REVIEW_SORTS = Object.freeze([
+  { key: 'newest', label: 'Review date', icon: 'calendar', turns: ['newest first', 'oldest first'] },
+  { key: 'rating', label: 'Rated', icon: 'star', turns: ['highest first', 'lowest first'] }]);
+
+const HOME_REVIEW_TURNED = Object.freeze({ newest: 'oldest', rating: 'lowest' });
 const HOME_SEARCH_DELAY_MS = 250;
 
 function homeReviewSiteChoices() {
@@ -79033,11 +79177,7 @@ function buildHomeSearchHtml(section, label) {
   return `<div class="search-field home-section-search${homeSearchFolds(section, homeReleasesState[section].query) ? ' is-folded' : ''}"><div class="search-field-control ui-input-action"><input type="search" id="home-search-${section}" placeholder="Band or album" aria-label="${escapeHtml(label)}" autocomplete="off" value="${escapeHtml(homeReleasesState[section].query)}" data-home-search="${section}"><span class="search-field-action"><button class="search-field-button" type="button" aria-label="Clear search" title="Clear search" data-search-clear hidden>${icon('<path d="m6 6 12 12"></path><path d="m18 6-12 12"></path>')}</button><span class="home-section-search__icon">${icon('<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>')}</span></span></div></div>`;
 }
 function buildHomeReviewControlsHtml() {
-  const { site, year } = homeReleasesState.reviews;
-  return buildHomeSearchHtml('reviews', 'Search reviews')
-    + buildHomeDropdownHtml({ id: 'home-review-site', menuId: 'home-review-site-menu', label: 'Review site', icon: 'site', value: homeChoiceLabel(homeReviewSiteChoices(), site) })
-    + buildHomeDropdownHtml({ id: 'home-review-year', menuId: 'home-review-year-menu', label: 'Review year', icon: 'year', value: homeChoiceLabel(homeReviewYearChoices(), year) })
-    + `<span data-home-order-slot="reviews">${buildHomeOrderButtonHtml('reviews')}</span>`;
+  return buildHomeSearchHtml('reviews', 'Search reviews') + buildHomeDropdownsHtml('home-review-site', 'home-review-year', 'home-review-order');
 }
 
 function homeReviewDay(date, options) {
@@ -79098,7 +79238,7 @@ async function loadHomeReviews({ more = false } = {}) {
   section.status = 'loading';
   if (!section.reviews) renderHomeReviews();
   const offset = more ? section.reviews.length : 0;
-  const asked = new URLSearchParams({ sort: section.sort, offset: String(offset) });
+  const asked = new URLSearchParams({ sort: section.turned ? HOME_REVIEW_TURNED[section.sort] : section.sort, offset: String(offset) });
   if (section.query) asked.set('q', section.query);
   if (section.site) asked.set('site', section.site);
   if (section.year) asked.set('year', section.year);
@@ -79108,7 +79248,18 @@ async function loadHomeReviews({ more = false } = {}) {
     const reviews = Array.isArray(payload.reviews) ? payload.reviews : [];
     section.reviews = more ? [...section.reviews, ...reviews] : reviews;
     section.more = payload.more === true;
-    if (Array.isArray(payload.sites)) Object.assign(section, { sites: payload.sites, years: payload.years || [] });
+    if (Array.isArray(payload.sites)) {
+      Object.assign(section, { sites: payload.sites, years: payload.years || [] });
+
+      const gone = [['site', 'home-review-site', homeReviewSiteChoices()], ['year', 'home-review-year', homeReviewYearChoices()]]
+        .filter(([field, , choices]) => section[field] && !choices.some(([key]) => key === section[field]));
+      if (gone.length) {
+        for (const [field, name] of gone) { section[field] = ''; refreshExtendedDropdown(name); }
+        fitHomeControls();
+        void loadHomeReviews();
+        return;
+      }
+    }
     section.status = 'ready';
   } catch (_error) {
     if (request !== section.request) return;
@@ -79126,8 +79277,10 @@ function handleHomeSearchFocus(event) {
   if (event.type === 'focusin') {
     field.classList.remove('is-folded');
     input.dataset.homeSearchEntered = '1';
+    fitHomeControls();
   } else if (event.type === 'focusout') {
     field.classList.toggle('is-folded', homeSearchFolds(input.dataset.homeSearch, input.value));
+    fitHomeControls();
   } else if (input.dataset.homeSearchEntered) {
 
     delete input.dataset.homeSearchEntered;
@@ -79321,7 +79474,7 @@ const RELEASE_SITE_ERRORS = Object.freeze({
 
 function buildAddReleaseSiteButtonHtml(className = '') {
   return ButtonComponent.renderActionButton({
-    icon: 'add', presentation: 'bare', ariaLabel: 'Add a site', title: 'Add a site', className,
+    icon: 'addSite', presentation: 'tile', ariaLabel: 'Add a site', title: 'Add a site', className,
     attributes: { 'data-add-release-site': '1' },
   });
 }
@@ -79473,8 +79626,9 @@ async function submitAddReleaseSite(form) {
   const field = form.querySelector('input[name="address"]');
   const submit = form.querySelector('button[type="submit"]');
   const message = form.querySelector('[role="status"]');
-  const say = (text) => { message.textContent = text; message.hidden = false; };
-  if (!field.value.trim()) { say(RELEASE_SITE_ERRORS.invalid_site_address); return; }
+
+  const say = (text, refused = false) => { message.textContent = text; message.hidden = false; message.classList.toggle('is-refused', refused); };
+  if (!field.value.trim()) { say(RELEASE_SITE_ERRORS.invalid_site_address, true); return; }
   submit.disabled = true;
   say('Reading the site…');
   try {
@@ -79483,10 +79637,10 @@ async function submitAddReleaseSite(form) {
     if (site.status === 'ok') {
       field.value = '';
       say(`Added: ${site.name}.`);
-    } else say(`Added, but it can't be read: ${String(site.reason || '').replace(/\.$/, '').toLowerCase()}. It is listed in Settings.`);
+    } else say(`Added, but it can't be read: ${String(site.reason || '').replace(/\.$/, '').toLowerCase()}. It is listed in Settings.`, true);
     releaseSitesChanged();
   } catch (error) {
-    if (form.isConnected) say(RELEASE_SITE_ERRORS[error?.message] || 'Album Haven could not add the site.');
+    if (form.isConnected) say(RELEASE_SITE_ERRORS[error?.message] || 'Album Haven could not add the site.', true);
   } finally {
     submit.disabled = false;
   }
@@ -79587,6 +79741,8 @@ function syncMobileHome() {
       }
 
       bar.querySelector('[data-artist-info-trigger]')?.remove();
+
+      keepHomeSearchInView();
     }
   }
   if (!show) showMobileGalleryPinchHint();

@@ -10,14 +10,14 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const stylesheets = [...expandTemplate('index.html').matchAll(/<link rel="stylesheet" href="[^"]*?(css\/[\w./-]+\.css)/g)].map(link => link[1]);
 const RUNTIME = ['alert-components.js', 'album-artbox.js', 'in-page-tabs.js', 'gallery-main-components.js', 'gallery-main-state.js',
   'trigger-anchor.js', 'gallery-main-interactions.js', 'gallery-card-component.js', 'release-countdown.js', 'virtual-artist-grid.js',
-  'player-and-waveform.js', 'search-input.js', 'home-releases.js', 'home-reviews.js', 'mobile-home.js'];
+  'player-and-waveform.js', 'search-input.js', 'extended-dropdown.js', 'home-releases.js', 'home-reviews.js', 'release-sites.js', 'mobile-home.js'];
 const album = (number, seconds) => ({ key: `local::${number}`, name: `Album ${number}`, album_artist: 'Gypsum Quay', year: 1993,
   preview_only: true, track_count_preview: 35, total_duration_seconds: seconds, play_count: 20, rating: number % 2 ? 10 : null });
 
 const RECENT = [album(1, 7565), album(2, 2714), album(3, 4259)].map((item, index) => ({ ...item, play_seconds: 3900 - index * 600, last_played_at: '2026-12-3' + index + 'T10:00:00+00:00' }));
 function recentAlbums(asked) {
   const albums = RECENT.filter(item => item.name.toLowerCase().includes((asked.get('q') || '').toLowerCase()));
-  return { ok: true, albums: asked.get('order') === 'last' ? [...albums].reverse() : albums, album_count: albums.length, artist_count: albums.length && 1 };
+  return { ok: true, albums: (asked.get('order') === 'last') !== (asked.get('turned') === '1') ? [...albums].reverse() : albums, album_count: albums.length, artist_count: albums.length && 1 };
 }
 
 async function openHome(page, { width, name = 'Listener' }) {
@@ -27,11 +27,11 @@ async function openHome(page, { width, name = 'Listener' }) {
     { artist: 'Gypsum Quay', title: 'Lime', date: '2027-01-21', image_url: '', preorder: true, editions: [{ format: 'CD', name: 'CD', shops: [{ shop: 'Just For Kicks', url: 'https://example.test/b' }] }] },
   ] } }));
   await page.route('http://home.test/gone.jpg', route => route.fulfill({ status: 502, body: '' }));
-  await page.route(/home\.test\/home\/reviews/, (route) => {
+  await page.route(/home\.test\/home\/reviews/, async (route) => {
     const asked = new URL(route.request().url()).searchParams;
     const review = (id, more) => ({ id, site: 'Louder', url: `https://example.test/${id}`, artist: 'Gypsum Quay', title: `Review ${id}`, verdict: '', score: null, date: '2026-12-20', image_url: '', release_id: id, album_key: '', release_date: '', added: false, ...more });
-    route.fulfill({ json: { ok: true, more: false, sites: [{ key: 'feed:Louder', name: 'Louder' }], years: [2026, 2025],
-      reviews: asked.get('year') === '2025' ? [review(3)] : [review(1, { verdict: 'Strongly recommended', score: 95 }), review(2, { verdict: '4 / 5', score: 80, release_date: '2126-01-02' })] } });
+    route.fulfill({ json: { ok: true, more: false, sites: (await page.evaluate(() => window.sitesOff === true)) ? [] : [{ key: 'feed:Louder', name: 'Louder' }], years: [2026, 2025],
+      reviews: asked.get('year') === '2025' ? [review(3)] : asked.get('sort') === 'lowest' ? [review(2, { verdict: '4 / 5', score: 80 })] : [review(1, { verdict: 'Strongly recommended', score: 95 }), review(2, { verdict: '4 / 5', score: 80, release_date: '2126-01-02' })] } });
   });
   await page.route(/home\.test\/(?!gone|home\/shop|home\/reviews)/, route => (route.request().url().includes('/home/recent-albums')
     ? route.fulfill({ json: recentAlbums(new URL(route.request().url()).searchParams) })
@@ -41,10 +41,6 @@ async function openHome(page, { width, name = 'Listener' }) {
         <div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name></span><span data-gallery-context-metadata hidden></span></div><span class="gallery-bar__summary" data-gallery-context-summary></span></div>
         <div class="gallery-bar__actions"></div></header>
         <section id="mobile-home" class="mobile-home" data-account-name="${name}" hidden></section></main>
-      <div class="gallery-anchored-menu" id="home-recent-order-menu" data-trigger-anchor-context="content" role="menu" aria-label="Sort albums" hidden></div>
-      <div class="gallery-anchored-menu" id="home-recent-period-menu" data-trigger-anchor-context="content" role="group" aria-label="Recent period" hidden></div>
-      <div class="gallery-anchored-menu" id="home-shop-sort-menu" data-trigger-anchor-context="content" role="group" aria-label="Sort shop editions" hidden></div>
-      ${['site', 'year', 'sort'].map(kind => `<div class="gallery-anchored-menu" id="home-review-${kind}-menu" data-trigger-anchor-context="content" role="group" aria-label="Review ${kind}" hidden></div>`).join('')}
       </body></html>` })));
   await page.goto('http://home.test/');
   for (const file of stylesheets) await page.addStyleTag({ content: read(`static/${file}`) });
@@ -55,7 +51,6 @@ async function openHome(page, { width, name = 'Listener' }) {
     function albumHasDisplayCover() { return false; }
     function getSurfaceFramedAlbumCardKey() { return ''; }
     function showMobileGalleryPinchHint() {}
-    function buildAddReleaseSiteButtonHtml(id) { return '<button type="button" class="home-add-site" id="' + id + '">+</button>'; }
     window.AlbumHavenCapabilities = { allows: () => true };` });
   await page.addScriptTag({ content: read('static/js/button-component.js') });
   for (const file of RUNTIME) await page.addScriptTag({ content: read(`static/js/runtime/${file}`) });
@@ -66,9 +61,9 @@ async function openHome(page, { width, name = 'Listener' }) {
 for (const width of [1660, 390, 320]) {
   test(`Home's Recent period is a small dropdown in the header at ${width} px`, async ({ page }) => {
     await openHome(page, { width, name: 'The Improbable Orchestra of the Seventeen Quiet Harbours and Their Friends' });
-    const control = page.locator('.gallery-bar__home-period .home-section-dropdown');
-    const field = page.getByRole('combobox', { name: 'Recent period' });
-    await expect(field).toHaveValue('Last 7 days');
+    const control = page.locator('[data-extended-dropdown="home-recent-period"]');
+    const field = page.getByRole('button', { name: 'Recent period' });
+    await expect(field).toHaveText('Last 7 days');
     const box = await control.boundingBox();
     const bar = await page.locator('[data-gallery-bar]').boundingBox();
     // On web the name stands with its counts under it, and both together beside the tabs (owner, 2027-01-01).
@@ -76,7 +71,7 @@ for (const width of [1660, 390, 320]) {
     const counts = await page.locator('.gallery-bar__summary-count').boundingBox();
     const title = width > 900 ? { ...name, height: counts.y + counts.height - name.y } : name;
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
-    expect(box.width).toBeCloseTo(142, 0);
+    expect(box.width, 'no wider than its words').toBeLessThanOrEqual(142);
     expect(box.x + box.width).toBeCloseTo(bar.x + bar.width, 0);
     expect(box.y, 'inside the header').toBeGreaterThanOrEqual(bar.y - 0.5);
     // One line on web: the name, the tabs, the period. On a phone the tabs fill a row of their own, under the name line.
@@ -88,17 +83,17 @@ for (const width of [1660, 390, 320]) {
 
     // A real press and release: the menu opens on the press, and the release must not close it.
     await field.click();
-    const menu = page.locator('#home-recent-period-menu');
+    const menu = page.getByRole('menu', { name: 'Recent period' });
     await page.waitForTimeout(300);
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole('button')).toHaveText(['Last 7 days', 'Last month', 'Last 6 months', 'Last year']);
+    await expect(menu.getByRole('menuitemradio')).toHaveText(['Last 7 days', 'Last month', 'Last 6 months', 'Last year']);
     const panel = await menu.boundingBox();
     expect(Math.abs(panel.x + panel.width - box.x - box.width), 'the menu hangs from the dropdown').toBeLessThanOrEqual(1);
     expect(Math.abs(panel.y - box.y - box.height)).toBeLessThanOrEqual(2);
     expect(panel.x).toBeGreaterThanOrEqual(0);
-    await menu.getByRole('button', { name: 'Last month' }).click();
+    await menu.getByRole('menuitemradio', { name: 'Last month' }).click();
     await expect(menu).toBeHidden();
-    await expect(field).toHaveValue('Last month');
+    await expect(field).toHaveText('Last month');
 
     await page.getByRole('tab', { name: 'Upcoming releases' }).click();
     await expect(control).toBeHidden();
@@ -107,28 +102,35 @@ for (const width of [1660, 390, 320]) {
   });
 }
 
+// A press on the drawing: without its words, the middle of an order is its arrow.
+const ON_DRAWING = { position: { x: 14, y: 16 } };
+const choose = async (page, dropdown, choice) => {
+  await page.getByRole('button', { name: dropdown }).click(ON_DRAWING);
+  await page.getByRole('menu', { name: dropdown }).getByRole('menuitemradio', { name: choice }).click();
+};
 for (const width of [1660, 1100, 390]) {
-  test(`Shop editions keeps its sort and filters in the header, small and beside each other, at ${width} px`, async ({ page }) => {
+  test(`Shop editions keeps its filters and order in the header on one line, without their words where they do not fit, at ${width} px`, async ({ page }) => {
     await openHome(page, { width });
     await page.getByRole('tab', { name: 'Shop editions' }).click();
-    const sort = page.getByRole('combobox', { name: 'Sort shop editions' });
-    const vinyl = page.getByRole('button', { name: 'Vinyl' });
-    await expect(page.getByRole('combobox', { name: 'Recent period' })).toBeHidden();
+    const dropdowns = page.locator('[data-home-controls="shops"] .extended-dropdown');
+    await expect(dropdowns).toHaveCount(3);
+    await expect(page.getByRole('button', { name: 'Recent period' })).toBeHidden();
     const bar = await page.locator('[data-gallery-bar]').boundingBox();
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
-    const sortBox = await page.locator('[data-home-controls="shops"] .home-section-dropdown').boundingBox();
-    const pill = await vinyl.boundingBox();
-    expect(sortBox.width, 'no wider than its words').toBeCloseTo(132, 0);
-    const pills = await page.locator('.home-shop-controls__filters').first().locator('button').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()).map(({ x, right }) => [x, right]));
-    for (let at = 1; at < pills.length; at += 1) expect(pills[at][0] - pills[at - 1][1], 'close together').toBeLessThanOrEqual(3);
-    expect(pill.width, 'a pill is as wide as its word').toBeLessThanOrEqual(80);
-    expect(Math.abs((pill.y + pill.height / 2) - (sortBox.y + sortBox.height / 2)), 'one line').toBeLessThanOrEqual(2);
-    expect(sortBox.y + sortBox.height, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
-    if (width === 1660) expect(sortBox.x, 'to the right of the tabs').toBeGreaterThanOrEqual(tabs.x + tabs.width);
-    else expect(sortBox.y, 'under the tabs').toBeGreaterThanOrEqual(tabs.y + tabs.height);
+    const boxes = await dropdowns.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()).map(({ x, y, right, bottom }) => ({ x, y, right, bottom })));
+    for (let at = 1; at < 3; at += 1) expect(Math.abs(boxes[at].y - boxes[0].y), 'one line').toBeLessThanOrEqual(1);
+    expect(boxes[2].right, 'nothing is cut').toBeLessThanOrEqual(width);
+    expect(boxes[2].bottom, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+    if (width > 900) expect(boxes[0].x, 'to the right of the tabs').toBeGreaterThanOrEqual(tabs.x + tabs.width - 1);
+    else expect(boxes[0].y, 'under the tabs').toBeGreaterThanOrEqual(tabs.y + tabs.height);
+    const words = dropdowns.locator('.extended-dropdown__words');
+    if (width === 1660) await expect(words).toHaveText(['All formats', 'Any availability', 'Release date']);
+    await expect(words.last(), 'the order gives up its words first').toBeVisible({ visible: width === 1660 });
+    await expect(dropdowns.locator('.extended-dropdown__icon')).toHaveCount(3);
 
-    await vinyl.click();
-    await expect(vinyl).toHaveAttribute('aria-pressed', 'true');
+    await choose(page, 'Format', 'Vinyl');
+    await expect(page.getByRole('button', { name: 'Format: Vinyl' })).toBeVisible();
+    await expect(page.locator('[data-extended-dropdown="home-shop-format"]')).toHaveClass(/is-set/);
     await expect(page.locator('.home-shop-album')).toHaveCount(1);
     await expect(page.locator('.home-shop-tag')).toHaveAttribute('title', 'Open at Burning Shed, which asks €22.99');
     await expect(page.locator('.home-shop-tag')).toHaveText(['≈ $24.36Burning Shed']);
@@ -164,19 +166,17 @@ for (const width of [1660, 1100, 390]) {
     await page.getByRole('tab', { name: 'Reviews' }).click();
     const controls = page.locator('[data-home-controls="reviews"]');
     const search = page.getByRole('searchbox', { name: 'Search reviews' });
-    const year = page.getByRole('combobox', { name: 'Review year' });
+    const year = page.getByRole('button', { name: 'Review year' });
     await expect(page.locator('.home-review-card')).toHaveCount(2);
     const bar = await page.locator('[data-gallery-bar]').boundingBox();
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
     const searchBox = await controls.locator('.home-section-search').boundingBox();
-    const yearBox = await controls.locator('.home-section-dropdown').nth(1).boundingBox();
+    const yearBox = await controls.locator('.extended-dropdown').nth(1).boundingBox();
     expect(searchBox.width, 'empty, only its looking glass').toBeCloseTo(34, 0);
-    // A site's whole name fits beside the arrow; a year needs less; the order is one small button (owner, 2027-01-01).
-    const site = controls.locator('.home-section-dropdown').first();
-    expect((await site.boundingBox()).width).toBeCloseTo(216, 0);
-    expect(yearBox.width).toBeCloseTo(118, 0);
-    const sort = page.getByRole('button', { name: 'Sort reviews: Newest first' });
-    expect((await sort.boundingBox()).width).toBeLessThanOrEqual(56);
+    const sort = page.getByRole('button', { name: 'Sort reviews' });
+    await expect(sort).toHaveAccessibleName('Sort reviews: Review date, newest first');
+    const last = await controls.locator('.extended-dropdown').last().boundingBox();
+    expect(last.x + last.width, 'nothing is cut').toBeLessThanOrEqual(width);
     expect(Math.abs((searchBox.y + searchBox.height / 2) - (yearBox.y + yearBox.height / 2)), 'one line').toBeLessThanOrEqual(2);
     expect(yearBox.y + yearBox.height, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
     if (width === 1660) expect(searchBox.x, 'to the right of the tabs').toBeGreaterThanOrEqual(tabs.x + tabs.width);
@@ -190,48 +190,72 @@ for (const width of [1660, 1100, 390]) {
     const rating = await page.locator('.home-review-verdict').first().boundingBox();
     expect(rating.y + rating.height, 'the rating above the separator').toBeLessThanOrEqual((await foot.boundingBox()).y);
 
-    await year.click();
-    await page.locator('#home-review-year-menu').getByRole('button', { name: '2025' }).click();
-    await expect(year).toHaveValue('2025');
+    await choose(page, 'Review year', '2025');
+    await expect(year).toHaveAccessibleName('Review year: 2025');
     await expect(page.locator('.home-review-card h3')).toHaveText(['Review 3']);
     // One press opens the field with the cursor in it; what is typed keeps it open; the next press writes on at its end.
     await search.click();
     await expect(search).toBeFocused();
-    await expect.poll(async () => Math.round((await controls.locator('.home-section-search').boundingBox()).width)).toBe(210);
+    await expect.poll(async () => Math.round((await controls.locator('.home-section-search').boundingBox()).width)).toBeGreaterThanOrEqual(width > 1600 ? 210 : 140);
     await page.keyboard.type('Review');
     await sort.focus();
-    expect((await controls.locator('.home-section-search').boundingBox()).width).toBeCloseTo(210, 0);
+    expect((await controls.locator('.home-section-search').boundingBox()).width, 'stays open').toBeGreaterThanOrEqual(width > 1600 ? 209 : 140);
     await search.click({ position: { x: 14, y: 12 } });
     expect(await search.evaluate(node => [node.selectionStart, node.selectionEnd])).toEqual([6, 6]);
     await search.fill('');
     await sort.focus();
     await expect.poll(async () => Math.round((await controls.locator('.home-section-search').boundingBox()).width)).toBe(34);
-    await sort.click();
-    await page.locator('#home-review-sort-menu').getByRole('menuitemradio', { name: 'Highest rated' }).click();
-    await expect(page.getByRole('button', { name: 'Sort reviews: Highest rated' })).toBeVisible();
+    await choose(page, 'Review year', 'All years');
+    // An order that can be turned round leaves the list open, with one arrow in its row and one in the bar.
+    await choose(page, 'Sort reviews', 'Rated');
+    const menu = page.getByRole('menu', { name: 'Sort reviews' });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('button')).toHaveCount(1);
+    await expect(sort).toHaveAccessibleName('Sort reviews: Rated, highest first');
+    await menu.getByRole('button', { name: 'Turn round: lowest first' }).click();
+    await expect(menu).toBeVisible();
+    await expect(sort).toHaveAccessibleName('Sort reviews: Rated, lowest first');
+    await expect(page.locator('.home-review-card h3')).toHaveText(['Review 2']);
+    await page.evaluate(() => closeGalleryMainSurface(true, { immediate: true }));
+    await expect(menu).toBeHidden();
+    // The bar's arrow turns the order without opening the list, and only its own square changes under the pointer.
+    const turn = controls.getByRole('button', { name: 'Turn round' });
+    const look = node => node.evaluate(element => [getComputedStyle(element).backgroundColor, getComputedStyle(element).borderTopColor]);
+    await page.mouse.move(5, 800);
+    await expect.poll(() => look(sort).then(colors => colors[1])).toBe('rgba(0, 0, 0, 0)');
+    const [still, before] = [await look(sort), await look(turn)];
+    await turn.hover();
+    if (width > 900) expect((await look(turn))[0]).not.toBe(before[0]);
+    expect(await look(sort)).toEqual(still);
+    await turn.click();
+    await expect(sort).toHaveAccessibleName('Sort reviews: Rated, highest first');
+    await expect(menu).toBeHidden();
   });
 }
 
-// Every list of Home's header opens under its own field and as wide, on every tab (owner, 2026-12-30).
+// Every list of Home's header opens under its own trigger and at least as wide, on every tab (owner, 2026-12-30).
 for (const width of [1660, 390]) {
-  test(`every dropdown opens under its own field at ${width} px, and closes with its tab`, async ({ page }) => {
+  test(`every dropdown opens under its own trigger at ${width} px, and closes with its tab`, async ({ page }) => {
     await openHome(page, { width });
-    for (const [tab, labels] of [['Recent', ['Recent period']], ['Shop editions', ['Sort shop editions']], ['Reviews', ['Review site', 'Review year']]]) {
+    for (const [tab, labels] of [['Recent', ['Sort albums', 'Recent period']], ['Shop editions', ['Format', 'Availability', 'Sort shop editions']], ['Reviews', ['Review site', 'Review year', 'Sort reviews']]]) {
       await page.getByRole('tab', { name: tab }).click();
       for (const label of labels) {
-        const field = page.getByRole('combobox', { name: label });
-        await field.click();
-        const menu = page.locator('.gallery-anchored-menu:not([hidden])');
-        await expect(menu).toHaveCount(1);
+        const field = page.getByRole('button', { name: label });
+        await field.click(ON_DRAWING);
+        await expect(page.locator('.gallery-anchored-menu:not([hidden])')).toHaveCount(1);
+        const menu = page.getByRole('menu', { name: label });
+        await expect(menu).toBeVisible();
         const [fieldBox, menuBox] = [await field.boundingBox(), await menu.boundingBox()];
-        expect(Math.abs(menuBox.x - fieldBox.x), `${label} starts with its field`).toBeLessThanOrEqual(2);
-        expect(Math.abs(menuBox.width - fieldBox.width), `${label} is as wide as its field`).toBeLessThanOrEqual(2);
-        expect(Math.abs(menuBox.y - fieldBox.y - fieldBox.height), `${label} hangs from its field`).toBeLessThanOrEqual(2);
+        expect(Math.min(Math.abs(menuBox.x - fieldBox.x), Math.abs(menuBox.x + menuBox.width - fieldBox.x - fieldBox.width)), `${label} stands at its trigger`).toBeLessThanOrEqual(2);
+        expect(menuBox.width, `${label} is as wide as its trigger`).toBeGreaterThanOrEqual(fieldBox.width - 1);
+        expect(Math.abs(menuBox.y - fieldBox.y - fieldBox.height), `${label} hangs from its trigger`).toBeLessThanOrEqual(2);
+        expect(menuBox.x).toBeGreaterThanOrEqual(0);
+        expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(width);
         await page.evaluate(() => closeGalleryMainSurface(false, { immediate: true }));
       }
     }
-    await page.getByRole('button', { name: 'Sort reviews' }).click();
-    await expect(page.locator('#home-review-sort-menu')).toBeVisible();
+    await page.getByRole('button', { name: 'Sort reviews' }).click(ON_DRAWING);
+    await expect(page.getByRole('menu', { name: 'Sort reviews' })).toBeVisible();
     await page.evaluate(() => showHomeSection('new'));
     await expect(page.locator('.gallery-anchored-menu:not([hidden])')).toHaveCount(0);
   });
@@ -265,7 +289,7 @@ for (const width of [1660, 390]) {
     const summary = page.locator('[data-gallery-context-summary]');
     await expect(names).toHaveText(['Album 1', 'Album 2', 'Album 3']);
     await expect(summary).toHaveText('1 artist • 3 albums');
-    const [button, period, title, counted, tabs, search] = await Promise.all([sort, page.locator('.gallery-bar__home-period .home-section-dropdown'), page.locator('[data-gallery-context-name]'), summary,
+    const [button, period, title, counted, tabs, search] = await Promise.all([sort, page.locator('[data-extended-dropdown="home-recent-period"]'), page.locator('[data-gallery-context-name]'), summary,
       page.getByRole('tablist', { name: 'Home sections' }), page.getByRole('searchbox', { name: 'Search recent albums' })].map(part => part.boundingBox()));
     expect(button.x + button.width, 'left of the period').toBeLessThanOrEqual(period.x);
     expect(Math.abs(button.y + button.height / 2 - period.y - period.height / 2), 'on one line').toBeLessThanOrEqual(3);
@@ -280,19 +304,21 @@ for (const width of [1660, 390]) {
     // A header button has no outline until the pointer is on it.
     const outline = () => sort.evaluate(node => getComputedStyle(node).borderTopColor);
     await expect.poll(outline).toBe('rgba(0, 0, 0, 0)');
-    await sort.hover();
+    await sort.hover(ON_DRAWING);
     if (width > 900) await expect.poll(outline).not.toBe('rgba(0, 0, 0, 0)');
 
-    await sort.click();
-    const menu = page.locator('#home-recent-order-menu');
-    await expect(menu.getByRole('menuitemradio')).toHaveText(['Most played', 'Last played', 'Time spent', 'Artist', 'Album year']);
-    await expect(menu.getByRole('menuitemradio', { name: 'Most played' })).toHaveAttribute('aria-checked', 'true');
+    await sort.click(ON_DRAWING);
+    const menu = page.getByRole('menu', { name: 'Sort albums' });
+    await expect(menu.getByRole('menuitemradio')).toHaveText(['Plays', 'Last played', 'Time spent', 'Artist', 'Album year']);
+    await expect(menu.getByRole('menuitemradio', { name: 'Plays' })).toHaveAttribute('aria-checked', 'true');
     await menu.getByRole('menuitemradio', { name: 'Last played' }).click();
-    await expect(menu).toBeHidden();
     await expect(names).toHaveText(['Album 3', 'Album 2', 'Album 1']);
-    await sort.click();
+    await menu.getByRole('button', { name: 'Turn round: longest ago first' }).click();
+    await expect(names).toHaveText(['Album 1', 'Album 2', 'Album 3']);
     await menu.getByRole('menuitemradio', { name: 'Time spent' }).click();
+    await expect(sort).toHaveAccessibleName('Sort albums: Time spent, most first');
     await expect(page.locator('.home-recent-plays').first()).toHaveText('20 plays1h 5m');
+    await page.evaluate(() => closeGalleryMainSurface(true, { immediate: true }));
 
     await page.getByRole('searchbox', { name: 'Search recent albums' }).fill('album 2');
     await expect(names).toHaveText(['Album 2']);
@@ -306,4 +332,15 @@ test('a shop edition offers its album page only where there is one', async ({ pa
   await expect(page.locator('.home-shop-album')).toHaveCount(2);
   const open = page.getByRole('button', { name: 'Album page' });
   await expect(open).toHaveCount(1);
+});
+
+test('a site switched off in Settings is no longer the chosen filter', async ({ page }) => {
+  await openHome(page, { width: 1660 });
+  await page.getByRole('tab', { name: 'Reviews' }).click();
+  await expect(page.locator('.home-review-card')).toHaveCount(2);
+  await choose(page, 'Review site', 'Louder');
+  await expect(page.getByRole('button', { name: 'Review site: Louder' })).toBeVisible();
+  await page.evaluate(() => { window.sitesOff = true; refreshHomeAfterSiteChange(); });
+  await expect(page.getByRole('button', { name: 'Review site: All sites' })).toBeVisible();
+  await expect(page.locator('.home-review-card')).toHaveCount(2);
 });

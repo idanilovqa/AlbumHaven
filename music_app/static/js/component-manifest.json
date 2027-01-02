@@ -100,6 +100,7 @@
       "js/runtime/in-page-tabs.js",
       "js/runtime/release-countdown.js",
       "js/runtime/floating-window.js",
+      "js/runtime/extended-dropdown.js",
       "js/runtime/home-releases.js",
       "js/runtime/home-reviews.js",
       "js/runtime/released-albums-notice.js",
@@ -133,7 +134,6 @@
         "css/runtime/alert-components.css",
         "css/runtime/base-layout.css",
         "css/runtime/cover-lookup-drawer-and-related.css",
-        "css/runtime/home-releases.css",
         "css/runtime/utilities.css"
       ],
       "reads": []
@@ -350,6 +350,7 @@
         "css/date-range-picker.css",
         "css/gallery-main.css",
         "css/mobile-layout.css",
+        "css/runtime/extended-dropdown.css",
         "css/runtime/trigger-anchor.css",
         "css/search-input.css"
       ],
@@ -1893,19 +1894,27 @@
       ],
       "hostReads": []
     },
+    "js/runtime/extended-dropdown.js": {
+      "requires": [
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/home-releases.js": {
       "requires": [
         "js/button-component.js",
         "js/runtime/album-artbox.js",
         "js/runtime/alert-components.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/extended-dropdown.js",
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-preview-cache.js",
         "js/runtime/gallery-main-components.js",
-        "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/home-reviews.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
@@ -1921,6 +1930,7 @@
       "requires": [
         "js/button-component.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/extended-dropdown.js",
         "js/runtime/gallery-card-component.js",
         "js/runtime/home-releases.js",
         "js/runtime/markup-format-helpers.js",

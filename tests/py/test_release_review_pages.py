@@ -13,7 +13,7 @@ from PIL import Image
 from music_app.services import release_album_facts, release_review_archives
 from music_app.services.release_album_facts import SourceBusy, album_facts, find_covers, larger_picture
 from music_app.services.release_review_archives import ARCHIVES, PAGES_PER_RUN, read_archives
-from music_app.services.release_review_pages import page_verdict, pitchfork_reviews, verdict_score
+from music_app.services.release_review_pages import page_picture, page_verdict, pitchfork_reviews, verdict_score
 from music_app.services.release_reviews import Review, filed_subject
 
 TODAY = date(2026, 12, 29)
@@ -148,3 +148,10 @@ def test_a_busy_database_is_not_taken_for_an_unknown_album(monkeypatch):
     monkeypatch.setattr(release_album_facts.musicbrainz_http, "get_json", lambda *_a, **_k: (None, {"status": "http_503"}))
     with pytest.raises(SourceBusy):
         album_facts({}, "Northlight", "Low Water")
+
+
+def test_a_page_names_its_own_picture():
+    page = '<head><meta content="https://site.example/cover.jpg?w=1200&amp;h=630" property="og:image"></head>'
+    assert page_picture(page) == "https://site.example/cover.jpg?w=1200&h=630"
+    assert page_picture('<meta property="og:image" content="http://site.example/c.jpg">') == ""
+    assert page_picture("<p>No picture is named here.</p>") == ""

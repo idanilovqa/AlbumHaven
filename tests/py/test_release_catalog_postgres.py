@@ -7,6 +7,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -450,6 +451,28 @@ def test_a_shop_shows_its_edition_while_the_albums_page_shows_the_albums_cover(c
     catalog.met_albums().remember_lookup(row()["release_id"], Lookup(None, (cover,), False, True))
     assert row()["image_url"].startswith("/home/shop-editions/")
     assert page()["cover_url"] == f"/home/releases/{row()['release_id']}/cover"
+
+
+def test_a_reviews_picture_stands_in_until_the_albums_cover_is_found(catalog, owned):
+    artist, scope = owned["artist"], {"account_id": owned["adder"], "library_id": owned["library"]}
+    identity = release_identity_key(artist, "Triple")
+    catalog.upsert_reviews([SimpleNamespace(
+        source="feed:The Prog Mind", site_name="The Prog Mind", url=f"https://mind.example/{artist}", identity_key=identity,
+        artist=artist, title="Triple", verdict="", score=None, image_url="https://mind.example/1.jpg", posted=TODAY)])
+    catalog.add_page_rows()
+    waiting = lambda: next((row for row in catalog.source_pictures_to_try(10_000) if row["pictures"] == ["https://mind.example/1.jpg"]), None)  # noqa: E731
+    release_id = waiting()["id"]
+    catalog.save_source_picture(release_id, "https://mind.example/1.jpg")
+    assert waiting() is None, "tried once"
+    assert catalog.cover_source(release_id, thumbnail=True) == "https://mind.example/1.jpg"
+    assert release_id not in {row["id"] for row in catalog.pictures_to_store(10_000)}, "its picture is stored already"
+    due = lambda: next((row for row in catalog.met_albums().due(10_000) if row["id"] == release_id), None)  # noqa: E731
+    assert due()["needs_cover"], "the album's own cover is still searched for"
+    cover = {"url": "https://covers.example/real.jpg", "thumbnail_url": "", "source": "archive"}
+    catalog.met_albums().remember_lookup(release_id, Lookup(None, (cover,), False, True))
+    assert catalog.cover_source(release_id, thumbnail=True) == "https://covers.example/real.jpg"
+    assert release_id in {row["id"] for row in catalog.pictures_to_store(10_000)}
+    assert catalog.release(release_id, may_remove=False, **scope)["title"] == "Triple"
 
 
 def test_an_artist_of_the_library_or_close_to_one_it_plays_is_near(catalog, owned, monkeypatch):

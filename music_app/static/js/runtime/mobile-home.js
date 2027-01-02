@@ -66,6 +66,8 @@ function syncMobileHome() {
       }
       // Owner (11-09): Home names the account, not an artist, so the previous artist's "i" never stays beside it.
       bar.querySelector('[data-artist-info-trigger]')?.remove();
+      // The header holds its controls only now: they are fitted to it.
+      keepHomeSearchInView();
     }
   }
   if (!show) showMobileGalleryPinchHint();

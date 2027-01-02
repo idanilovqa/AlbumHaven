@@ -17,14 +17,14 @@ from music_app.services.release_identity import artist_identity, title_without_c
 _DUE_SQL = """
 select c.id, c.artist, c.title, c.release_mbid, c.release_group_mbid,
        (c.track_count is null or c.artist_id is null or c.details_checked_at is null
-        or c.genre_names is null) as needs_facts, c.cover_url = '' as needs_cover,
+        or c.genre_names is null) as needs_facts, (c.cover_url = '' or c.cover_provisional) as needs_cover,
        c.release_date as released, c.track_count as tracks, c.release_type as kind, c.cover_choices_judged,
        -- A shop shows its edition, a box or a coloured record: never the album's cover (owner, 2027-01-01).
        array(select image_url from integration.release_reviews review
              where review.identity_key = c.identity_key and image_url <> '') as pictures
 from integration.release_catalog c
 where c.hidden_reason in ('', 'page') and c.lookup_due_at <= now()
-order by c.hidden_reason, c.lookup_due_at, c.id limit %s
+order by (c.cover_url <> ''), c.hidden_reason, c.lookup_due_at, c.id limit %s
 """
 
 # Only an album a shop or a review named takes its date and type from the databases: a listed one has them. Their genres
@@ -57,10 +57,10 @@ update integration.release_catalog set
   cover_choices_judged = coalesce(nullif(%(judged)s::text, ''), cover_choices_judged),
   details_checked_at = case when %(asked_facts)s and not %(busy)s then now() else details_checked_at end,
   genre_names = case when %(asked_facts)s and not %(busy)s then coalesce(genre_names, '{}') else genre_names end,
-  lookup_misses = case when not %(busy)s and %(asked_cover)s and (track_count is null or cover_url = '')
+  lookup_misses = case when not %(busy)s and %(asked_cover)s and (track_count is null or cover_url = '' or cover_provisional)
                        then least(lookup_misses + 1, 5) else lookup_misses end,
   lookup_due_at = case
-    when track_count is not null and cover_url <> '' and not %(busy)s then null
+    when track_count is not null and cover_url <> '' and not cover_provisional and not %(busy)s then null
     when %(busy)s then now() + interval '1 hour'
     when not %(asked_cover)s then lookup_due_at
     else least(now() + make_interval(days => (array[1, 3, 7, 30, 90])[least(lookup_misses + 1, 5)]),
@@ -196,8 +196,10 @@ def _save_covers(connection: Any, release_id: int, covers: Iterable[Mapping[str,
             (release_id, cover["url"], cover["thumbnail_url"], cover["source"], position))
     if covers:
         connection.execute(
-            """update integration.release_catalog set cover_url = %s, cover_thumbnail_url = %s, cover_tried_at = null
-               where id = %s and cover_url = ''""", (covers[0]["url"], covers[0]["thumbnail_url"], release_id))
+            """update integration.release_catalog set cover_url = %(url)s, cover_thumbnail_url = %(thumbnail)s, cover_tried_at = null,
+                 cover_ready_at = case when cover_url = %(url)s then cover_ready_at end, cover_provisional = false
+               where id = %(id)s and (cover_url = '' or cover_provisional)""",
+            {"id": release_id, "url": covers[0]["url"], "thumbnail": covers[0]["thumbnail_url"]})
 
 
 def _become_one(connection: Any, one_id: int, other_id: int) -> int | None:
@@ -235,6 +237,7 @@ def _become_one(connection: Any, one_id: int, other_id: int) -> int | None:
              filter_genres = coalesce(nullif(filter_genres, '{}'), %(filter_genres)s),
              cover_thumbnail_url = case when cover_url = '' then %(cover_thumbnail_url)s else cover_thumbnail_url end,
              cover_ready_at = case when cover_url = '' then %(cover_ready_at)s::timestamptz else cover_ready_at end,
+             cover_provisional = case when cover_url = '' then %(cover_provisional)s else cover_provisional end,
              cover_url = coalesce(nullif(cover_url, ''), %(cover_url)s) where id = %(kept_id)s""",
         {**lost, **keys})
     if kept["hidden_reason"] == "page" and gone["hidden_reason"] == "":

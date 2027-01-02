@@ -134,6 +134,7 @@ const expectedRuntimeOrder = [
   'in-page-tabs.js',
   'release-countdown.js',
   'floating-window.js',
+  'extended-dropdown.js',
   'home-releases.js',
   'home-reviews.js',
   'released-albums-notice.js',

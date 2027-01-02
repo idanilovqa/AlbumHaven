@@ -80,6 +80,7 @@ class _Catalog:
 
     def save_estimate(self, review_id, estimate): self.saved[review_id] = estimate
     def record_refresh(self, name, **state): self.steps[name] = state["status"]
+    near_artists = SimpleNamespace(near=lambda _names: set(), mark_listed=lambda: 0)
     def __getattr__(self, _name): return lambda *_args, **_kwargs: []
 
 

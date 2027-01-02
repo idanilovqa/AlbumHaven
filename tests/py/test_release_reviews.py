@@ -6,7 +6,7 @@ import pytest
 from music_app.services import release_member_sites
 from music_app.services.release_feeds import read_posts
 from music_app.services.release_member_sites import SiteUnreadable, discover, read_site, check_member_site, site_address
-from music_app.services.release_reviews import post_review, review_subject, review_verdict
+from music_app.services.release_reviews import is_reissue, post_review, review_subject, review_verdict
 from music_app.services.release_sources import BUILT_IN_HOSTS, built_in_source_keys, release_sources
 
 TODAY = date(2026, 12, 28)
@@ -210,3 +210,17 @@ def test_the_list_shows_each_members_own_sites_and_switches():
         "reason": release_member_sites.NOTHING_FOUND}
     assert "feed:Blabbermouth" in built_in_source_keys() and "site:7" not in built_in_source_keys()
     assert {"angrymetalguy.com", "progarchives.com", "justforkicks.de"} <= BUILT_IN_HOSTS
+
+
+@pytest.mark.parametrize("title", [
+    "Rhino High Fidelity: Machine Head (1972)", "Pink Floyd – Wish You Were Here (50th Anniversary)",
+    "Yes: Fragile (Super Deluxe Edition)", "King Crimson - Red (Expanded Edition)", "Rush: Moving Pictures Box Set",
+    "Genesis - Selling England by the Pound (2026 Remaster)", "Camel: The Ultimate Collection", "Gong - You (reissue)",
+])
+def test_a_new_edition_of_an_old_album_is_not_a_review_of_a_new_one(title):
+    assert is_reissue(title) is True
+
+
+@pytest.mark.parametrize("title", ["Remastering the Self", "Opeth - Deliverance", "The Anniversary Party", "Boxer"])
+def test_an_ordinary_title_is_not_taken_for_a_new_edition(title):
+    assert is_reissue(title) is False

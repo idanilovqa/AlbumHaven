@@ -130,7 +130,7 @@ test('the genres are switches: one asks the server for itself alone, and New and
 function form(address) {
   const field = { value: address };
   const submit = { disabled: false };
-  const message = { textContent: '', hidden: true };
+  const message = { textContent: '', hidden: true, refused: false, classList: { toggle(name, on) { if (name === 'is-refused') message.refused = on; } } };
   return { field, submit, message, isConnected: true, querySelector: selector => (selector.startsWith('input') ? field : selector.startsWith('button') ? submit : message) };
 }
 
@@ -139,6 +139,7 @@ test('adding a site says whether it could be read, and what was wrong with an ad
   const empty = form('  ');
   await submitAddReleaseSite(empty);
   assert.equal(empty.message.textContent, 'Enter a web address.');
+  assert.equal(empty.message.refused, true, 'why it was refused stands in red');
   assert.equal(requests.length, 0);
 
   answers.push({ ok: true, site: { ...OWN } });
@@ -146,6 +147,7 @@ test('adding a site says whether it could be read, and what was wrong with an ad
   await submitAddReleaseSite(good);
   assert.deepEqual(requests, [['POST', '/home/release-sites', { address: 'blog.example' }]]);
   assert.equal(good.message.textContent, 'Added: A Blog.');
+  assert.equal(good.message.refused, false);
   assert.equal(good.field.value, '');
   assert.equal(good.submit.disabled, false);
   assert.deepEqual(opened, [['home']]);
@@ -160,6 +162,7 @@ test('adding a site says whether it could be read, and what was wrong with an ad
   const listed = form('https://louder.example');
   await submitAddReleaseSite(listed);
   assert.equal(listed.message.textContent, 'This site is already in the list.');
+  assert.equal(listed.message.refused, true);
   answers.push(new Error('Request failed (503)'));
   await submitAddReleaseSite(listed);
   assert.equal(listed.message.textContent, 'Album Haven could not add the site.');

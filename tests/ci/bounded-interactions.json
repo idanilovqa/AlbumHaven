@@ -4170,6 +4170,21 @@
       "alreadyShown": true
     },
     {
+      "id": "js:runtime/extended-dropdown.js#buildExtendedDropdownHtml",
+      "action": "A press on an ExtendedDropdown: its trigger opens or closes the one list, its arrow turns the order, a choice is taken, a press elsewhere closes the list",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/extended-dropdown.js#buildExtendedDropdownHtml:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/extended-dropdown.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/gallery-card-component.js#schedule",
       "action": "requestAnimationFrame timers installed by schedule",
       "entrypoints": [
@@ -5605,11 +5620,13 @@
     },
     {
       "id": "js:runtime/home-releases.js#bindHomeReleases",
-      "action": "Home, installed once when it is first shown: a click opens a section, filter, dropdown or release; right-click and a long press open a release card's menu; Escape, a press elsewhere and a scroll close it; typing in a quick search asks once it rests; a changed countdown style redraws the release sections",
+      "action": "Home, installed once when it is first shown: a click opens a section, filter, dropdown or release; right-click and a long press open a release card's menu; Escape, a press elsewhere and a scroll close it; typing in a quick search asks once it rests; a changed countdown style redraws the release sections; focus entering or leaving the search field opens or folds it",
       "entrypoints": [
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:album-haven:release-countdown-change",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:click",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:contextmenu",
+        "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:focusin",
+        "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:focusout",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:input",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:keydown",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:pointercancel",
@@ -5808,7 +5825,7 @@
     },
     {
       "id": "js:runtime/home-releases.js#keepHomeSearchInView",
-      "action": "Home's header changed its rows or width: measure once where the section's search stands, so that row stays at the top while the page scrolls",
+      "action": "Home's header changed its rows or width: fit its own dropdowns beside the tabs and measure once where the section's search stands, so that row stays at the top while the page scrolls",
       "entrypoints": [
         "js:music_app/static/js/runtime/home-releases.js#keepHomeSearchInView:observer:ResizeObserver"
       ],
@@ -5816,10 +5833,32 @@
         "music_app/static/js/runtime/home-releases.js"
       ],
       "rules": [
+        "BI-01",
         "BI-09"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 600
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "domQueries": 100,
+        "domMutations": 130,
+        "renderCommits": 0,
+        "nodesCreated": 0,
+        "listeners": 0,
+        "observers": 0
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/release-countdown.test.js",
+      "testIdentity": "bounded interaction: a resized Home header fits its own few controls, whatever the page lists",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; the header is unchanged. Reverting removes the test and returns this entry to static proof, which the guard rejects now that a resize also fits the header's dropdowns."
     },
     {
       "id": "js:runtime/home-releases.js#loadHomeRecent",
@@ -23754,11 +23793,12 @@
     },
     {
       "id": "js:runtime/floating-window.js#openFloatingWindow",
-      "action": "click/keydown/resize listeners installed by openFloatingWindow",
+      "action": "click/keydown/resize listeners installed by openFloatingWindow; a big modal opening over the window closes it",
       "entrypoints": [
         "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:click",
         "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:keydown",
         "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:resize",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:observer:MutationObserver",
         "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:timer:requestAnimationFrame"
       ],
       "owners": [
@@ -23766,7 +23806,8 @@
       ],
       "rules": [
         "BI-01",
-        "BI-03"
+        "BI-03",
+        "BI-09"
       ],
       "workClass": "delta",
       "proof": "contract",
@@ -24218,6 +24259,22 @@
         "BI-03"
       ],
       "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/track-modal-lightbox-helpers.js#keepFullSizeArtDownload",
+      "action": "The viewer's own full-size download arrived or failed after the viewer stopped waiting: settle that one picture",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#keepFullSizeArtDownload:event:error",
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#keepFullSizeArtDownload:event:load"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
       "proof": "static"
     }
   ]

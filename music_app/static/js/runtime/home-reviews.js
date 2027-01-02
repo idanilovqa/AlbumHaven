@@ -1,6 +1,10 @@
 /* Home's Reviews: cards of the reviewed albums, filtered by name, site and year on the server, and the same reviews
    under an album's cover in Album Details. A card opens its album; the site's name opens the review. */
-const HOME_REVIEW_SORTS = Object.freeze([['newest', 'Newest first'], ['rating', 'Highest rated']]);
+const HOME_REVIEW_SORTS = Object.freeze([
+  { key: 'newest', label: 'Review date', icon: 'calendar', turns: ['newest first', 'oldest first'] },
+  { key: 'rating', label: 'Rated', icon: 'star', turns: ['highest first', 'lowest first'] }]);
+// What the server calls each order turned round.
+const HOME_REVIEW_TURNED = Object.freeze({ newest: 'oldest', rating: 'lowest' });
 const HOME_SEARCH_DELAY_MS = 250;
 
 function homeReviewSiteChoices() {
@@ -21,11 +25,7 @@ function buildHomeSearchHtml(section, label) {
   return `<div class="search-field home-section-search${homeSearchFolds(section, homeReleasesState[section].query) ? ' is-folded' : ''}"><div class="search-field-control ui-input-action"><input type="search" id="home-search-${section}" placeholder="Band or album" aria-label="${escapeHtml(label)}" autocomplete="off" value="${escapeHtml(homeReleasesState[section].query)}" data-home-search="${section}"><span class="search-field-action"><button class="search-field-button" type="button" aria-label="Clear search" title="Clear search" data-search-clear hidden>${icon('<path d="m6 6 12 12"></path><path d="m18 6-12 12"></path>')}</button><span class="home-section-search__icon">${icon('<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>')}</span></span></div></div>`;
 }
 function buildHomeReviewControlsHtml() {
-  const { site, year } = homeReleasesState.reviews;
-  return buildHomeSearchHtml('reviews', 'Search reviews')
-    + buildHomeDropdownHtml({ id: 'home-review-site', menuId: 'home-review-site-menu', label: 'Review site', icon: 'site', value: homeChoiceLabel(homeReviewSiteChoices(), site) })
-    + buildHomeDropdownHtml({ id: 'home-review-year', menuId: 'home-review-year-menu', label: 'Review year', icon: 'year', value: homeChoiceLabel(homeReviewYearChoices(), year) })
-    + `<span data-home-order-slot="reviews">${buildHomeOrderButtonHtml('reviews')}</span>`;
+  return buildHomeSearchHtml('reviews', 'Search reviews') + buildHomeDropdownsHtml('home-review-site', 'home-review-year', 'home-review-order');
 }
 
 function homeReviewDay(date, options) {
@@ -86,7 +86,7 @@ async function loadHomeReviews({ more = false } = {}) {
   section.status = 'loading';
   if (!section.reviews) renderHomeReviews();
   const offset = more ? section.reviews.length : 0;
-  const asked = new URLSearchParams({ sort: section.sort, offset: String(offset) });
+  const asked = new URLSearchParams({ sort: section.turned ? HOME_REVIEW_TURNED[section.sort] : section.sort, offset: String(offset) });
   if (section.query) asked.set('q', section.query);
   if (section.site) asked.set('site', section.site);
   if (section.year) asked.set('year', section.year);
@@ -96,7 +96,18 @@ async function loadHomeReviews({ more = false } = {}) {
     const reviews = Array.isArray(payload.reviews) ? payload.reviews : [];
     section.reviews = more ? [...section.reviews, ...reviews] : reviews;
     section.more = payload.more === true;
-    if (Array.isArray(payload.sites)) Object.assign(section, { sites: payload.sites, years: payload.years || [] });
+    if (Array.isArray(payload.sites)) {
+      Object.assign(section, { sites: payload.sites, years: payload.years || [] });
+      // A site switched off in Settings, or a year without reviews, is no longer a choice: back to all (owner, 2027-01-01).
+      const gone = [['site', 'home-review-site', homeReviewSiteChoices()], ['year', 'home-review-year', homeReviewYearChoices()]]
+        .filter(([field, , choices]) => section[field] && !choices.some(([key]) => key === section[field]));
+      if (gone.length) {
+        for (const [field, name] of gone) { section[field] = ''; refreshExtendedDropdown(name); }
+        fitHomeControls();
+        void loadHomeReviews();
+        return;
+      }
+    }
     section.status = 'ready';
   } catch (_error) {
     if (request !== section.request) return;
@@ -114,8 +125,10 @@ function handleHomeSearchFocus(event) {
   if (event.type === 'focusin') {
     field.classList.remove('is-folded');
     input.dataset.homeSearchEntered = '1';
+    fitHomeControls();
   } else if (event.type === 'focusout') {
     field.classList.toggle('is-folded', homeSearchFolds(input.dataset.homeSearch, input.value));
+    fitHomeControls();
   } else if (input.dataset.homeSearchEntered) {
     // The press that entered the field goes on writing after what is there; the next one places the cursor.
     delete input.dataset.homeSearchEntered;

@@ -1,0 +1,49 @@
+/* ExtendedDropdown (runtime/extended-dropdown.js): a drawing, its words where there is room, the arrow that turns an order
+   round, and the chevron that says there is a list. */
+.extended-dropdown { position: relative; display: inline-flex; flex: 0 0 auto; max-width: 216px; }
+:root .extended-dropdown__trigger { display: inline-flex; align-items: center; gap: 7px; width: 100%; min-width: 0; height: 34px; margin: 0; padding: 0 8px 0 10px; border: 1px solid transparent; border-radius: 8px; background: var(--app-control, rgba(255, 255, 255, .06)); color: inherit; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: border-color 150ms ease; }
+.extended-dropdown__words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Two classes each: a phone's bar draws every picture in it larger and in its own colour. */
+.extended-dropdown .extended-dropdown__icon, .extended-dropdown-row .extended-dropdown__icon { flex: 0 0 auto; width: 16px; height: 16px; fill: none; stroke: #d8ae5e; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.extended-dropdown .extended-dropdown__chevron { flex: 0 0 auto; width: 14px; height: 14px; margin-left: auto; fill: none; stroke: #d8ae5e; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform 150ms ease; }
+.extended-dropdown .extended-dropdown__trigger[aria-expanded="true"] > .extended-dropdown__chevron { transform: rotate(180deg); }
+.extended-dropdown.can-turn .extended-dropdown__chevron { margin-left: 27px; }
+.extended-dropdown.is-compact .extended-dropdown__words { display: none; }
+.extended-dropdown.is-compact .extended-dropdown__trigger { gap: 5px; padding: 0 6px 0 9px; }
+.extended-dropdown.is-compact.can-turn .extended-dropdown__chevron { margin-left: 23px; }
+/* Without its words, a filter in use carries the golden diamond of the chosen row. */
+.extended-dropdown.is-compact.is-set::after { content: ''; position: absolute; z-index: 1; top: 7px; left: 21px; width: 6px; height: 6px; background: #d8ae5e; box-shadow: 0 0 0 2px var(--app-bar, #1b1d22); transform: rotate(45deg); pointer-events: none; }
+.extended-dropdown__trigger:focus-visible { outline: 2px solid var(--appearance-interaction-outline, #72baff); outline-offset: -2px; }
+@media (hover: hover) { :root .extended-dropdown__trigger:hover { border-color: var(--appearance-item-action-hover-border, rgba(255, 255, 255, .24)); } }
+
+/* The open trigger stands above the page; its arrow above it. */
+.extended-dropdown__trigger.trigger-anchor-open + .extended-dropdown__turn { z-index: 1000; }
+
+/* The arrow: a darker square of its own under the pointer, and nothing else changes. */
+:root .extended-dropdown__turn { position: absolute; top: 50%; right: 25px; display: grid; place-items: center; width: 24px; height: 26px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: pointer; transform: translateY(-50%); }
+.extended-dropdown:not(.can-turn) > .extended-dropdown__turn { display: none; }
+.extended-dropdown.is-compact > .extended-dropdown__turn { right: 20px; }
+.extended-dropdown .extended-dropdown__turn svg, .extended-dropdown-row .extended-dropdown__turn svg { width: 14px; height: 14px; fill: none; stroke: #d8ae5e; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms ease; }
+:is(.extended-dropdown, .extended-dropdown-row) .extended-dropdown__turn.is-turned svg { transform: rotate(180deg); }
+:root .extended-dropdown__turn:active { background: color-mix(in srgb, #000 34%, transparent); }
+@media (hover: hover) { :root .extended-dropdown__turn:hover { background: color-mix(in srgb, #000 34%, transparent); } }
+.extended-dropdown__turn:focus-visible { outline: 2px solid var(--appearance-interaction-outline, #72baff); outline-offset: -2px; }
+
+/* A finger needs more room for each of the three. */
+@media (max-width: 900px) {
+  .extended-dropdown.is-compact .extended-dropdown__trigger { padding: 0 9px 0 12px; }
+  .extended-dropdown.is-compact.can-turn .extended-dropdown__chevron { margin-left: 29px; }
+  .extended-dropdown.is-compact > .extended-dropdown__turn { right: 24px; width: 30px; height: 32px; }
+  .extended-dropdown.is-compact.is-set::after { left: 24px; }
+}
+
+/* The list: the chosen row carries a golden diamond. */
+.gallery-anchored-menu.extended-dropdown-menu { box-sizing: border-box; width: max-content; max-width: min(300px, calc(100vw - 16px)); padding: 6px; }
+.extended-dropdown-row { position: relative; }
+:root .extended-dropdown-row > .extended-dropdown-row__choice { display: flex; align-items: center; justify-content: flex-start; gap: 9px; width: 100%; min-height: 34px; margin: 0; padding: 0 12px 0 27px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; font-weight: 550; text-align: left; cursor: pointer; }
+.extended-dropdown-row__choice > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root .extended-dropdown-row:has(> .extended-dropdown-row__choice > svg) > .extended-dropdown-row__choice { padding-right: 46px; }
+:root .extended-dropdown-row.is-selected > .extended-dropdown-row__choice { font-weight: 750; }
+.extended-dropdown-row.is-selected::before { content: ''; position: absolute; z-index: 1; top: 50%; left: 11px; width: 6px; height: 6px; background: #d8ae5e; transform: translateY(-50%) rotate(45deg); pointer-events: none; }
+.extended-dropdown-row > .extended-dropdown__turn { right: 6px; }
+@media (prefers-reduced-motion: reduce) { .extended-dropdown__chevron, .extended-dropdown__turn svg { transition: none; } }

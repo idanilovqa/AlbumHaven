@@ -11,13 +11,13 @@ from music_app.services.release_catalog import _folded
 # The Home period choices: the plays read are bounded by the period through (account_id, played_at).
 RECENT_PERIOD_DAYS = {"week": 7, "month": 30, "half_year": 182, "year": 365}
 RECENT_ALBUM_LIMIT = 200
-# The orders Recent offers (owner, 2027-01-01); the most played first unless another is chosen.
+# The orders Recent offers, and each turned round (owner, 2027-01-01); the most played first unless another is chosen.
 RECENT_ORDERS = {
-    "plays": "play_count desc, last_played_at desc",
-    "last": "last_played_at desc",
-    "time": "play_seconds desc, last_played_at desc",
-    "artist": "lower(artist_sort), release_year nulls last, lower(title)",
-    "year": "release_year desc nulls last, lower(artist_sort), lower(title)",
+    "plays": ("play_count desc, last_played_at desc", "play_count, last_played_at desc"),
+    "last": ("last_played_at desc", "last_played_at"),
+    "time": ("play_seconds desc, last_played_at desc", "play_seconds, last_played_at desc"),
+    "artist": ("lower(artist_sort), release_year nulls last, lower(title)", "lower(artist_sort) desc, release_year nulls last, lower(title)"),
+    "year": ("release_year desc nulls last, lower(artist_sort), lower(title)", "release_year nulls last, lower(artist_sort), lower(title)"),
 }
 
 # A play imported from Last.fm is the same listen as one kept here when it names the same track at the same time
@@ -104,7 +104,7 @@ class PostgresRecentAlbums:
         self._connect = connect or _connect
 
     def load(self, *, account_id: int, library_id: int, limit: int = 24, period: str = "week",
-             order: str = "plays", query: str = "") -> dict[str, object]:
+             order: str = "plays", turned: bool = False, query: str = "") -> dict[str, object]:
         """The albums played in the period, in the chosen order, with how many albums and artists there are in all."""
         account_id, library_id = _owner(account_id), _owner(library_id)
         if type(limit) is not int or not 1 <= limit <= RECENT_ALBUM_LIMIT:
@@ -121,7 +121,7 @@ class PostgresRecentAlbums:
             sql = _RECENT_ALBUMS_SQL.format(
                 lastfm_plays=_LASTFM_PLAYS_SQL.format(
                     plays="lastfm_plays" if imported["present"] else "recent_lastfm_plays"),
-                filters=filters, order=RECENT_ORDERS[order])
+                filters=filters, order=RECENT_ORDERS[order][turned])
             scope = {"account_id": account_id, "library_id": library_id, "days": RECENT_PERIOD_DAYS[period]}
             rows = connection.execute(sql, {**scope, "limit": limit, **words}).fetchall()
             unread = None if imported["present"] else connection.execute(_UNREAD_PLAYS_SQL, scope).fetchone()

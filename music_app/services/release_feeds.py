@@ -11,7 +11,7 @@ from datetime import date
 
 from music_app.services.release_announcements import Announcement, announced_album
 from music_app.services.release_mentions import Post, plain_text
-from music_app.services.release_reviews import Review, post_review, review_subject
+from music_app.services.release_reviews import Review, is_reissue, post_review, review_subject
 from music_app.services.release_review_pages import pitchfork_reviews
 
 # genre: used for an album whose artist has no tags; '' for a feed that covers several genres.
@@ -123,7 +123,7 @@ def read_posts(
         return [], [], [Review(
             f"feed:{PITCHFORK_LIST}", "Pitchfork", listed["url"], listed["artist"], listed["title"], listed["verdict"],
             listed["image"], _posted({"published": listed["date"]}, today),
-        ) for listed in pitchfork_reviews(document)]
+        ) for listed in pitchfork_reviews(document) if not is_reissue(listed["title"])]
     entries = feed_entries(document)[1]
     every_post = feed.get("reviews") == "all" or feed["name"] in REVIEW_FEEDS
     if feed.get("reviews") == "most":

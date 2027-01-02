@@ -3,6 +3,8 @@
    One window is open at a time; Escape or its close button closes it and focus returns to what opened it. */
 const floatingWindowState = { current: null };
 const FLOATING_WINDOW_EDGE = 8;
+// The app's big windows: one that opens over a floating window closes it (owner, 2027-01-01).
+const FLOATING_WINDOW_COVERS = '#track-modal, #utility-modal, #tag-editor-modal, #cover-lookup-modal, #non-album-modal, #image-lightbox';
 
 function floatingWindowUsesSheet() {
   return Number(window.innerWidth) <= 900;
@@ -33,6 +35,7 @@ function closeFloatingWindow(options = {}) {
   window.removeEventListener('resize', current.onResize);
   window.removeEventListener('keydown', current.onKeyDown, true);
   document.removeEventListener('click', current.onOutsideClick);
+  current.covers?.disconnect();
   if (options.restoreFocus !== false && current.returnFocus?.isConnected) current.returnFocus.focus({ preventScroll: true });
   current.onClose?.();
 }
@@ -79,6 +82,14 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
     });
   };
   document.addEventListener('click', current.onOutsideClick);
+  // Only those closed now: the one the floating window was opened from stays open under it.
+  const closed = [...document.querySelectorAll(FLOATING_WINDOW_COVERS)].filter(cover => cover.hidden);
+  if (closed.length && typeof MutationObserver === 'function') {
+    current.covers = new MutationObserver((changes) => {
+      if (changes.some(({ target }) => !target.hidden)) closeFloatingWindow({ restoreFocus: false });
+    });
+    closed.forEach(cover => current.covers.observe(cover, { attributes: true, attributeFilter: ['hidden'] }));
+  }
   current.onResize = () => {
     if (floatingWindowUsesSheet() !== sheet) closeFloatingWindow();
     else if (!sheet) { const box = element.getBoundingClientRect(); placeFloatingWindow(element, box.left, box.top); }

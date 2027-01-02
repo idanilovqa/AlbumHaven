@@ -89,9 +89,13 @@ on conflict (identity_key) do update set
                       else integration.release_catalog.release_type end,
   source = case when excluded.source <> '' then excluded.source else integration.release_catalog.source end,
   -- A cover whose picture is stored stays.
-  cover_url = case when excluded.cover_url <> '' and integration.release_catalog.cover_ready_at is null
+  -- A review's picture gives way to the cover a source names.
+  cover_ready_at = case when excluded.cover_url <> '' and integration.release_catalog.cover_provisional
+                        then null else integration.release_catalog.cover_ready_at end,
+  cover_provisional = integration.release_catalog.cover_provisional and excluded.cover_url = '',
+  cover_url = case when excluded.cover_url <> '' and (integration.release_catalog.cover_ready_at is null or integration.release_catalog.cover_provisional)
                    then excluded.cover_url else integration.release_catalog.cover_url end,
-  cover_thumbnail_url = case when excluded.cover_thumbnail_url <> '' and integration.release_catalog.cover_ready_at is null
+  cover_thumbnail_url = case when excluded.cover_thumbnail_url <> '' and (integration.release_catalog.cover_ready_at is null or integration.release_catalog.cover_provisional)
                              then excluded.cover_thumbnail_url else integration.release_catalog.cover_thumbnail_url end,
   -- A changed edition has other tracks: look its details up again.
   details_checked_at = case when excluded.release_mbid is distinct from integration.release_catalog.release_mbid
@@ -106,7 +110,7 @@ where (integration.release_catalog.hidden_reason = 'page'
            integration.release_catalog.cover_url, integration.release_catalog.release_mbid)
           is distinct from
           (excluded.release_date, excluded.date_precision,
-           case when excluded.cover_url <> '' and integration.release_catalog.cover_ready_at is null
+           case when excluded.cover_url <> '' and (integration.release_catalog.cover_ready_at is null or integration.release_catalog.cover_provisional)
                 then excluded.cover_url else integration.release_catalog.cover_url end,
            coalesce(excluded.release_mbid, integration.release_catalog.release_mbid)))
   -- What a news post says never replaces what MusicBrainz lists.
@@ -196,9 +200,12 @@ _REVIEW_VISIBLE = """(
 
 _REVIEW_ORDERS = {
     "newest": "review.posted desc, review.id desc",
+    "oldest": "review.posted, review.id",
     # By the average of all the album's reviews; on one site's page, by that site's own.
     "rating": "review.album_score desc nulls last, review.posted desc, review.id desc",
+    "lowest": "review.album_score nulls last, review.posted desc, review.id desc",
     "site-rating": "review.score desc nulls last, review.posted desc, review.id desc",
+    "site-lowest": "review.score nulls last, review.posted desc, review.id desc",
 }
 _REVIEW_LIST_SQL = f"""
 select review.id, review.site_name, review.url, coalesce(album.artist, review.artist) as artist,
@@ -464,7 +471,7 @@ class PostgresReleaseCatalog:
             filters.append("and review.posted >= %(from)s and review.posted < %(until)s")
             parameters.update({"from": date(year, 1, 1), "until": date(year + 1, 1, 1)})
         kept = " ".join(part for part in filters if "review.source" in part or "review.posted" in part)
-        order = _REVIEW_ORDERS["site-rating" if site and sort == "rating" else sort]
+        order = _REVIEW_ORDERS[f"site-{sort}" if site and sort in {"rating", "lowest"} else sort]
         with self._connection() as connection:
             rows = connection.execute(_REVIEW_LIST_SQL.format(
                 filters=" ".join(filters), later=kept.replace("review.", "later."), order=order), parameters).fetchall()
@@ -861,6 +868,37 @@ class PostgresReleaseCatalog:
                      and (cover_tried_at is null or cover_tried_at < now() - interval '12 hours')
                    order by hidden_reason, abs(release_date - current_date), id limit %s""", (limit,)).fetchall()
         return [dict(row) for row in rows]
+
+    def source_pictures_to_try(self, limit: int) -> list[dict[str, object]]:
+        """Albums without a cover whose reviews show a picture not tried yet (release_catalog_source_picture_idx)."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select c.id, array(select review.image_url from integration.release_reviews review
+                                      where review.identity_key = c.identity_key and review.image_url <> ''
+                                      order by review.posted desc limit 3) as pictures
+                   from integration.release_catalog c
+                   where c.cover_url = '' and c.source_picture_at is null and c.hidden_reason in ('', 'page')
+                     and exists (select 1 from integration.release_reviews review
+                                 where review.identity_key = c.identity_key and review.image_url <> '')
+                   order by c.hidden_reason, c.id limit %s""", (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_source_picture(self, release_id: int, url: str) -> None:
+        """The stored picture of a review stands in for the cover; '' when none of them is one."""
+        with self._connection() as connection:
+            connection.execute(
+                """update integration.release_catalog set source_picture_at = now(),
+                     cover_provisional = case when cover_url = '' then %(url)s <> '' else cover_provisional end,
+                     cover_ready_at = case when cover_url = '' and %(url)s <> '' then now() else cover_ready_at end,
+                     cover_url = case when cover_url = '' then %(url)s else cover_url end
+                   where id = %(id)s""", {"id": release_id, "url": url})
+
+    def save_review_picture(self, review_id: int, url: str) -> None:
+        """The picture a review's own page shows, where its feed named none."""
+        with self._connection() as connection:
+            connection.execute(
+                "update integration.release_reviews set image_url = %s where id = %s and image_url = '' and %s <> ''",
+                (url[:2048], review_id, url))
 
     def shop_pictures_to_store(self, limit: int) -> list[dict[str, object]]:
         """The same for the shops' own pictures of their editions."""

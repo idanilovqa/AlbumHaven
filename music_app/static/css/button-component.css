@@ -169,12 +169,21 @@ background: none; box-shadow: none; -webkit-tap-highlight-color: transparent;
 .ui-shelf:not(.is-in):hover .ui-shelf__left { transform: translateX(-1px); }
 .ui-shelf:not(.is-in):hover .ui-shelf__right { transform: translateX(1px); }
 }
-.ui-button.ui-shelf.is-in { cursor: default; }
 .ui-shelf.is-in .ui-shelf__album { transform: none; opacity: 1; }
 .ui-shelf.is-in :is(.ui-shelf__place, .ui-shelf__plus) { opacity: 0; }
+/* In the library the record lifts halfway out of its place under the pointer: a press takes it off the shelf. */
+@media (hover: hover) {
+  .ui-button.ui-shelf.is-in:hover .ui-shelf__album { transform: translateY(-7px) rotate(7deg); transform-origin: 17px 19px; }
+  .ui-button.ui-shelf.is-in:hover .ui-shelf__place { opacity: .8; }
+}
 /* A finger's room around the small drawing. */
 @media (pointer: coarse) { .ui-button.ui-shelf::after { content: ''; position: absolute; inset: -11px -6px; } }
 @media (prefers-reduced-motion: reduce) { .ui-shelf svg * { transition: none; } }
+
+/* A filled square with a golden drawing, as the dropdowns beside it: its outline comes with the pointer. */
+:root .ui-button.action-button.action-button--tile { width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: var(--app-control, rgba(255, 255, 255, .06)); color: #d8ae5e; }
+:root .ui-button.action-button--tile svg { width: 20px; height: 20px; stroke: #d8ae5e; stroke-width: 1.6; }
+@media (hover: hover) { :root .ui-button.action-button.action-button--tile:hover:not(:disabled) { border-color: var(--appearance-item-action-hover-border, rgba(255, 255, 255, .24)); background: var(--app-control, rgba(255, 255, 255, .06)); } }
 
 /* Shared app-bar-style specialization for compact icon actions. */
 .action-button {

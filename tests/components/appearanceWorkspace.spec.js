@@ -290,6 +290,52 @@ test('Album page: the Album Details preview stays in view inside its panel while
   expect(after.y + after.height).toBeLessThanOrEqual(panelBox.y + panelBox.height + 1);
 });
 
+test('Album page: the release countdown shows in its preview at once, and only Save keeps it', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.countdownKept = { style: 'r3', position: 'over' };
+    window.countdownChanges = [];
+    window.addEventListener('album-haven:release-countdown-change', event => window.countdownChanges.push(event.detail));
+    window.AlbumHavenDevicePreferences = { enabled: true, read: () => window.countdownKept, write: (_name, value) => { window.countdownKept = value; return true; } };
+  });
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await mount(page, 'mountAlbumPage', { sharedFooter: true });
+  for (const file of ['runtime/utilities.css', 'runtime/trigger-anchor.css', 'runtime/release-countdown.css']) await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
+  for (const file of ['trigger-anchor.js', 'library-settings.js', 'release-countdown.js', 'home-releases.js']) await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
+  const panel = page.locator('.appearance-release-countdown');
+  const style = panel.getByRole('button', { name: 'Countdown style' });
+  const position = name => panel.getByRole('button', { name });
+  const card = panel.locator('[data-release-countdown-preview] .album-card');
+  const footer = name => page.locator('#utility-modal-footer').getByRole('button', { name, exact: true });
+  const kept = () => page.evaluate(() => window.countdownKept);
+  await expect(panel).not.toContainText('Saved as soon as you choose');
+  await expect(footer('Save')).toBeDisabled();
+  // The places stand under each other, each with its drawing, like the layouts above.
+  const tops = await panel.locator('[data-release-countdown-position]').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()).map(({ x, y }) => [Math.round(x), y]));
+  expect(tops).toHaveLength(3);
+  expect(new Set(tops.map(([x]) => x)).size).toBe(1);
+  expect(tops[2][1]).toBeGreaterThan(tops[1][1]);
+
+  await position('Bottom of the card').click();
+  await expect(card).toHaveClass(/rc-bottom-bar/);
+  await style.click();
+  await page.getByRole('menuitemradio', { name: 'Rings' }).click();
+  await expect(style).toHaveText('Rings');
+  await expect(card.locator('[data-release-countdown="f3"]')).toBeVisible();
+  await expect(footer('Save')).toBeEnabled();
+  expect(await kept()).toEqual({ style: 'r3', position: 'over' });
+  await footer('Cancel').click();
+  await expect(style).toHaveText('Dashboard drums');
+  await expect(card).toHaveClass(/rc-over/);
+  await expect(footer('Save')).toBeDisabled();
+
+  await position('Under the cover').click();
+  await footer('Save').click();
+  await expect.poll(kept).toEqual({ style: 'r3', position: 'under' });
+  await expect(footer('Save')).toBeDisabled();
+  await expect(position('Under the cover')).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => window.countdownChanges)).toEqual([{ style: 'r3', position: 'under' }]);
+});
+
 test('Album page on a phone stacks each group: switches first, the group live preview directly below', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mount(page, 'mountAlbumPage', { utilityShell: true });

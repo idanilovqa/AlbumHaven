@@ -2,6 +2,7 @@
 import logging
 from datetime import date
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -100,6 +101,7 @@ def test_the_daily_read_puts_one_review_per_album_in_place_of_the_article(monkey
             return [{"id": 5, "url": stored.url, "site_id": None, "artist": stored.artist, "title": stored.title}]
 
         def split_review(self, review_id, parts): split[review_id] = list(parts)
+        near_artists = SimpleNamespace(near=lambda _names: set(), mark_listed=lambda: 0)
         def __getattr__(self, _name): return lambda *_args, **_kwargs: []
 
     ratings = {"https://site.example/banner1.png": "8.5/10", "https://site.example/banner2.png": "9/10", "https://site.example/banner3.png": "10/10"}

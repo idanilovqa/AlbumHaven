@@ -32,7 +32,7 @@ from music_app.services.release_review_archives import read_archives
 from music_app.services.release_review_banners import banner_rating, banner_addresses, page_banner_rating
 from music_app.services.release_review_estimates import estimated_rating, estimates_client
 from music_app.services.release_review_features import featured_albums
-from music_app.services.release_review_pages import article_text, page_verdict, verdict_score
+from music_app.services.release_review_pages import article_text, page_picture, page_verdict, verdict_score
 from music_app.services.release_reviews import names_several_albums
 from music_app.services.release_shops import (
     EXCHANGE_RATES_URL, JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS, exchange_rates, just_for_kicks_links, shopify_links,
@@ -512,6 +512,7 @@ def refresh_releases(
                 if names_several_albums(review["artist"]):
                     rated += split_feature(review, document)
                     continue
+                catalog.save_review_picture(review["id"], page_picture(document))
                 verdict = page_verdict(document) or page_banner_rating(document, fetch_picture)
             except SourceRefused:
                 raise
@@ -531,7 +532,9 @@ def refresh_releases(
             pause(1.0)
             try:
                 read = fetch_site_text if review["site_id"] else fetch_text
-                text = article_text(read(review["url"]))
+                document = read(review["url"])
+                catalog.save_review_picture(review["id"], page_picture(document))
+                text = article_text(document)
             except Exception:  # a page that is gone, or a site that refuses, says nothing about the next one
                 text = ""
             estimate = estimated_rating(client, review["artist"], review["title"], text)

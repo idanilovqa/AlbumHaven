@@ -2,10 +2,10 @@
 -- depends on: 0915_score_reviews_and_keep_a_want_list.sql
 --
 -- Reviews shows one card per album, placed by the average of all its reviews (owner, 2027-01-01). The average stands on
--- each of the album's reviews, so "Highest rated" reads an index. It follows every change of a review, whoever makes it;
+-- each of the album's reviews, so "Highest rated" and "Lowest rated" read an index. It follows every change of a review, whoever makes it;
 -- a change touches only the reviews of that one album.
 --
--- Rollback: drop the trigger, the function, the index and the column.
+-- Rollback: drop the trigger, the function, the indexes and the column.
 
 alter table integration.release_reviews add column if not exists album_score numeric(5, 2);
 
@@ -15,6 +15,8 @@ where album.identity_key = review.identity_key and review.album_score is distinc
 
 create index if not exists release_reviews_album_score_idx
   on integration.release_reviews (album_score desc nulls last, posted desc, id desc);
+create index if not exists release_reviews_lowest_score_idx
+  on integration.release_reviews (album_score, posted desc, id desc);
 
 create or replace function integration.rank_reviewed_album()
 returns trigger

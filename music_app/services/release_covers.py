@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
 from music_app.services.cover_provider_runtime import http_get_json
 from music_app.services.cover_refresh_provider import AutomaticCoverSearchRun, search_primary_remote_cover
-from music_app.services.release_album_facts import SEARCHED_COVER_EDGE, find_covers
+from music_app.services.release_album_facts import SEARCHED_COVER_EDGE, find_covers, is_good_cover
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_cover_choice import loosely_found_cover
 from music_app.services.release_met_albums import look_up_album
@@ -22,6 +22,7 @@ _LOGGER = logging.getLogger(__name__)
 RELEASE_COVERS_JOB_KIND = "releases.covers"
 LOOKUPS_PER_ROUND = 24
 PICTURES_PER_ROUND = 48
+SOURCE_PICTURES_PER_ROUND = 96
 AT_ONCE = 12  # the Cover Art Archive answers slowly, so waiting, not work, fills a round
 NEXT_ROUND_SECONDS = 5
 IDLE_SECONDS = 15 * 60
@@ -75,6 +76,15 @@ def store_release_covers(
             return True
         return save
 
+    def store_source_picture(album: Mapping[str, object]) -> Callable[[], bool]:
+        shown = next((url for url in album["pictures"]
+                      if url.startswith("https://") and is_good_cover(fetch(url)) and store(url)), "")
+
+        def save() -> bool:
+            catalog.save_source_picture(album["id"], shown)
+            return True
+        return save
+
     def store_shop_picture(link: Mapping[str, object]) -> Callable[[], bool]:
         stored = store(link["url"])
 
@@ -91,7 +101,9 @@ def store_release_covers(
             return not lookup.busy
         return save
 
-    work = [(store_album_picture, album) for album in catalog.pictures_to_store(PICTURES_PER_ROUND)]
+    # A review's own picture is known: its album shows it at once, and its cover when that is found (owner, 2027-01-01).
+    work = [(store_source_picture, album) for album in catalog.source_pictures_to_try(SOURCE_PICTURES_PER_ROUND)]
+    work += [(store_album_picture, album) for album in catalog.pictures_to_store(PICTURES_PER_ROUND)]
     # A lookup takes far longer than a picture: known pictures come first.
     due = met.due(LOOKUPS_PER_ROUND) if len(work) < PICTURES_PER_ROUND else []
     key = str(config.get("ALBUM_HAVEN_ANTHROPIC_API_KEY") or "").strip()

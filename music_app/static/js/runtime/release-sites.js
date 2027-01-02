@@ -11,7 +11,7 @@ const RELEASE_SITE_ERRORS = Object.freeze({
 
 function buildAddReleaseSiteButtonHtml(className = '') {
   return ButtonComponent.renderActionButton({
-    icon: 'add', presentation: 'bare', ariaLabel: 'Add a site', title: 'Add a site', className,
+    icon: 'addSite', presentation: 'tile', ariaLabel: 'Add a site', title: 'Add a site', className,
     attributes: { 'data-add-release-site': '1' },
   });
 }
@@ -163,8 +163,9 @@ async function submitAddReleaseSite(form) {
   const field = form.querySelector('input[name="address"]');
   const submit = form.querySelector('button[type="submit"]');
   const message = form.querySelector('[role="status"]');
-  const say = (text) => { message.textContent = text; message.hidden = false; };
-  if (!field.value.trim()) { say(RELEASE_SITE_ERRORS.invalid_site_address); return; }
+  // Why an address is refused stands in red (owner, 2027-01-01).
+  const say = (text, refused = false) => { message.textContent = text; message.hidden = false; message.classList.toggle('is-refused', refused); };
+  if (!field.value.trim()) { say(RELEASE_SITE_ERRORS.invalid_site_address, true); return; }
   submit.disabled = true;
   say('Reading the site…');
   try {
@@ -173,10 +174,10 @@ async function submitAddReleaseSite(form) {
     if (site.status === 'ok') {
       field.value = '';
       say(`Added: ${site.name}.`);
-    } else say(`Added, but it can't be read: ${String(site.reason || '').replace(/\.$/, '').toLowerCase()}. It is listed in Settings.`);
+    } else say(`Added, but it can't be read: ${String(site.reason || '').replace(/\.$/, '').toLowerCase()}. It is listed in Settings.`, true);
     releaseSitesChanged();
   } catch (error) {
-    if (form.isConnected) say(RELEASE_SITE_ERRORS[error?.message] || 'Album Haven could not add the site.');
+    if (form.isConnected) say(RELEASE_SITE_ERRORS[error?.message] || 'Album Haven could not add the site.', true);
   } finally {
     submit.disabled = false;
   }

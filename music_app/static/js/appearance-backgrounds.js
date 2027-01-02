@@ -495,6 +495,17 @@
       }
       return seekbarModes.get(activeDeviceProfile);
     };
+    // The countdown of upcoming releases is kept on this device. Until something is chosen here, what is stored is what shows.
+    let releaseCountdown = null;
+    const sameCountdown = (left, right) => left.style === right.style && left.position === right.position;
+    const countdownState = () => {
+      if (!releaseCountdown || sameCountdown(releaseCountdown.saved, releaseCountdown.draft)) {
+        const stored = normalizeReleaseCountdown(releaseCountdownStore()?.read?.('releaseCountdown', null));
+        releaseCountdown = { saved: stored, draft: stored };
+      }
+      return releaseCountdown;
+    };
+    const countdownDirty = () => { const { saved: kept, draft: chosen } = countdownState(); return !sameCountdown(kept, chosen); };
     const mayChangeLoopStyle = () => (typeof loopCreateAllowed === 'function' ? loopCreateAllowed() : loopCreateAllowed) === true;
     const syncInputs = (preserveErrors = false) => {
       const next = Object.fromEntries(keys.map(key => [key, draft[key] || defaults[key]]));
@@ -527,6 +538,7 @@
     const getState = () => {
       const comparable = comparableDraftState();
       const dirty = [...seekbarModes.values()].some(mode => mode.draft !== mode.saved)
+        || countdownDirty()
         || effectiveJson(comparable.baseDraft) !== effectiveJson(saved)
         || effectiveJson(persistedDeviceProfiles(comparable.profiles)) !== effectiveJson(persistedDeviceProfiles(savedDeviceProfiles))
         || Object.keys(errors).length > 0;
@@ -540,7 +552,7 @@
         }
       }
       const canSave = (dirty || waveformColorUpdates.length > 0) && !busy() && !Object.keys(errors).length;
-      return { canEdit: !editBlocked(), seekbarMode: seekbarState().draft, saved: copy(saved), draft: copy(draft), revision, activeSection, activeDeviceProfile, deviceProfiles: copy(deviceProfiles), playerRecentSets: copy(playerRecentSets), errors: { ...errors }, inputValues: { ...inputValues }, effective,
+      return { canEdit: !editBlocked(), releaseCountdown: { ...countdownState().draft }, seekbarMode: seekbarState().draft, saved: copy(saved), draft: copy(draft), revision, activeSection, activeDeviceProfile, deviceProfiles: copy(deviceProfiles), playerRecentSets: copy(playerRecentSets), errors: { ...errors }, inputValues: { ...inputValues }, effective,
         recentColors: [...recentColors], waveformColorUpdates: [...waveformColorUpdates], loading, saving, dirty, canSave, error, loadFailed, warnings, canChangeLoopStyle: mayChangeLoopStyle(),
         footer: { dirty, canSave, canRetry: dirty && Boolean(error), status: dirty ? 'Unsaved appearance changes' : 'Saved to your account' } };
     };
@@ -854,7 +866,7 @@
       captureActiveDeviceSection(); restoreBaseSection(previousSection);
       activeSection = value; applyActiveDeviceSection(); notify();
     };
-    const cancel = () => { if (loading || saving) return; seekbarModes.forEach(mode => { mode.draft = mode.saved; }); draft = copy(saved); deviceProfiles = copy(savedDeviceProfiles); pendingPlayerSet = null; errors = {}; waveformColorUpdates = []; error = ''; applyActiveDeviceSection(); syncInputs(); notify(); };
+    const cancel = () => { if (loading || saving) return; seekbarModes.forEach(mode => { mode.draft = mode.saved; }); releaseCountdown = null; draft = copy(saved); deviceProfiles = copy(savedDeviceProfiles); pendingPlayerSet = null; errors = {}; waveformColorUpdates = []; error = ''; applyActiveDeviceSection(); syncInputs(); notify(); };
     const reset = () => {
       if (editBlocked()) return;
       draft = isCanonical(draft) ? { ...canonicalEmpty(), player_override: draft.player_override ? { ...draft.player_override } : null, loop_control_style: draft.loop_control_style || 'capsule' } : empty();
@@ -880,6 +892,7 @@
         draft.album_playing_row_animation = 'enabled';
         draft.album_art_quality_alert = 'enabled';
         draft.library_source_indicators = sourceIndicatorDefaults();
+        countdownState().draft = normalizeReleaseCountdown(null);
       } else if (section === 'alerts') {
         draft.alert_family = 'ember';
       }
@@ -930,6 +943,15 @@
           if (ownGeneration !== generation) return false;
           seekbarModes.get(profile).saved = mode;
         }
+        if (countdownDirty()) {
+          const chosen = { ...countdownState().draft };
+          if (!releaseCountdownStore()?.write?.('releaseCountdown', chosen)) {
+            error = 'The countdown could not be saved on this device. Try Save again.';
+            return false;
+          }
+          releaseCountdown = null;
+          window.dispatchEvent(new CustomEvent('album-haven:release-countdown-change', { detail: chosen }));
+        }
         return true;
       } catch (failure) {
         if (ownGeneration === generation) {
@@ -957,7 +979,7 @@
       } finally { if (ownGeneration === generation) { saving = false; applyActiveDeviceSection(); notify(); } }
     };
     const clear = (message = '') => {
-      seekbarModes.clear(); seekbarConfigured = false;
+      seekbarModes.clear(); seekbarConfigured = false; releaseCountdown = null;
       ++generation; saved = isCanonical(saved) ? canonicalEmpty() : empty(); draft = copy(saved); errors = {};
       recentColors = []; waveformColorUpdates = []; playerRecentSets = []; pendingPlayerSet = null; revision = 0;
       error = typeof message === 'string' ? message : ''; loading = false; saving = false; loadFailed = true; syncInputs(); notify();
@@ -969,6 +991,7 @@
         seekbarState();
       },
       setSeekbarMode(mode) { if (busy() || (activeDeviceProfile !== 'tv' && editBlocked())) return; seekbarState().draft = normalizeSeekbarMode(mode); notify(); },
+      setReleaseCountdown(change) { if (busy() || !releaseCountdownStore()?.enabled) return; const state = countdownState(); state.draft = normalizeReleaseCountdown({ ...state.draft, ...change }); notify(); },
       setPlayerStyle, setPlayerStyleColor, restorePlayerSet, setSelectionAccent, setActionButtonOutlines, setInteractionOverrides, setItemOutline, useThemeInteractions, setDeviceProfile, setDeviceSectionMode, setActiveSection, cancel, reset, resetSection, load, save, clear,
       getMainPreview, reconcileLoopCapability, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
   }
@@ -1047,9 +1070,15 @@
     return `<section class="appearance-background-editor appearance-album-page" aria-labelledby="appearance-album-page-title"><div class="appearance-section-heading"><div><h3 id="appearance-album-page-title">Album page</h3><p class="background-intro">Choose the Album Details composition, current-track motion, library source markers, and cover badges.</p></div><span>Draft preview</span></div><div class="appearance-album-page__groups"><section class="appearance-album-page__panel" aria-labelledby="appearance-album-layout-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-album-layout-title">Album Details layout</h4><p class="background-help">Choose how the header, art, and album information are arranged.</p></div></div><div class="appearance-album-layout-grid">${layouts.map(([value, label, description]) => `<button class="appearance-album-layout-card" type="button" data-album-details-layout="${value}" aria-pressed="false"><span class="appearance-album-layout-card__diagram appearance-album-layout-card__diagram--${value}" aria-hidden="true"><i></i><b></b><em></em><u></u></span><strong>${label}</strong><small>${description}</small></button>`).join('')}</div><div class="appearance-album-motion"><div><strong>Currently playing animation</strong><p class="background-help">Use perimeter motion on the active track. Reduced motion keeps a static accent outline.</p></div>${ButtonComponent.renderTextSwitch({ variant: 'compact', label: 'Currently playing animation', attribute: 'data-album-playing-row-animation-switch' })}</div><div class="appearance-album-motion"><strong>Show art quality alert on album details page</strong>${ButtonComponent.renderTextSwitch({ variant: 'compact', label: 'Show art quality alert on album details page', attribute: 'data-album-art-quality-alert-switch' })}</div></div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-album-page__preview-sticky"><div class="appearance-preview-heading"><div><h4>Preview</h4><p class="background-help">The state switch previews behavior; it is not saved.</p></div><div class="appearance-segmented" role="group" aria-label="Album preview state"><button type="button" data-album-preview-state="present" aria-pressed="true">Present</button><button type="button" data-album-preview-state="missing" aria-pressed="false">Missing</button></div></div><div class="appearance-album-preview" data-album-page-live-preview data-layout="classic_bar" data-preview-state="present"><header class="appearance-album-preview__bar"><div class="appearance-album-preview__identity"><strong><span>Transatlantic</span><i>•</i><span>SMPTe - The Roine Stolt Mixes</span><i>•</i><span>2003</span></strong><small><span>2003</span><i>•</i><span>ALBUM</span></small></div><span class="appearance-album-preview__type">ALBUM</span><div class="appearance-album-preview__actions"><button type="button" data-album-preview-file-action aria-label="Edit tags">${previewPencilIcon}</button><button type="button" data-album-preview-file-action aria-label="Open folder">${previewFolderIcon}</button><button type="button" aria-label="Close">${previewCloseIcon}</button></div></header><div class="appearance-album-preview__body"><div class="appearance-album-preview__art" aria-label="Missing album artwork"><span></span>${AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: 'Poor art quality', className: 'album-details-art-quality-alert' })}</div><div class="appearance-album-preview__content"><div class="appearance-album-preview__editorial-copy"><h5>SMPTe - The Roine Stolt Mixes</h5><p>Transatlantic <i>•</i> 2003 <i>•</i> ALBUM</p></div><div data-album-preview-present>${albumPreviewTableMarkup()}</div><div data-album-preview-missing hidden>${previewOnPageAlertMarkup()}</div></div></div></div></div></div></section><section class="appearance-album-page__panel" aria-labelledby="appearance-album-sources-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-album-sources-title">Library sources</h4><p class="background-help">How Hoard and New Arrivals albums are marked in the gallery.</p></div></div>${[['card_colors', 'Color cards by library source'], ['hover_outline_colors', 'Color hover outlines by library source'], ['icons', 'Show library source icons']].map(([field, label]) => `<div class="appearance-album-motion"><strong>${label}</strong>${ButtonComponent.renderTextSwitch({ variant: 'compact', label, attribute: 'data-library-source-indicator', value: field })}</div>`).join('')}</div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-preview-heading"><div><h4>Gallery preview</h4><p class="background-help">Sample cards are shown hovered.</p></div></div><div class="appearance-source-preview" data-library-source-scope data-component-preview-hover data-album-page-sample inert>${albumSourcePreviewMarkup(components)}</div></div></section><section class="appearance-album-page__panel" aria-labelledby="appearance-album-covers-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-album-covers-title">Covers</h4><p class="background-help">A cover downloaded from an online provider keeps that provider's badge.</p></div></div><div class="appearance-album-motion"><strong>Display provider badge for local covers</strong>${ButtonComponent.renderTextSwitch({ variant: 'compact', label: 'Display provider badge for local covers', attribute: 'data-library-source-indicator', value: 'local_cover_badges' })}</div></div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-preview-heading"><div><h4>Cover preview</h4></div></div><div class="appearance-cover-badge-preview" data-cover-badge-preview data-component-preview-hover data-album-page-sample inert>${coverBadgePreviewMarkup(components)}</div></div></section>${releaseCountdownPanelMarkup()}</div><div class="background-request-error" data-background-request-error hidden></div><div class="background-actions"></div></section>`;
   }
   // The countdown a card of an added upcoming album carries on Home (runtime/release-countdown.js). It is a layout
-  // preference of this kind of device, saved the moment it is chosen: Save, Cancel and Reset do not cover it.
+  // preference of this kind of device. Like everything here it shows in the preview at once and is kept by Save
+  // (owner, 2027-01-01).
+  const releaseCountdownStore = () => (typeof window === 'undefined' ? null : window.AlbumHavenDevicePreferences);
   const releaseCountdownStyles = [['o1', 'Original futuristic'], ['f2', 'Dot matrix'], ['f3', 'Rings'], ['c3', 'Parchment'], ['r1', 'Glow tubes'], ['r3', 'Dashboard drums'], ['o3', 'Original retro'], ['n1', 'Neo']];
-  const releaseCountdownPositions = [['under', 'Under the cover'], ['bottom', 'Bottom of the card'], ['over', 'Over the cover']];
+  const releaseCountdownPositions = [
+    ['under', 'Under the cover', 'Between the cover and the album’s name.'],
+    ['bottom', 'Bottom of the card', 'Below the album’s name and details.'],
+    ['over', 'Over the cover', 'Across the lower part of the cover.'],
+  ];
   function normalizeReleaseCountdown(value) {
     const choice = value && typeof value === 'object' ? value : {};
     return {
@@ -1058,8 +1087,9 @@
     };
   }
   function releaseCountdownPanelMarkup() {
-    const group = (label, attribute, options) => `<div class="appearance-album-motion appearance-release-countdown__choice"><strong>${label}</strong><div class="appearance-segmented" role="group" aria-label="${label}">${options.map(([value, name]) => `<button type="button" ${attribute}="${value}" aria-pressed="false">${name}</button>`).join('')}</div></div>`;
-    return `<section class="appearance-album-page__panel appearance-release-countdown" aria-labelledby="appearance-release-countdown-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-release-countdown-title">Upcoming release countdown</h4><p class="background-help">An upcoming album you added to your library counts down on its card on Home. Saved as soon as you choose.</p></div></div>${group('Countdown style', 'data-release-countdown-style', releaseCountdownStyles)}${group('Countdown position', 'data-release-countdown-position', releaseCountdownPositions)}</div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-preview-heading"><div><h4>Countdown preview</h4></div></div><div class="appearance-release-countdown__preview rc-under" data-release-countdown-preview aria-hidden="true"></div></div></section>`;
+    const positions = releaseCountdownPositions.map(([value, label, description]) => `<button class="appearance-album-layout-card" type="button" data-release-countdown-position="${value}" aria-pressed="false"><span class="appearance-album-layout-card__diagram appearance-album-layout-card__diagram--countdown-${value}" aria-hidden="true"><i></i><b></b><em></em><u></u></span><strong>${label}</strong><small>${description}</small></button>`).join('');
+    const style = ButtonComponent.renderButton({ label: 'Dashboard drums', icon: 'calendar', className: 'appearance-release-countdown__style', attributes: { 'data-release-countdown-style': '', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'Countdown style' } });
+    return `<section class="appearance-album-page__panel appearance-release-countdown" aria-labelledby="appearance-release-countdown-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-release-countdown-title">Upcoming release countdown</h4><p class="background-help">An upcoming album you added to your library counts down on its card.</p></div></div><div class="appearance-release-countdown__row"><strong>Countdown style</strong>${style}</div><strong class="appearance-release-countdown__label">Countdown position</strong><div class="appearance-album-layout-grid" role="group" aria-label="Countdown position">${positions}</div></div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-preview-heading"><div><h4>Countdown preview</h4></div></div><div class="appearance-source-preview appearance-release-countdown__preview" data-release-countdown-preview data-album-page-sample aria-hidden="true"></div></div></section>`;
   }
   const defaultSelectionAccent = { enabled: true, color: '#34CA78' };
   const mutedInteractionColors = ['#35506B', '#526B8B', '#4F665D', '#737548', '#785568', '#855F4F', '#666B72'];
@@ -1469,7 +1499,7 @@
         editor.querySelectorAll('[data-album-preview-file-action]').forEach(button => { button.disabled = disabled || previewState === 'missing'; });
         preview.setAttribute('data-album-playing-row-animation', state.draft.album_playing_row_animation || 'enabled');
         preview.setAttribute('data-album-art-quality-alert', state.draft.album_art_quality_alert || 'enabled');
-        syncReleaseCountdown();
+        syncReleaseCountdown(state.releaseCountdown);
         syncAppearanceAlert(editor.querySelector('[data-background-request-error]'), state.error);
         const findFooter = selector => footerHost.querySelector(selector);
         findFooter('[data-background-reset]').disabled = !state.canEdit;
@@ -1479,35 +1509,38 @@
         findFooter('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
       };
       let shownReleaseCountdown = '';
-      const syncReleaseCountdown = () => {
-        const preferences = window.AlbumHavenDevicePreferences;
-        const choice = normalizeReleaseCountdown(preferences?.read?.('releaseCountdown', null));
-        for (const field of ['style', 'position']) {
-          editor.querySelectorAll(`[data-release-countdown-${field}]`).forEach(button => {
-            button.setAttribute('aria-pressed', String(button.getAttribute(`data-release-countdown-${field}`) === choice[field]));
-            if (!preferences?.enabled) button.disabled = true;
-          });
-        }
+      const syncReleaseCountdown = choice => {
+        const enabled = releaseCountdownStore()?.enabled === true;
+        const style = editor.querySelector('[data-release-countdown-style]');
+        style.querySelector('.ui-button__content').textContent = releaseCountdownStyles.find(([key]) => key === choice.style)[1];
+        if (!enabled) style.disabled = true;
+        editor.querySelectorAll('[data-release-countdown-position]').forEach(button => {
+          button.setAttribute('aria-pressed', String(button.getAttribute('data-release-countdown-position') === choice.position));
+          if (!enabled) button.disabled = true;
+        });
         const preview = editor.querySelector('[data-release-countdown-preview]');
-        if (!preview || shownReleaseCountdown === choice.style || typeof window.buildReleaseCountdownHtml !== 'function') return;
-        shownReleaseCountdown = choice.style;
-        // Twelve days, seven hours and a few minutes ahead, so every unit shows a figure.
-        preview.innerHTML = window.buildReleaseCountdownHtml(choice.style, Date.now() + ((12 * 24 + 7) * 60 + 42) * 60000);
+        const shown = `${choice.style}|${choice.position}`;
+        if (shownReleaseCountdown === shown || typeof window.withReleaseCountdown !== 'function') return;
+        shownReleaseCountdown = shown;
+        // A real card, twelve days, seven hours and a few minutes before its album is out, so every unit shows a figure.
+        const card = window.buildGalleryCardHtml({
+          identity: 'appearance-sample-countdown', title: 'Bloody Tourists', artist: '10cc', year: '1978', trackCount: 12, lengthDisplay: '52m 10s', displayMode: 'cards', sourceCategories: [],
+          artboxHtml: window.buildAlbumArtboxHtml({ state: 'ready', label: 'Album cover for Bloody Tourists', coverHtml: sampleCoverHtml('#24344d', '#b0653f') }),
+        });
+        preview.innerHTML = window.withReleaseCountdown(card, Date.now() + ((12 * 24 + 7) * 60 + 42) * 60000, choice);
         window.drawReleaseCountdowns?.(preview);
       };
       editor.addEventListener('click', event => {
         const button = event.target.closest('button'); if (!button || button.disabled) return;
-        const countdownField = ['style', 'position'].find(field => button.hasAttribute(`data-release-countdown-${field}`));
-        if (countdownField) {
-          const preferences = window.AlbumHavenDevicePreferences;
-          const choice = normalizeReleaseCountdown(preferences?.read?.('releaseCountdown', null));
-          choice[countdownField] = button.getAttribute(`data-release-countdown-${countdownField}`);
-          if (preferences?.write?.('releaseCountdown', choice)) {
-            syncReleaseCountdown();
-            window.dispatchEvent(new CustomEvent('album-haven:release-countdown-change', { detail: choice }));
-          }
+        if (button.hasAttribute('data-release-countdown-style')) {
+          window.openUtilityChoiceDropdown(button, {
+            matchTriggerWidth: true, label: 'Countdown style', selected: controller.getState().releaseCountdown.style,
+            formats: releaseCountdownStyles.map(([value, label]) => ({ value, label })),
+            onSelect: style => controller.setReleaseCountdown({ style }),
+          });
           return;
         }
+        if (button.hasAttribute('data-release-countdown-position')) { controller.setReleaseCountdown({ position: button.getAttribute('data-release-countdown-position') }); return; }
         if (button.hasAttribute('data-album-details-layout')) controller.setAlbumDetailsLayout(button.getAttribute('data-album-details-layout'));
         else if (button.hasAttribute('data-album-playing-row-animation-switch')) controller.setAlbumPlayingRowAnimation(button.getAttribute('aria-pressed') === 'true' ? 'disabled' : 'enabled');
         else if (button.hasAttribute('data-album-art-quality-alert-switch')) controller.setAlbumArtQualityAlert(button.getAttribute('aria-pressed') === 'true' ? 'disabled' : 'enabled');

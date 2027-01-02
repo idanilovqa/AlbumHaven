@@ -71646,6 +71646,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: the release countdown shows in its preview at once, and only Save keeps it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-release-countdown-through-save"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/libraryStatusPage.spec.js",
     "case": "gallery resize and search updates preserve the Library Status bar",
     "profile": null,
@@ -77106,51 +77121,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/homeHeader.spec.js",
-    "case": "Shop editions keeps its sort and filters in the header, small and beside each other, at 1660 px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "home-header-shop-controls"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/homeHeader.spec.js",
-    "case": "Shop editions keeps its sort and filters in the header, small and beside each other, at 1100 px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "home-header-shop-controls"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/homeHeader.spec.js",
-    "case": "Shop editions keeps its sort and filters in the header, small and beside each other, at 390 px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "home-header-shop-controls"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/homeHeader.spec.js",
     "case": "a Recent card shows its length in hours from one hour on, and its plays under a separator",
     "profile": null,
     "setupScope": "suite",
@@ -77211,21 +77181,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/homeHeader.spec.js",
-    "case": "every dropdown opens under its own field at 1660 px, and closes with its tab",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "home-header-dropdown-place"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/homeHeader.spec.js",
     "case": "Shop editions has a search that stays in view at 1660 px",
     "profile": null,
     "setupScope": "suite",
@@ -77234,21 +77189,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "home-shop-search"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/homeHeader.spec.js",
-    "case": "every dropdown opens under its own field at 390 px, and closes with its tab",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "home-header-dropdown-place"
     ],
     "ownerApproval": "approved"
   },
@@ -77279,6 +77219,126 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "home-shop-album-page"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions keeps its filters and order in the header on one line, without their words where they do not fit, at 1660 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-shop-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions keeps its filters and order in the header on one line, without their words where they do not fit, at 1100 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-shop-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions keeps its filters and order in the header on one line, without their words where they do not fit, at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-shop-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "every dropdown opens under its own trigger at 1660 px, and closes with its tab",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-dropdown-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "every dropdown opens under its own trigger at 390 px, and closes with its tab",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-dropdown-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Recent is sorted by a button beside its period, searched in the header and counted under the name at 1660 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-recent-order"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Recent is sorted by a button beside its period, searched in the header and counted under the name at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-recent-order"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "a site switched off in Settings is no longer the chosen filter",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-review-site-reset"
     ],
     "ownerApproval": "approved"
   },
@@ -84298,6 +84358,51 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "Log History connected filter visibly outlines only the funnel and keeps its icon stationary"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search opens the library's artist although loose tracks and collections answer first, from Home",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search opens the library's artist although loose tracks and collections answer first, from a collection",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchOpensMainArtist.spec.js",
+    "case": "a search opens the library's artist although loose tracks and collections answer first, from its own address",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-opens-main-library-artist"
     ],
     "ownerApproval": "approved"
   },

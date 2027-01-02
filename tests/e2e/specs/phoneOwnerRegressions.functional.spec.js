@@ -57,7 +57,7 @@ test.describe('phone owner regressions', () => {
         expect(state.recentPanel.present, `Recent list at ${at} ms`).toBe(true);
         expect(state.topLists.present, `Top lists at ${at} ms`).toBe(false);
       }
-      await expect(mobileLayout.homePeriod).toHaveValue('Last 7 days');
+      await expect(mobileLayout.homePeriod).toHaveText('Last 7 days');
       await expect(mobileLayout.homePanel).toBeVisible();
       await expect(mobileLayout.home.getByText(/Top (tracks|albums|artists)|Nothing to show yet/i)).toHaveCount(0);
     });

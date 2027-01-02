@@ -1,10 +1,19 @@
 /* Home's sections (mobile-home.js owns the page): Recent, New releases, Upcoming releases, Reviews and Shop editions.
    Each section asks the server when it is first shown; a filter or period change asks for that section alone. */
 const HOME_RECENT_PERIODS = Object.freeze([['week', 'Last 7 days'], ['month', 'Last month'], ['half_year', 'Last 6 months'], ['year', 'Last year']]);
-// Recent's orders (owner, 2027-01-01): the album played most stands first until another is chosen.
-const HOME_RECENT_ORDERS = Object.freeze([['plays', 'Most played'], ['last', 'Last played'], ['time', 'Time spent'], ['artist', 'Artist'], ['year', 'Album year']]);
-const HOME_SHOP_SORTS = Object.freeze([['date', 'Release date'], ['artist', 'Artist'], ['shop', 'Shop']]);
-const HOME_SHOP_FORMATS = Object.freeze([['all', 'All', null], ['vinyl', 'Vinyl', /LP|vinyl/i], ['cd', 'CD', /CD/i], ['video', 'Blu-ray & DVD', /Blu-?ray|DVD/i]]);
+// The orders of Recent, Reviews and Shop editions; each can be turned round (owner, 2027-01-01).
+const HOME_RECENT_ORDERS = Object.freeze([
+  { key: 'plays', label: 'Plays', icon: 'plays', turns: ['most first', 'fewest first'] },
+  { key: 'last', label: 'Last played', icon: 'clock', turns: ['latest first', 'longest ago first'] },
+  { key: 'time', label: 'Time spent', icon: 'hourglass', turns: ['most first', 'least first'] },
+  { key: 'artist', label: 'Artist', icon: 'person', turns: ['A to Z', 'Z to A'] },
+  { key: 'year', label: 'Album year', icon: 'calendar', turns: ['newest first', 'oldest first'] }]);
+const HOME_SHOP_SORTS = Object.freeze([
+  { key: 'date', label: 'Release date', icon: 'calendar', turns: ['coming soonest first', 'oldest first'] },
+  { key: 'artist', label: 'Artist', icon: 'person', turns: ['A to Z', 'Z to A'] },
+  { key: 'shop', label: 'Shop', icon: 'shop', turns: ['A to Z', 'Z to A'] }]);
+const HOME_SHOP_FORMATS = Object.freeze([['all', 'All formats', null], ['vinyl', 'Vinyl', /LP|vinyl/i], ['cd', 'CD', /CD/i], ['video', 'Blu-ray & DVD', /Blu-?ray|DVD/i]]);
+const HOME_SHOP_AVAILABILITY = Object.freeze([['all', 'Any availability'], ['preorder', 'Pre-order'], ['out', 'Out now']]);
 const HOME_SHOP_VISIBLE_EDITIONS = 5;
 const HOME_RELEASE_LONG_PRESS_MS = 500;
 const HOME_RELEASE_LONG_PRESS_MOVE_PX = 12;
@@ -15,11 +24,11 @@ const homeReleasesState = {
   bound: false,
   shown: false,
   section: 'recent',
-  recent: { period: 'week', order: 'plays', query: '', albums: null, playsFrom: '', status: 'idle', request: 0 },
+  recent: { period: 'week', order: 'plays', turned: false, query: '', albums: null, playsFrom: '', status: 'idle', request: 0 },
   new: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   upcoming: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
-  shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
-  reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', sites: [], years: [] },
+  shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', turned: false, format: 'all', availability: 'all', expanded: new Set() },
+  reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', turned: false, sites: [], years: [] },
   recentMenuRequest: 0,
   longPress: null,
   swallowClickId: '',
@@ -43,53 +52,38 @@ function homeSectionTabs() {
   return tabs;
 }
 
-// The shared small dropdown: a readonly combobox whose menu (index.html) opens through openGalleryMainSurface.
-// Each says by its drawing what it changes: the time looked back over, the order, the site, the year.
-const HOME_DROPDOWN_ICONS = Object.freeze({
-  period: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.6"/>',
-  sort: '<path d="M2.5 4h7M2.5 8h5M2.5 12h3M12 4v8.5m-2.2-2.2L12 12.5l2.2-2.2"/>',
-  site: '<path d="M2.5 3h9v10h-9zM11.5 6h2v5.5a1.5 1.5 0 0 1-3 0M4.7 5.7h4.6M4.7 8h4.6M4.7 10.3h2.6"/>',
-  year: '<path d="M2.5 4h11v9h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
-});
-function buildHomeDropdownHtml({ id, menuId, label, value, icon }) {
-  return `<div class="ui-dropdown-control ui-dropdown-control--small ui-dropdown-control--pictured home-section-dropdown"><svg class="ui-dropdown-control__picture" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${HOME_DROPDOWN_ICONS[icon]}</svg><input id="${escapeHtml(id)}" type="text" value="${escapeHtml(value)}" readonly role="combobox" aria-label="${escapeHtml(label)}" aria-haspopup="menu" aria-controls="${escapeHtml(menuId)}" aria-expanded="false" autocomplete="off" data-home-dropdown="${escapeHtml(menuId)}"></div>`;
+// A dropdown of Home's header (extended-dropdown.js): the section and the field it sets, and how the section follows.
+function defineHomeDropdown(name, { section, field, options, load, ...drawn }) {
+  const sectionState = () => homeReleasesState[section];
+  const follow = () => { fitHomeControls(); void load(); };
+  defineExtendedDropdown(name, {
+    ...drawn,
+    options: () => options().map(option => (Array.isArray(option) ? { key: option[0], label: option[1] } : option)),
+    value: () => sectionState()[field],
+    turned: () => sectionState().turned === true,
+    choose(key) { Object.assign(sectionState(), { [field]: key }, drawn.orders ? { turned: false } : {}); refreshExtendedDropdown(name); follow(); },
+    turn() { sectionState().turned = !sectionState().turned; refreshExtendedDropdown(name); follow(); },
+  });
 }
-
-function homeChoiceLabel(choices, key) {
-  return (choices.find(([value]) => value === key) || choices[0])[1];
+function buildHomeDropdownsHtml(...names) {
+  if (!homeReleasesState.dropdownsDefined) defineHomeDropdowns();
+  return names.map(buildExtendedDropdownHtml).join('');
 }
-
-// The orders of Recent and Reviews. The header has one small button for each: the sort lines and, in gold, the sign of
-// the order in use (owner, 2027-01-01: the order must be seen without its words filling the bar).
-const HOME_ORDERS = Object.freeze({
-  recent: { menuId: 'home-recent-order-menu', field: 'order', label: 'Sort albums', orders: () => HOME_RECENT_ORDERS, load: () => loadHomeRecent() },
-  reviews: { menuId: 'home-review-sort-menu', field: 'sort', label: 'Sort reviews', orders: () => HOME_REVIEW_SORTS, load: () => loadHomeReviews() },
-});
-const HOME_ORDER_SIGNS = Object.freeze({
-  plays: '<path d="M3 13V9M8 13V3M13 13V6"/>',
-  last: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
-  time: '<path d="M4 2.5h8M4 13.5h8M5 2.5c0 3 6 3.5 6 5.5s-6 2.5-6 5.5M11 2.5c0 3-6 3.5-6 5.5s6 2.5 6 5.5"/>',
-  artist: '<circle cx="8" cy="5.3" r="2.6"/><path d="M3 13.5c.6-3 2.5-4.3 5-4.3s4.4 1.3 5 4.3"/>',
-  year: '<path d="M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
-  newest: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.5"/>',
-  rating: '<path d="m8 2.2 1.75 3.65 4 .55-2.9 2.8.7 4L8 11.3l-3.55 1.9.7-4L2.25 6.4l4-.55z"/>',
-});
-function buildHomeOrderSignHtml(order) {
-  return `<svg class="home-order-sign" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${HOME_ORDER_SIGNS[order]}</svg>`;
-}
-function buildHomeOrderButtonHtml(section) {
-  const { field, label, menuId, orders } = HOME_ORDERS[section];
-  const order = homeReleasesState[section][field];
-  const named = `${label}: ${homeChoiceLabel(orders(), order)}`;
-  return ButtonComponent.renderActionButton({
-    icon: 'sort', ariaLabel: named, title: named, className: 'gallery-action-button home-order-button',
-    attributes: { 'data-home-order-button': section, 'aria-haspopup': 'menu', 'aria-controls': menuId, 'aria-expanded': 'false' },
-  }).replace(/<\/button>\s*$/, `${buildHomeOrderSignHtml(order)}</button>`);
+function defineHomeDropdowns() {
+  homeReleasesState.dropdownsDefined = true;
+  defineHomeDropdown('home-recent-order', { section: 'recent', field: 'order', label: 'Sort albums', orders: true, options: () => HOME_RECENT_ORDERS, load: () => loadHomeRecent() });
+  defineHomeDropdown('home-recent-period', { section: 'recent', field: 'period', label: 'Recent period', icon: 'clock', options: () => HOME_RECENT_PERIODS, load: () => loadHomeRecent() });
+  defineHomeDropdown('home-shop-format', { section: 'shops', field: 'format', label: 'Format', icon: 'disc', options: () => HOME_SHOP_FORMATS, load: () => renderHomeShops() });
+  defineHomeDropdown('home-shop-availability', { section: 'shops', field: 'availability', label: 'Availability', icon: 'parcel', options: () => HOME_SHOP_AVAILABILITY, load: () => renderHomeShops() });
+  defineHomeDropdown('home-shop-order', { section: 'shops', field: 'sort', label: 'Sort shop editions', orders: true, options: () => HOME_SHOP_SORTS, load: () => renderHomeShops() });
+  defineHomeDropdown('home-review-site', { section: 'reviews', field: 'site', label: 'Review site', icon: 'paper', options: () => homeReviewSiteChoices(), load: () => loadHomeReviews() });
+  defineHomeDropdown('home-review-year', { section: 'reviews', field: 'year', label: 'Review year', icon: 'calendar', options: () => homeReviewYearChoices(), load: () => loadHomeReviews() });
+  defineHomeDropdown('home-review-order', { section: 'reviews', field: 'sort', label: 'Sort reviews', orders: true, options: () => HOME_REVIEW_SORTS, load: () => loadHomeReviews() });
 }
 
 // Recent's order and period, in Home's header (mobile-home.js), its list, and the panels of the release sections.
 function buildHomeRecentPeriodHtml() {
-  return `<span data-home-order-slot="recent">${buildHomeOrderButtonHtml('recent')}</span>` + buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', icon: 'period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
+  return buildHomeDropdownsHtml('home-recent-order', 'home-recent-period');
 }
 function buildHomeRecentListHtml() {
   return '<div class="home-section-body" data-home-recent-list></div>';
@@ -169,7 +163,7 @@ async function loadHomeRecent() {
   recent.status = 'loading';
   if (!recent.albums) renderHomeRecent();
   try {
-    const asked = new URLSearchParams({ period: recent.period, order: recent.order });
+    const asked = new URLSearchParams({ period: recent.period, order: recent.order, ...(recent.turned ? { turned: '1' } : {}) });
     if (recent.query) asked.set('q', recent.query);
     const payload = await fetchHomeJson(`/home/recent-albums?${asked}`);
     if (request !== recent.request) return;
@@ -479,19 +473,19 @@ function homeReleaseShelfHtml(albumKey) {
   const id = Number(HOME_RELEASE_KEY.exec(String(albumKey || ''))?.[1]);
   const inLibrary = homeReleasesState.inLibrary.get(id);
   if (inLibrary !== true && (inLibrary !== false || !homeReleasesAllowed('add'))) return '';
-  return ButtonComponent.renderShelf({ inLibrary, attributes: { 'data-home-release-shelf': String(id) } });
+  return ButtonComponent.renderShelf({ inLibrary, removable: homeReleasesAllowed('remove'), attributes: { 'data-home-release-shelf': String(id) } });
 }
-async function addHomeReleaseFromShelf(button) {
+// A press puts the album on the shelf, and the next one takes it off again (owner, 2027-01-01).
+async function toggleHomeReleaseOnShelf(button) {
   const id = Number(button.dataset.homeReleaseShelf);
-  if (homeReleasesState.inLibrary.get(id) === true) return;
-  homeReleasesState.inLibrary.set(id, true);
-  button.classList.add('is-in');
-  if (await setHomeReleaseInLibrary(id, true)) {
-    button.title = 'In your library';
-    button.setAttribute('aria-label', 'In your library');
-    return;
-  }
-  button.classList.remove('is-in');
+  const add = homeReleasesState.inLibrary.get(id) !== true;
+  if (button.getAttribute('aria-busy') === 'true' || !homeReleasesAllowed(add ? 'add' : 'remove')) return;
+  const show = inLibrary => ButtonComponent.markShelf(button, { inLibrary, removable: homeReleasesAllowed('remove') });
+  button.setAttribute('aria-busy', 'true');
+  homeReleasesState.inLibrary.set(id, add);
+  show(add);
+  show(await setHomeReleaseInLibrary(id, add) ? add : !add);
+  button.removeAttribute('aria-busy');
 }
 async function setHomeReleaseInLibrary(id, add) {
   try {
@@ -527,6 +521,8 @@ function clearHomeReleaseLongPress() {
 
 // A member added, removed or switched a site (release-sites.js): Reviews and Shop editions follow their sites.
 function refreshHomeAfterSiteChange() {
+  // The next album opened asks for its reviews again: another site may be among them now.
+  albumDetailsReviews.key = '';
   for (const section of ['reviews', 'shops']) {
     homeReleasesState[section].status = 'idle';
     if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
@@ -557,7 +553,7 @@ function homeShopToday() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 // The albums the filters keep, each with the editions the format filter keeps, in the chosen order.
-function selectHomeShopAlbums(albums, { sort, format, availability }, today = homeShopToday()) {
+function selectHomeShopAlbums(albums, { sort, turned, format, availability }, today = homeShopToday()) {
   const pattern = (HOME_SHOP_FORMATS.find(([key]) => key === format) || HOME_SHOP_FORMATS[0])[2];
   const upcoming = album => String(album.date || '') > today;
   const kept = (Array.isArray(albums) ? albums : []).map(album => ({
@@ -572,13 +568,13 @@ function selectHomeShopAlbums(albums, { sort, format, availability }, today = ho
     const order = String(left.date || '').localeCompare(String(right.date || ''));
     return (leftUpcoming ? order : -order) || homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist));
   };
-  if (sort === 'artist') {
-    return kept.sort((left, right) => homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist)) || byDate(left, right));
-  }
-  return kept.sort(byDate);
+  const order = sort === 'artist' ? (left, right) => homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist)) || byDate(left, right) : byDate;
+  kept.sort(order);
+  // Under Shop it is the shops that are turned round (groupHomeShopAlbums).
+  return turned && sort !== 'shop' ? kept.reverse() : kept;
 }
 // Under Shop, an album is listed once under every shop that sells one of its editions, with those editions only.
-function groupHomeShopAlbums(albums) {
+function groupHomeShopAlbums(albums, turned = false) {
   const groups = new Map();
   for (const album of albums) {
     for (const edition of album.editions) {
@@ -592,7 +588,7 @@ function groupHomeShopAlbums(albums) {
       }
     }
   }
-  return [...groups].sort(([left], [right]) => homeShopSortName(left).localeCompare(homeShopSortName(right)))
+  return [...groups].sort(([left], [right]) => homeShopSortName(left).localeCompare(homeShopSortName(right)) * (turned ? -1 : 1))
     .map(([shop, listed]) => ({ shop, albums: [...listed.values()] }));
 }
 function buildHomeShopAlbumHtml(album, scope = '') {
@@ -626,19 +622,7 @@ function buildHomeSectionControlsHtml() {
   return Object.entries(controls).filter(([section]) => tabs.includes(section)).map(([section, build]) => `<div class="home-section-controls" data-home-controls="${section}"${section === homeReleasesState.section ? '' : ' hidden'}>${build()}</div>`).join('');
 }
 function buildHomeShopControlsHtml() {
-  const { shops } = homeReleasesState;
-  const pill = (label, selected, name, value) => buildHomeFilterPillHtml(label, selected, { [name]: value });
-  return `${buildHomeSearchHtml('shops', 'Search shop editions')}${buildHomeDropdownHtml({ id: 'home-shop-sort', menuId: 'home-shop-sort-menu', label: 'Sort shop editions', icon: 'sort', value: homeChoiceLabel(HOME_SHOP_SORTS, shops.sort) })}<div class="home-shop-controls__filters" role="group" aria-label="Format">${HOME_SHOP_FORMATS.map(([key, label]) => pill(label, shops.format === key, 'home-shop-format', key)).join('')}</div><div class="home-shop-controls__filters" role="group" aria-label="Availability">${pill('Pre-order', shops.availability === 'preorder', 'home-shop-availability', 'preorder')}${pill('Out now', shops.availability === 'out', 'home-shop-availability', 'out')}</div>`;
-}
-// A changed sort or filter: its control shows it, and the list follows.
-function refreshHomeShops() {
-  const controls = homeReleasesState.host?.querySelector('[data-home-controls="shops"]');
-  if (controls) {
-    const { scrollLeft } = controls;
-    controls.innerHTML = buildHomeShopControlsHtml();
-    controls.scrollLeft = scrollLeft;
-  }
-  renderHomeShops();
+  return buildHomeSearchHtml('shops', 'Search shop editions') + buildHomeDropdownsHtml('home-shop-format', 'home-shop-availability', 'home-shop-order');
 }
 function renderHomeShops() {
   const panel = homeReleasesState.host?.querySelector('[data-home-section="shops"]');
@@ -653,7 +637,7 @@ function renderHomeShops() {
   let body;
   if (!albums.length) body = buildHomeStatusHtml('empty', shops.albums.length ? 'No editions match.' : 'No shop editions yet.');
   else if (shops.sort === 'shop') {
-    body = groupHomeShopAlbums(albums).map(group => `<section class="home-shop-group"><div class="gallery-divider"><span>${escapeHtml(group.shop)}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(group.albums.length, 'album'))}</span></div>${group.albums.map(album => buildHomeShopAlbumHtml(album, group.shop)).join('')}</section>`).join('');
+    body = groupHomeShopAlbums(albums, shops.turned).map(group => `<section class="home-shop-group"><div class="gallery-divider"><span>${escapeHtml(group.shop)}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(group.albums.length, 'album'))}</span></div>${group.albums.map(album => buildHomeShopAlbumHtml(album, group.shop)).join('')}</section>`).join('');
   } else body = albums.map(album => buildHomeShopAlbumHtml(album)).join('');
   panel.innerHTML = `<div class="home-shop-list">${body}</div>`;
 }
@@ -682,9 +666,7 @@ function homeSectionLoaded(section) {
 }
 function showHomeSection(section) {
   if (!homeSectionTabs().some(tab => tab.key === section)) return;
-  const surfaces = typeof galleryMainSurfaceController === 'undefined' ? null : galleryMainSurfaceController;
-  const open = surfaces?.current?.()?.key;
-  if (HOME_DROPDOWNS[open] || Object.values(HOME_ORDERS).some(({ menuId }) => menuId === open)) closeGalleryMainSurface(false);
+  closeExtendedDropdown();
   homeReleasesState.section = section;
   homeReleasesState.host?.querySelectorAll('[data-home-controls]').forEach((controls) => { controls.hidden = controls.dataset.homeControls !== section; });
   keepHomeSearchInView();
@@ -701,6 +683,7 @@ function keepHomeSearchInView() {
   const bar = homeReleasesState.host?.querySelector('[data-gallery-bar-instance="gallery"]');
   const controls = bar?.querySelector('.home-section-controls:not([hidden])');
   if (!bar) return;
+  fitHomeControls();
   // The header takes its final rows after the section is shown, and others with the window's width.
   if (!bar.homeSearchObserver && typeof ResizeObserver === 'function') {
     bar.homeSearchObserver = new ResizeObserver(keepHomeSearchInView);
@@ -709,82 +692,49 @@ function keepHomeSearchInView() {
   bar.classList.toggle('home-bar-stays', Boolean(controls));
   if (controls) bar.style.setProperty('--home-bar-gone', `${Math.round(bar.getBoundingClientRect().top - controls.getBoundingClientRect().top) + 6}px`);
 }
-// Each of Home's dropdowns by its menu (index.html): its choices, and the section and field a choice sets.
-const HOME_DROPDOWNS = Object.freeze({
-  'home-recent-period-menu': { choices: () => HOME_RECENT_PERIODS, section: 'recent', field: 'period', load: () => loadHomeRecent() },
-  'home-shop-sort-menu': { choices: () => HOME_SHOP_SORTS, section: 'shops', field: 'sort', load: () => renderHomeShops() },
-  'home-review-site-menu': { choices: () => homeReviewSiteChoices(), section: 'reviews', field: 'site', load: () => loadHomeReviews() },
-  'home-review-year-menu': { choices: () => homeReviewYearChoices(), section: 'reviews', field: 'year', load: () => loadHomeReviews() },
-});
-function openHomeDropdown(input) {
-  const menu = document.getElementById(input.dataset.homeDropdown);
-  const dropdown = HOME_DROPDOWNS[menu?.id];
-  if (!dropdown) return;
-  const choices = dropdown.choices();
-  const selected = homeReleasesState[dropdown.section][dropdown.field];
-  menu.classList.add('home-dropdown-menu');
-  menu.innerHTML = choices.map(([key, label]) => ButtonComponent.renderButton({
-    label, className: 'gallery-menu-action', attributes: { 'data-home-dropdown-choice': key, 'aria-pressed': String(key === selected) },
-  })).join('');
-  // Under its own field and as wide: 'left' would be the gallery's left edge, not the field's.
-  menu.style.width = `${Math.round(input.getBoundingClientRect().width)}px`;
-  openGalleryMainSurface(menu.id, input, menu, 'right');
-}
-// The sort menu of an album top: a tick at the order in use, and each order's sign.
-function openHomeOrders(button) {
-  const { menuId, field, orders } = HOME_ORDERS[button.dataset.homeOrderButton];
-  const menu = document.getElementById(menuId);
-  menu.classList.add('home-order-menu');
-  menu.innerHTML = orders().map(([key, label]) => {
-    const selected = key === homeReleasesState[button.dataset.homeOrderButton][field];
-    return `<button class="utility-problem-filter-option${selected ? ' is-selected' : ''}" type="button" role="menuitemradio" aria-checked="${selected}" data-home-order="${key}"><span class="utility-problem-filter-check" aria-hidden="true">${selected ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}</span>${buildHomeOrderSignHtml(key)}<span class="utility-problem-filter-label">${label}</span></button>`;
-  }).join('');
-  openGalleryMainSurface(menuId, button, menu);
-}
-function chooseHomeOrder(choice) {
-  const menuId = choice.closest('.gallery-anchored-menu')?.id;
-  const [section, { field, load } = {}] = Object.entries(HOME_ORDERS).find(([, orders]) => orders.menuId === menuId) || [];
-  closeGalleryMainSurface(true);
-  if (!section || homeReleasesState[section][field] === choice.dataset.homeOrder) return;
-  homeReleasesState[section][field] = choice.dataset.homeOrder;
-  const slot = homeReleasesState.host?.querySelector(`[data-home-order-slot="${section}"]`);
-  if (slot) slot.innerHTML = buildHomeOrderButtonHtml(section);
-  void load();
-}
-function chooseHomeDropdown(choice) {
-  const menu = choice.closest('.gallery-anchored-menu');
-  const key = choice.dataset.homeDropdownChoice;
-  closeGalleryMainSurface(true);
-  const dropdown = HOME_DROPDOWNS[menu?.id];
-  const sectionState = dropdown && homeReleasesState[dropdown.section];
-  if (!sectionState || sectionState[dropdown.field] === key || !dropdown.choices().some(([value]) => value === key)) return;
-  sectionState[dropdown.field] = key;
-  const input = homeReleasesState.host?.querySelector(`[data-home-dropdown="${menu.id}"]`);
-  if (input) input.value = homeChoiceLabel(dropdown.choices(), key);
-  void dropdown.load();
+// The section's controls stand beside the tabs. Too narrow, they give up their words one by one before the tabs are cut;
+// where that is not enough, and on a phone, they take a row of their own. An empty search counts as open on web, so
+// opening it moves nothing; beside dropdowns without words it opens less wide (is-tight).
+const HOME_SEARCH_WIDTH = 210;
+const HOME_TIGHT_SEARCH_WIDTH = 150;
+function fitHomeControls() {
+  const bar = homeReleasesState.host?.querySelector('[data-gallery-bar-instance="gallery"]');
+  const tabs = bar?.querySelector('.gallery-bar__home-tabs > .in-page-tabs');
+  if (!tabs) return;
+  const controls = bar.querySelector('.home-section-controls:not([hidden])');
+  const phone = usesMobilePageLayout();
+  const dropdowns = [...(controls?.querySelectorAll('.extended-dropdown') || [])];
+  const beside = homeReleasesState.section === 'recent' ? [...bar.querySelectorAll('.gallery-bar__home-period .extended-dropdown')] : [];
+  const tighten = tight => controls?.classList.toggle('is-tight', tight);
+  const spare = () => {
+    const search = controls?.querySelector('.home-section-search')?.offsetWidth;
+    return search ? Math.max(0, (controls.classList.contains('is-tight') ? HOME_TIGHT_SEARCH_WIDTH : HOME_SEARCH_WIDTH) - search) : 0;
+  };
+  const besideTabs = () => [...tabs.children].reduce((right, tab) => Math.max(right, tab.offsetLeft + tab.offsetWidth), 0) - tabs.offsetLeft + spare() <= tabs.clientWidth;
+  controls?.classList.toggle('takes-row', phone);
+  tighten(phone);
+  // On a phone Recent's two stand on the name's line: the order is its drawing alone.
+  if (phone) fitExtendedDropdowns(beside, () => beside.some(dropdown => dropdown.classList.contains('is-compact')));
+  else {
+    for (const dropdown of [...beside, ...dropdowns]) dropdown.classList.remove('is-compact');
+    if (!besideTabs()) {
+      tighten(true);
+      if (!fitExtendedDropdowns([...beside, ...dropdowns], besideTabs)) {
+        controls?.classList.add('takes-row');
+        tighten(false);
+      }
+    }
+  }
+  if (controls?.classList.contains('takes-row')) fitExtendedDropdowns(dropdowns, () => controls.scrollWidth <= controls.clientWidth);
 }
 function handleHomeReleasesClick(event) {
   const target = event.target;
-  const choice = target.closest?.('[data-home-dropdown-choice]');
-  if (choice) { event.preventDefault(); chooseHomeDropdown(choice); return; }
-  const order = target.closest?.('[data-home-order]');
-  if (order) { event.preventDefault(); chooseHomeOrder(order); return; }
   const shelf = target.closest?.('[data-home-release-shelf]');
-  if (shelf) { event.preventDefault(); void addHomeReleaseFromShelf(shelf); return; }
+  if (shelf) { event.preventDefault(); void toggleHomeReleaseOnShelf(shelf); return; }
   const host = homeReleasesState.host;
   if (!host?.contains(target)) return;
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');
   if (tab && !tab.disabled) { showHomeSection(tab.dataset.inPageTab); return; }
-  const sort = target.closest('[data-home-order-button]');
-  if (sort) { event.preventDefault(); openHomeOrders(sort); return; }
-  const dropdown = target.closest('[data-home-dropdown]');
-  if (dropdown) {
-    event.preventDefault();
-    // The shared field (button-component.js) opens on the press, by a click of its own; this window listener also sees
-    // the release's click, which would close the menu again.
-    if (event.detail === 0) openHomeDropdown(dropdown);
-    return;
-  }
   const genre = target.closest('[data-home-release-genre]');
   if (genre) {
     const section = genre.closest('[data-home-section]')?.dataset.homeSection;
@@ -796,15 +746,10 @@ function handleHomeReleasesClick(event) {
     void loadHomeReleases(section);
     return;
   }
-  const format = target.closest('[data-home-shop-format]');
-  const availability = target.closest('[data-home-shop-availability]');
   const more = target.closest('[data-home-shop-more]');
-  if (format || availability || more) {
-    const shops = homeReleasesState.shops;
-    if (format) shops.format = format.dataset.homeShopFormat;
-    if (availability) shops.availability = shops.availability === availability.dataset.homeShopAvailability ? 'all' : availability.dataset.homeShopAvailability;
-    if (more) shops.expanded.add(more.dataset.homeShopMore);
-    refreshHomeShops();
+  if (more) {
+    homeReleasesState.shops.expanded.add(more.dataset.homeShopMore);
+    renderHomeShops();
     return;
   }
   if (target.closest('[data-home-reviews-more]')) { void loadHomeReviews({ more: true }); return; }
@@ -834,7 +779,9 @@ function bindHomeReleases() {
   homeReleasesState.bound = true;
   window.addEventListener('click', handleHomeReleasesClick, true);
   window.addEventListener('input', handleHomeSearchInput, true);
-  for (const type of ['focusin', 'focusout', 'click']) window.addEventListener(type, handleHomeSearchFocus, true);
+  window.addEventListener('focusin', handleHomeSearchFocus, true);
+  window.addEventListener('focusout', handleHomeSearchFocus, true);
+  window.addEventListener('click', handleHomeSearchFocus, true);
   window.addEventListener('contextmenu', (event) => {
     const recentCard = event.target.closest?.('[data-home-recent-grid] .album-card, .home-review-card[data-home-local-album]');
     if (recentCard) {
@@ -940,9 +887,9 @@ function decorateAddedReleaseCardHtml(html, album) {
   return withReleaseCountdown(html, html.includes('data-gallery-display="cards"') ? addedReleaseCountdownTarget(album) : 0);
 }
 // A card with the countdown to its album's day, where Settings place it; without a day to come, the card as it is.
-function withReleaseCountdown(html, target) {
+function withReleaseCountdown(html, target, preference = null) {
   if (!target) return html;
-  const { style, position } = readReleaseCountdownPreference();
+  const { style, position } = preference || readReleaseCountdownPreference();
   const positionClass = { under: 'rc-under', bottom: 'rc-bottom-bar', over: 'rc-over' }[position];
   const card = html.replace('<section class="album-card', `<section class="album-card has-release-countdown ${positionClass}`);
   const bar = buildReleaseCountdownHtml(style, target);

@@ -85,7 +85,8 @@ async def recent_albums(request: Request) -> JSONResponse:
         recent = await run_in_threadpool(
             repository.load, account_id=actor.account_id, library_id=library_id,
             period=request.query_params.get("period") or "week", limit=RECENT_ALBUM_LIMIT,
-            order=request.query_params.get("order") or "plays", query=(request.query_params.get("q") or "")[:200],
+            order=request.query_params.get("order") or "plays",
+            turned=request.query_params.get("turned") == "1", query=(request.query_params.get("q") or "")[:200],
         )
     except ValueError:
         return JSONResponse({"error": "invalid_recent_albums_choice"}, status_code=400, headers=_NO_STORE)

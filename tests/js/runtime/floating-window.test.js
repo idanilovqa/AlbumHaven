@@ -12,6 +12,8 @@ const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/j
 function page(counter, cardCount, innerWidth = 1280) {
   const { CountedElement, createElement } = createCountedDom(counter);
   const windowListeners = new Map();
+  const covers = [new CountedElement('div', { hidden: true }), new CountedElement('div', { hidden: true })];
+  const watched = [];
   const body = new CountedElement('body');
   countedCollection(Array.from({ length: cardCount }, () => new CountedElement('section')), counter).forEach(card => body.appendChild(card));
   const anchor = new CountedElement('button', { rect: { left: 1200, top: 60, right: 1240, bottom: 100, width: 40, height: 40 }, getClientRects: () => [1] });
@@ -26,6 +28,8 @@ function page(counter, cardCount, innerWidth = 1280) {
       return element;
     },
     querySelector(_selector) { counter.count('domQueries'); return null; },
+    // The app's big windows, all closed.
+    querySelectorAll(_selector) { counter.count('domQueries'); return covers; },
     addEventListener() {}, removeEventListener() {},
   };
   anchor.ownerDocument = document;
@@ -37,10 +41,15 @@ function page(counter, cardCount, innerWidth = 1280) {
       removeEventListener(type) { windowListeners.delete(type); },
     },
     escapeHtml: String, requestAnimationFrame: callback => callback(),
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target) { counter.count('observers'); watched.push({ target, observer: this }); }
+      disconnect() { watched.length = 0; }
+    },
     ButtonComponent: { renderActionButton: () => '<button data-close-floating-window="1"></button>' },
   });
   vm.runInContext(source, context);
-  return { context, body, anchor, windowListeners, document };
+  return { context, body, anchor, windowListeners, document, covers, watched };
 }
 
 test('a window opens under the button it came from, and Escape closes it and returns focus there', () => {
@@ -67,6 +76,17 @@ test('at phone width the window is a bottom sheet over a backdrop, and a tap on 
   assert.equal(backdrop.className, 'floating-window-backdrop');
   backdrop.dispatch('click');
   assert.equal(body.contains(element) || body.contains(backdrop), false);
+});
+
+test('a big window opening over a floating window closes it; one already open under it does not', () => {
+  const { context, body, anchor, covers, watched } = page(createInteractionCounter(), 0);
+  covers[1].hidden = false;
+  const { element } = context.openFloatingWindow({ title: 'Add a site', anchor });
+  assert.deepEqual(watched.map(({ target }) => target), [covers[0]], 'only the closed one is watched');
+  covers[0].hidden = false;
+  watched[0].observer.callback([{ target: covers[0] }]);
+  assert.equal(body.contains(element), false);
+  assert.equal(watched.length, 0, 'nothing is watched once the window is closed');
 });
 
 test('bounded interaction: a resized page moves the open window back on screen, whatever the page holds', async () => {

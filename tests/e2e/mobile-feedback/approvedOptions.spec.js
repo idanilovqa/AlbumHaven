@@ -13,7 +13,7 @@ test('FTC-PHONE-FEEDBACK-003 approved Home A has account identity, keyboard tabs
   await snapshot('40-approved-home-a-dark');
   // Owner (2026-12-29): no Top lists and no "Nothing to show yet"; the period is one small dropdown in the header.
   await expect(app.home.getByText(/Top (tracks|albums|artists)|Nothing to show yet/i)).toHaveCount(0);
-  await expect(app.homePeriod).toHaveValue('Last 7 days');
+  await expect(app.homePeriod).toHaveText('Last 7 days');
   await app.recentTab.press('End');
   await expect(app.reviewsTab).toBeFocused();
   await app.reviewsTab.press('Home');

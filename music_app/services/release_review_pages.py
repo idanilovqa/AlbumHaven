@@ -5,6 +5,7 @@ differently can be sorted together.
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 
@@ -17,6 +18,9 @@ _RATING_NUMBER = re.compile(r'"(ratingValue|bestRating)"\s*:\s*"?(\d{1,3}(?:\.\d
 _STAR_BOX = re.compile(r'class="[^"]*\barticle-review__stars\b[^"]*"[^>]*>(.*?)(?=</section|<article|<p[\s>]|$)', re.S)
 _STAR = re.compile(r'class="c-svg\s*(article-review__star--[a-z-]+)?\s*"')
 _ARTICLE_SCORE = re.compile(r"<(?:strong|b)>\s*(\d{1,2}(?:\.\d)?)\s*/\s*(5|10)\s*</(?:strong|b)>", re.I)
+_META = re.compile(r"<meta\b[^>]*>", re.I)
+_NAMES_PICTURE = re.compile(r'(?:property|name)="og:image"', re.I)
+_CONTENT = re.compile(r'\bcontent="([^"]+)"', re.I)
 _PITCHFORK_STATE = "window.__PRELOADED_STATE__ ="
 
 _VERDICT_FRACTION = re.compile(r"^\s*(\d{1,3}(?:[.,]\d+)?)\s*/\s*(5|10|100)\b")
@@ -71,6 +75,14 @@ def page_verdict(document: str) -> str:
             return f"{sum(map(bool, stars))} / 5"
     printed = _ARTICLE_SCORE.search(document)
     return f"{_number(printed[1])} / {printed[2]}" if printed else ""
+
+
+def page_picture(document: str) -> str:
+    """The picture a page names as its own (og:image); '' when it names none."""
+    named = next((tag for tag in _META.findall(document) if _NAMES_PICTURE.search(tag)), "")
+    address = _CONTENT.search(named)
+    url = html.unescape(address[1]).strip() if address else ""
+    return url if url.startswith("https://") else ""
 
 
 def pitchfork_reviews(document: str) -> list[dict[str, str]]:

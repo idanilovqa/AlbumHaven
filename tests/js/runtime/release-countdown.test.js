@@ -11,7 +11,9 @@ function load(globals = {}, ...names) {
     escapeHtml: value => String(value ?? '').replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`),
     ...globals,
   });
-  for (const name of ['release-countdown.js', ...names]) vm.runInContext(fs.readFileSync(path.join(runtime, name), 'utf8'), context);
+  // Home's header controls are ExtendedDropdowns.
+  const scripts = names.includes('home-releases.js') ? ['extended-dropdown.js', ...names] : names;
+  for (const name of ['release-countdown.js', ...scripts]) vm.runInContext(fs.readFileSync(path.join(runtime, name), 'utf8'), context);
   return context;
 }
 const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -446,4 +448,54 @@ test('an added album opens as its catalogue release, without the library address
   assert.equal(opened[0].remote_release, true);
   assert.deepEqual({ ...opened[0].allowed_actions }, {});
   assert.equal(opened[0].name, 'The Deep End');
+});
+
+test('bounded interaction: a resized Home header fits its own few controls, whatever the page lists', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const { createCountedDom } = require('../helpers/counted-dom');
+  const run = async (listed) => {
+    const counter = createInteractionCounter();
+    const { CountedElement } = createCountedDom(counter);
+    const dropdowns = ['home-shop-order', 'home-shop-format', 'home-shop-availability'].map((name) => {
+      const dropdown = new CountedElement('DIV');
+      dropdown.dataset.extendedDropdown = name;
+      return dropdown;
+    });
+    // Each dropdown that gives up its words frees 40px beside the tabs.
+    const tab = new CountedElement('BUTTON', { offsetLeft: 0 });
+    Object.defineProperty(tab, 'offsetWidth', { get: () => 500 - 40 * dropdowns.filter(dropdown => dropdown.classes.has('is-compact')).length });
+    const tabs = new CountedElement('DIV', { offsetLeft: 0, clientWidth: 420 });
+    tabs.children.push(tab);
+    const controls = new CountedElement('DIV', {
+      scrollWidth: 300, clientWidth: 300,
+      selectors: { 'all:.extended-dropdown': dropdowns, '.home-section-search': new CountedElement('LABEL', { offsetWidth: 210 }) },
+    });
+    const bar = new CountedElement('DIV', { selectors: {
+      '.gallery-bar__home-tabs > .in-page-tabs': tabs, '.home-section-controls:not([hidden])': controls,
+    } });
+    const host = new CountedElement('DIV', { selectors: { '[data-gallery-bar-instance="gallery"]': bar } });
+    for (let index = 0; index < listed; index += 1) host.children.push(new CountedElement('ARTICLE'));
+    let resized = null;
+    const context = load({
+      window: { innerWidth: 1200, AlbumHavenCapabilities: { allows: () => true }, addEventListener() {} },
+      document: { getElementById: () => null }, usesMobilePageLayout: () => false,
+      ResizeObserver: class { constructor(callback) { resized = callback; } observe() { counter.count('observers'); } },
+    }, 'home-releases.js');
+    context.defineExtendedDropdown('home-shop-order', { orders: true });
+    vm.runInContext('homeReleasesState.section = "shops"; homeReleasesState', context).host = host;
+    context.keepHomeSearchInView();
+    const work = await counter.measure(() => { for (let step = 0; step < 10; step += 1) resized(); });
+    assert.deepEqual(dropdowns.map(dropdown => dropdown.classes.has('is-compact')), [true, false, true], 'the order first, then from the right');
+    assert.equal(controls.classes.has('takes-row'), false);
+    return work;
+  };
+  // Ten resizes: each asks ten things of the header and sets thirteen classes, none of the page's cards.
+  await measureScalePair({
+    id: 'js:runtime/home-releases.js#keepHomeSearchInView',
+    small: 20,
+    large: 600,
+    run,
+    budgets: { itemsVisited: 0, domQueries: 100, domMutations: 130, renderCommits: 0, nodesCreated: 0, listeners: 0, observers: 0 },
+    growth: { metric: 'domQueries', largeMinusSmallMax: 0 },
+  });
 });

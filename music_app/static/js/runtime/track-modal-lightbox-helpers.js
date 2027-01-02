@@ -997,7 +997,8 @@ const ALBUM_DETAILS_FULL_SIZE_ART_LIMIT = 4;
 const GALLERY_FULL_SIZE_ART_CARD_LIMIT = 24;
 // `base` is what Album Details or the gallery last planned; the viewer's plan keeps it and adds the shown picture's
 // neighbours, and closing the viewer returns to it.
-const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [] };
+// `opened` holds, oldest first, the pictures opened at full size whose download still runs.
+const fullSizeArtPreload = { planned: [], entries: new Map(), opened: new Map(), running: 0, idle: null, generation: 0, base: [] };
 
 function cancelFullSizeArtPreloadIdle() {
   const idle = fullSizeArtPreload.idle;
@@ -1010,6 +1011,7 @@ function settleFullSizeArtPreload(entry, decoded) {
   if (entry.settled) return;
   entry.settled = true;
   entry.decoded = decoded;
+  if (entry.openedAs) fullSizeArtPreload.opened.delete(entry.openedAs);
   if (!entry.viewerOwned) fullSizeArtPreload.running -= 1;
   entry.resolve(decoded);
 }
@@ -1109,11 +1111,13 @@ function dropFullSizeArtPreload(url) {
 
 function markFullSizeArtOpened(url, entry) {
   entry.opened = true;
-  // Last in the map is the newest opened.
-  fullSizeArtPreload.entries.delete(url);
   fullSizeArtPreload.entries.set(url, entry);
-  const running = [...fullSizeArtPreload.entries].filter(([, kept]) => kept.opened && !kept.settled);
-  running.slice(0, Math.max(0, running.length - OPENED_FULL_SIZE_ART_LIMIT)).forEach(([kept]) => dropFullSizeArtPreload(kept));
+  if (entry.settled) return;
+  // Last in the map is the newest opened; one too many, and the first makes room.
+  entry.openedAs = url;
+  fullSizeArtPreload.opened.delete(url);
+  fullSizeArtPreload.opened.set(url, entry);
+  if (fullSizeArtPreload.opened.size > OPENED_FULL_SIZE_ART_LIMIT) dropFullSizeArtPreload(fullSizeArtPreload.opened.keys().next().value);
 }
 
 // The viewer's own download, still running when the viewer stops waiting for it, goes on here.

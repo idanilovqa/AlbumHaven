@@ -86,12 +86,23 @@ class NearArtists:
     ) -> int:
         with self._connection() as connection:
             seeds = connection.execute(_SEEDS_SQL, (READ_AGAIN_DAYS, SEEDS_PER_RUN)).fetchall()
+        # Last.fm is asked without a connection held; what it answered is written in one go, also when the run is
+        # stopped halfway.
+        read: list[tuple[Mapping[str, Any], list[tuple[str, float]]]] = []
+        try:
+            for seed in seeds:
+                checkpoint()
+                pause(_PAUSE_SECONDS)
+                read.append((seed, similar_artists(
+                    str(config["LASTFM_API_ROOT"]), str(config["LASTFM_API_KEY"]), seed["name"], fetch)))
+        finally:
+            kept = self._keep_similar(read) if read else 0
+        return kept
+
+    def _keep_similar(self, read: list[tuple[Mapping[str, Any], list[tuple[str, float]]]]) -> int:
         kept = 0
-        for seed in seeds:
-            checkpoint()
-            pause(_PAUSE_SECONDS)
-            found = similar_artists(str(config["LASTFM_API_ROOT"]), str(config["LASTFM_API_KEY"]), seed["name"], fetch)
-            with self._connection() as connection:
+        with self._connection() as connection:
+            for seed, found in read:
                 connection.execute("delete from integration.similar_artists where seed_key = %s", (seed["seed_key"],))
                 # The artist itself is kept too: it says when it was read, also where Last.fm knows nobody close.
                 kept += connection.execute(

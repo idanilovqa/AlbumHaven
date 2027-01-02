@@ -22,7 +22,14 @@ _CONCERT = re.compile(r"^(?:live|concert|gig|show|festival)\s+reviews?\b", re.I)
 _SENTENCE = re.compile(r"\s(?:on|with|in|for|from|to|at|by|about)\s+[‘“\"«]", re.I)
 _TAIL = re.compile(r"\s*(?:[(\[][^)\]]*review[^)\]]*[)\]]|[-–—|:]?\s*\b(?:album\s+)?review)\s*$", re.I)
 _WITH_BOOK = re.compile(r"\balbum (?:and|&) book review\b", re.I)
-_BOX_SET = re.compile(r"\bbox ?set\b", re.I)
+# A box or a new edition of an old album is no new album (owner, 2027-01-01).
+_REISSUE = re.compile(
+    r"\bbox[ -]?set\b|\b(?:super |ultimate )?deluxe\b|\b\d+(?:th|st|nd|rd)? (?:year )?anniversary\b|\bexpanded edition\b|\breissue\b"
+    r"|\bremaster(?:ed)?\b|\bultimate collection\b|\brhino (?:high fidelity|reserve)\b", re.I)
+
+
+def is_reissue(title: str) -> bool:
+    return _REISSUE.search(title) is not None
 _YEAR = re.compile(r"\s*[(\[]\s*(?:19|20)\d\d(?:\s*[;,/][^)\]]*)?\s*[)\]]\s*$")
 _QUOTED = re.compile(r"^(.{2,60}?)\s*[-–—:]?\s+[‘“\"«](.{1,90}?)[’”\"»]$")
 _DASHED = re.compile(r"^(.{2,60}?)\s+[-–—]\s+(.{1,90})$")
@@ -157,7 +164,7 @@ def post_review(
     if subject is None or not link.startswith(("https://", "http://")):
         return None
     artist, title, marked = subject
-    if _BOX_SET.search(title):  # a box of old albums is no new album (owner, 2027-01-01)
+    if is_reissue(title):
         return None
     verdict = "" if several else review_verdict(plain_text(body))
     if not (marked or every_post or verdict):

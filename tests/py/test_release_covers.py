@@ -7,12 +7,15 @@ from music_app.services.release_met_albums import Lookup
 
 class _Catalog:
     """The stored pictures, and the met albums that are due."""
-    def __init__(self, pictures=(), shops=(), due=()):
+    def __init__(self, pictures=(), shops=(), due=(), reviewed=()):
+        self.reviewed, self.shown = list(reviewed), []
         self.pictures, self.shops, self.waiting = [{"others": [], "untried": True, **row} for row in pictures], list(shops), list(due)
         self.joined = 0
         self.asked, self.stored, self.shop_stored, self.found = [], [], [], []
 
     def pictures_to_store(self, limit): self.asked.append(limit); return self.pictures[:limit]
+    def source_pictures_to_try(self, limit): return self.reviewed[:limit]
+    def save_source_picture(self, release_id, url): self.shown.append((release_id, url))
     def shop_pictures_to_store(self, limit): self.asked.append(limit); return self.shops[:limit]
     def hide_doubles(self): self.joined += 1
     def due(self, limit): self.asked.append(limit); return self.waiting[:limit]
@@ -127,3 +130,14 @@ def test_a_cover_art_archive_picture_is_read_from_its_store_and_else_from_the_ar
             assert asked == expected
     finally:
         covers.fetch_remote_image = kept
+
+
+def test_a_reviewed_album_shows_its_reviews_picture_at_once(monkeypatch):
+    """Owner (2027-01-01): three albums of one article stood without covers although the article shows them."""
+    monkeypatch.setattr(release_covers, "fetch_remote_cover_bytes", lambda url, *, user_agent: (url.encode(), "image/jpeg"))
+    monkeypatch.setattr(release_covers, "is_good_cover", lambda payload: b"banner" not in payload)
+    reviewed = [{"id": 1, "pictures": ["https://mind.example/banner.jpg", "https://mind.example/1.jpg"]},
+                {"id": 2, "pictures": ["http://mind.example/2.jpg", "https://mind.example/banner.jpg"]}]
+    catalog = _Catalog(reviewed=reviewed)
+    assert _run(catalog, answers={"https://mind.example/1.jpg", "https://mind.example/banner.jpg"}) == 2
+    assert sorted(catalog.shown) == [(1, "https://mind.example/1.jpg"), (2, "")], "tried once, and no banner stands as a cover"

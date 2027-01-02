@@ -297,7 +297,7 @@ async def home_reviews(request: Request) -> JSONResponse:
     asked = request.query_params
     year, offset, sort = asked.get("year") or "", asked.get("offset") or "0", asked.get("sort") or "newest"
     if (
-        sort not in {"newest", "rating"} or not offset.isdecimal() or len(offset) > 6
+        sort not in {"newest", "oldest", "rating", "lowest"} or not offset.isdecimal() or len(offset) > 6
         or (year and not (year.isdecimal() and 1950 <= int(year) <= 2100))
     ):
         return _invalid("invalid_reviews_request")

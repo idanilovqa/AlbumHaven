@@ -27,8 +27,8 @@ export class MobileLayoutPage {
     this.homeCards = this.home.locator('.album-card');
     this.homeAlbums = this.home.locator('[data-open-tracklist]');
     this.homePanel = this.home.locator('#mobile-home-recent');
-    this.homePeriod = page.getByRole('combobox', { name: 'Recent period' });
-    this.homePeriodBox = page.locator('.gallery-bar__home-period .home-section-dropdown');
+    this.homePeriod = page.getByRole('button', { name: 'Recent period' });
+    this.homePeriodBox = page.locator('[data-extended-dropdown="home-recent-period"]');
     this.recentTab = page.getByRole('tab', { name: 'Recent', exact: true });
     this.newReleasesTab = page.getByRole('tab', { name: 'New releases', exact: true });
     this.reviewsTab = page.getByRole('tab', { name: 'Reviews', exact: true });
@@ -155,7 +155,7 @@ export class MobileLayoutPage {
     return {
       home: { selector: '#mobile-home' },
       recentTab: { selector: '#mobile-recents-navigation-recent', attributes: ['aria-selected'] },
-      period: { selector: '.gallery-bar__home-period .home-section-dropdown' },
+      period: { selector: '[data-extended-dropdown="home-recent-period"]' },
       recentPanel: { selector: '#mobile-home-recent' },
       topLists: { selector: '#mobile-home-tabs' },
     };

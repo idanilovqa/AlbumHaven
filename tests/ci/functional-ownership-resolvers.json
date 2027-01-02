@@ -250,6 +250,9 @@
     "integration.scrobble_retry_state": {
       "kind": "ephemeral"
     },
+    "integration.similar_artists": {
+      "kind": "global"
+    },
     "library.album_cover_save_orders": {
       "owner": [
         [

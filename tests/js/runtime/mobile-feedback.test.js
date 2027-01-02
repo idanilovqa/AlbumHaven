@@ -239,7 +239,7 @@ test('personal Home is distinct from the explicit All Artists route', () => {
 test('Home shows Recent as its list alone, with its period for the header and no Top lists', () => {
   const host = { dataset: {}, innerHTML: '', querySelector: () => null };
   const context = load('mobile-home.js', {
-    URL, usesMobilePageLayout: () => true, window: { location: { href: 'https://example.test/' } },
+    URL, usesMobilePageLayout: () => true, window: { location: { href: 'https://example.test/' }, addEventListener() {} },
     ButtonComponent: { renderActionButton: options => `<button aria-label="${options.ariaLabel}"></button>` },
     state: { view: { query: '', selected_artist: '' }, ui: {} }, mountInPageTabs() {},
     escapeHtml: value => String(value),
@@ -251,8 +251,11 @@ test('Home shows Recent as its list alone, with its period for the header and no
   // Owner (2026-12-29): the period stands in the header; the Top tabs and their "Nothing to show yet" are gone.
   assert.match(host.innerHTML, /^<div id="mobile-home-recent"[^>]*><div class="home-section-body" data-home-recent-list><\/div><\/div>/);
   assert.doesNotMatch(host.innerHTML, /Top (tracks|albums|artists)|Nothing to show yet|home-recent-period/i);
-  // The sort button stands left of the period (owner, 2027-01-01).
-  assert.match(context.buildHomeRecentPeriodHtml(), /^<span data-home-order-slot="recent"><button aria-label="Sort albums: Most played">.*home-order-sign.*<\/button><\/span>.*<input id="home-recent-period" type="text" value="Last 7 days" readonly role="combobox"/);
+  // The order stands left of the period (owner, 2027-01-01), each the shared ExtendedDropdown.
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'extended-dropdown.js'), 'utf8'), context);
+  const header = context.buildHomeRecentPeriodHtml();
+  assert.match(header, /aria-label="Sort albums: Plays, most first".*aria-label="Recent period: Last 7 days"/);
+  assert.match(header, /class="extended-dropdown can-turn" data-extended-dropdown="home-recent-order"/);
 });
 
 test('mobile player metadata separates artist from track and album without changing desktop copy', () => {
@@ -1403,6 +1406,7 @@ test('notification card status labels stay on one line', () => {
 test('Home names the account and drops all previous artist metadata', () => {
   // Owner (11-09): going back to Home kept the "i" beside the account name, and it opened the last searched band.
   const removed = [];
+  const fitted = [];
   const info = { remove: () => removed.push('info') };
   const name = { textContent: 'Folkstone' };
   const summary = { textContent: '2 albums' };
@@ -1429,6 +1433,7 @@ test('Home names the account and drops all previous artist metadata', () => {
     showMobileGalleryPinchHint() {},
     // Home writes its own counts there (home-releases.js).
     syncHomeSummary() { summary.textContent = ''; },
+    keepHomeSearchInView() { fitted.push('header'); },
     document: {
       getElementById: (id) => (id === 'mobile-home' ? host : null),
       querySelector: (selector) => (selector === '[data-gallery-bar-instance="gallery"]' ? bar : null),
@@ -1441,6 +1446,7 @@ test('Home names the account and drops all previous artist metadata', () => {
   assert.equal(metadata.hidden, true);
   assert.equal(metadata.innerHTML, '');
   assert.deepEqual(removed, ['info']);
+  assert.deepEqual(fitted, ['header'], 'the header is fitted once it holds its controls');
 });
 
 test('Loose Tracks reapplies surface ownership across the mobile breakpoint', () => {

@@ -1,31 +1,15 @@
 /* Home's sections (runtime/home-releases.js): Recent, New releases, Upcoming releases and Shop editions.
    Cards, pills, dropdowns, buttons and alerts are the shared components; only their arrangement is set here. */
 
-.mobile-home .gallery-bar__home-period > .home-section-dropdown { width: 142px; }
-.home-shop-controls__filters { display: flex; flex: 0 0 auto; gap: 2px; }
-.home-shop-controls__filters + .home-shop-controls__filters { padding-left: 10px; border-left: 1px solid var(--border); }
 .home-section-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 14px; }
-/* The shared dropdown fills its row (button-component.css, loaded later); Home's have a size of their own. */
-.mobile-home .home-section-dropdown { flex: 0 0 auto; width: 168px; }
-/* The list under a header's dropdown: the chosen row carries the same golden diamond as the cards' separator. */
-.home-dropdown-menu { padding: 6px; }
-:root .home-dropdown-menu .gallery-menu-action.ui-button { justify-content: flex-start; min-height: 32px; padding: 0 8px 0 27px; font-size: 12px; font-weight: 550; text-align: left; position: relative; }
-:root .home-dropdown-menu .gallery-menu-action.ui-button[aria-pressed="true"] { font-weight: 750; }
-.home-dropdown-menu .gallery-menu-action[aria-pressed="true"]::before { content: ''; position: absolute; top: 50%; left: 10px; width: 6px; height: 6px; background: #d8ae5e; transform: translateY(-50%) rotate(45deg); }
 .mobile-home .gallery-bar__home-period { gap: 8px; }
+@media (max-width: 900px) { :root .mobile-home .gallery-bar__home-period .extended-dropdown__trigger { height: 32px; } }
 .home-recent-plays__facts { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
 .home-recent-plays__facts > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A long genre gives way to the length beside it. */
 .mobile-home .gallery-card__genre { overflow-x: clip; padding-right: 5px; }
 .mobile-home .gallery-card__genre .ui-metadata-pill { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-recent-note { margin: 12px 0 0; color: var(--muted, currentColor); font-size: 12px; }
-.home-order-menu { width: 200px; }
-.home-order-sign { flex: 0 0 auto; width: 15px; height: 15px; fill: none; stroke: #d8ae5e; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.home-order-menu .utility-problem-filter-option { grid-template-columns: 18px 15px minmax(0, 1fr); }
-[data-home-order-slot] { display: contents; }
-/* The sort lines, then in gold the order in use. */
-:root .mobile-home .gallery-bar .home-order-button { display: inline-flex; flex: 0 0 auto; flex-direction: row; align-items: center; justify-content: center; gap: 7px; width: 54px; min-width: 54px; }
-:root .mobile-home .home-order-button > .home-order-sign { width: 16px; height: 16px; stroke: #d8ae5e; }
 .home-recent-plays { display: grid; gap: 8px; margin: auto 0 0; padding-top: 4px; color: var(--muted, currentColor); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* A dot between two lines that dissolve to the card's sides, in a slightly golden tone (owner, 2026-12-29). */
 .home-card-separator { --separator-tone: color-mix(in srgb, #d8ae5e 60%, var(--muted, currentColor)); position: relative; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--separator-tone) 65%, transparent) 50%, transparent); }
@@ -37,7 +21,6 @@
 .mobile-home > .gallery-bar.home-bar-stays { position: sticky; top: var(--home-bar-gone, 0); background: var(--app-surface); }
 /* On a phone the text under a cover never grows taller than the cover: a review card leaves out its date and genre. */
 @media (max-width: 900px) {
-  :root .mobile-home .gallery-bar__home-period .home-order-button { height: 32px; min-height: 32px; }
   .mobile-home .home-release-card .gallery-card__genre { margin-right: 36px; padding-right: 0; }
   .mobile-home .home-review-card :is(.track-count, .album-length, .gallery-card__genre, .gallery-card__status-group) { display: none; }
   .home-review-foot { gap: 5px; padding-top: 3px; }
@@ -96,17 +79,14 @@
 /* The header's quick search of New, Upcoming and Reviews. */
 /* As the app bar's own search: a filled field without an outline. */
 .mobile-home .home-section-search { --search-field-height: 34px; --search-field-border: transparent; --search-field-background: var(--app-control); --search-field-color: var(--app-ink); --search-field-muted: var(--app-muted); flex: 0 0 210px; width: 210px; font-size: 12px; }
-.mobile-home .home-section-search.is-folded { --search-field-background: transparent; flex-basis: 34px; width: 34px; }
+.mobile-home .is-tight > .home-section-search { flex-basis: 150px; width: 150px; }
+.mobile-home .home-section-search.is-folded, .mobile-home .is-tight > .home-section-search.is-folded { --search-field-background: transparent; flex-basis: 34px; width: 34px; }
 .mobile-home .home-section-search.is-folded:hover { --search-field-background: var(--app-control); }
 .mobile-home .home-section-search.is-folded .search-field-control { position: relative; }
 .mobile-home .home-section-search.is-folded input[type='search'] { position: absolute; inset: 0; width: 100%; padding: 0; color: transparent; cursor: pointer; }
 .mobile-home .home-section-search.is-folded input[type='search']::placeholder { color: transparent; }
 .mobile-home .home-section-search.is-folded .search-field-action { width: 100%; padding: 0; justify-content: center; pointer-events: none; }
 .home-section-search__icon { display: grid; place-items: center; width: 28px; color: var(--muted, currentColor); }
-.mobile-home .home-section-controls[data-home-controls="reviews"] > .home-section-dropdown { flex: 0 0 118px; width: 118px; }
-/* A site's name keeps clear of the arrow: the longest of the app's own is "Rolling Stone Album Reviews". */
-.mobile-home .home-section-controls[data-home-controls="reviews"] > .home-section-dropdown:has(#home-review-site) { flex-basis: 216px; width: 216px; }
-.mobile-home .home-section-controls[data-home-controls="shops"] > .home-section-dropdown { flex: 0 0 132px; width: 132px; }
 .home-section-more { display: flex; justify-content: center; padding: 18px 0 28px; }
 
 /* Album Details: the album's reviews under its cover. */
@@ -136,6 +116,8 @@
 /* The one field of "Add a site" (FloatingWindow body). */
 .add-release-site { display: grid; gap: 8px; }
 .add-release-site > label, .add-release-site__message { margin: 0; color: var(--muted, currentColor); font-size: 13px; }
+.add-release-site__message.is-refused { color: #ff7b72; font-weight: 600; }
+:root[data-appearance-mode="light"] .add-release-site__message.is-refused { color: #b3261e; }
 .add-release-site__row { display: flex; gap: 8px; }
 .add-release-site__row > input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
 .add-release-site__row > input:focus-visible { outline: 2px solid var(--appearance-focus-outline, var(--accent)); outline-offset: 1px; }

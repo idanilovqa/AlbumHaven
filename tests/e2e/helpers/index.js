@@ -70,6 +70,7 @@ export {
   buildScanSampleMetrics,
   buildFolderMilestoneText,
   calculateFoldersPerSecond,
+  attachScanStatusRequests,
   createScanStatusSampler,
   expectBackgroundBrowseContinuity,
   expectTerminalScanStatus,

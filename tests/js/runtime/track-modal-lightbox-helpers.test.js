@@ -4103,6 +4103,36 @@ test('a gallery album with its tracks opens at once, then takes the server detai
   assert.equal(context.fetchCalls.length, 1);
 });
 
+// Only the details name a song that belongs to another album. An album with no MusicBrainz or Discogs
+// data took its track rows in place, so the song's mark was never drawn.
+test('details that mark a song the gallery album does not are drawn, with no MusicBrainz data at all', async () => {
+  const tracks = [{ path: 'own', is_problematic: true, problem_reasons: ['Missing year'] }, { path: 'joined', is_problematic: false }];
+  const details = { key: 'alpha', name: 'Album Alpha', tracks: [
+    tracks[0], { path: 'joined', is_problematic: true, problem_reasons: ['Belongs to Album Beta'] }] };
+  const { context } = loadHelper({ fetchedAlbum: details });
+
+  context.openTrackModal({ key: 'alpha', album_id: 7, name: 'Album Alpha', tracks });
+  const renders = context.renderTrackModalReleaseAlbums.length;
+  await flushMicrotasks();
+
+  assert.equal(context.renderTrackModalReleaseAlbums.length, renders + 1, 'drawn once more, with the mark');
+  const shown = context.renderTrackModalReleaseAlbums.at(-1);
+  assert.deepEqual(Array.from(shown.tracks[1].problem_reasons), ['Belongs to Album Beta']);
+  assert.equal(context.state.modalReleases[context.state.modalReleaseIndex], shown);
+});
+
+test('details whose song marks the gallery album already shows draw nothing again', async () => {
+  const tracks = [{ path: 'own', is_problematic: true, problem_reasons: ['Missing year'] }, { path: 'other', is_problematic: false }];
+  const { context } = loadHelper({ fetchedAlbum: { key: 'alpha', name: 'Album Alpha', tracks: tracks.map((track) => ({ ...track })) } });
+
+  context.openTrackModal({ key: 'alpha', album_id: 7, name: 'Album Alpha', tracks });
+  const renders = context.renderTrackModalReleaseAlbums.length;
+  await flushMicrotasks();
+
+  assert.equal(context.fetchCalls.length, 1);
+  assert.equal(context.renderTrackModalReleaseAlbums.length, renders, 'nothing is redrawn');
+});
+
 // A first-paint card carries no album id; its key alone can name several releases, so it asks
 // nothing until it is opened again from the loaded gallery (FTC-ALBUM-DETAILS-029).
 test('a gallery album without its own id opens at once and asks no details by key alone', async () => {

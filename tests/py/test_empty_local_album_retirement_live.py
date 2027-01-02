@@ -707,7 +707,8 @@ def test_live_edit_tags_splitting_an_album_in_two_leaves_no_empty_row(watcher_re
     assert sorted(album["track_count"] for album in _albums(fixture)) == [1, 1]
 
 
-def test_live_edit_tags_joining_two_albums_onto_a_third_retires_both_emptied_rows(watcher_repair_inventory):
+def test_live_edit_tags_joining_two_albums_onto_a_third_keeps_both_emptied_rows(watcher_repair_inventory):
+    """Each of the two albums is kept, empty, for its own songs: all of them joined one album that held songs."""
     fixture = watcher_repair_inventory
     joined = [*_two_track_album(fixture, "Quiet Harbour", "Quiet Harbour"),
               *_two_track_album(fixture, "Paper Comet", "Paper Comet")]
@@ -717,8 +718,8 @@ def test_live_edit_tags_joining_two_albums_onto_a_third_retires_both_emptied_row
     _edit_album_tag(fixture, joined, "Lantern Field")
 
     albums = _albums(fixture)
-    assert not sources & {album["id"] for album in albums}
-    assert [album["track_count"] for album in albums] == [6]
+    assert sources <= {album["id"] for album in albums if album["track_count"] == 0}
+    assert sorted(album["track_count"] for album in albums) == [0, 0, 6]
 
 
 def test_live_backfill_then_retires_artists_left_with_nothing_unless_the_owner_chose_something(
@@ -778,7 +779,9 @@ def _cover_notification_keys(fixture):
             "select task_key from ops.cover_lookup_tasks where task_key like 'lookup-%' or task_key like 'archived-%'")}
 
 
-def test_live_retiring_an_album_deletes_its_cover_outcomes_and_notifications(watcher_repair_inventory):
+def test_live_an_album_kept_for_its_songs_keeps_its_cover_outcomes(watcher_repair_inventory):
+    """The album's row stays while its songs are on the album they joined, and so does what was found for its
+    cover. (A retired album's outcomes go with it: the backfill test below and the kept row's own retirement.)"""
     fixture = watcher_repair_inventory
     joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
     fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
@@ -788,7 +791,7 @@ def test_live_retiring_an_album_deletes_its_cover_outcomes_and_notifications(wat
 
     _edit_album_tag(fixture, joined, "Lantern Field")
 
-    assert _cover_outcome_album_ids(fixture) == {kept_id}
+    assert _cover_outcome_album_ids(fixture) == {source_id, kept_id}
     # The save moves the merged album's notification onto the album it joined, so none is left pointing at it.
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         album_keys = {row["album_key"] for row in connection.execute(

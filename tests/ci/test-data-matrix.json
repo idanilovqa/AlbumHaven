@@ -128035,6 +128035,124 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/renameOntoRatedAlbum.functional.spec.js",
+    "case": "FTC-MBID-029 songs renamed onto another album rated differently ask no rating question: the existing album keeps its rating with the songs of both, and renamed back the album shows its own rating again",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "rename-onto-rated-album",
+    "databaseScenarios": [
+      "tag-edit:owned-two-albums-rated-differently"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-rating-choice-albums"
+    ],
+    "expectedContracts": [
+      "rename-onto-rated-album-asks-no-rating",
+      "existing-album-keeps-its-rating-with-both-albums-songs",
+      "renamed-back-album-shows-its-own-rating",
+      "ratings-survive-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-029",
+      "filesystemCopy": "media/cases/ftc-mbid-029"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2027-01-01",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group rename-onto-rated-album): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "library inventory/albums/tracks for the owned folder written by a Full Rescan and removed by the cleanup rescan",
+          "app.album_ratings: the two owned albums rated 4 and 9 through Edit Tags; the renames write no rating",
+          "two tag edits of the renamed album's two files (album title, there and back) with their save tasks, journal and projections"
+        ],
+        "filesystem": [
+          "writable media root: new folder \"E2E Bonus Join <uuid>\" (Glass Harbor 3 MP3s, Night Ferry Tapes 2 MP3s, cover.png each) tests/e2e/helpers/bonusJoinFixture.js createBonusJoinFixture",
+          "the album title tag of the two Night Ferry Tapes files is rewritten twice, ending as it began"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "managedAppLifecycle stop/restart in beforeEach and afterEach drops all in-process app state",
+          "worker storageState login reused"
+        ],
+        "providers": [
+          "post-rescan automatic cover lookup queries the loopback cover provider for the owned albums only"
+        ],
+        "background": [
+          "the album separation pass queued by each scan (music_app/services/album_separation_drain.py queue_drain)",
+          "the post-scan cover lookup, awaited by waitForScanAndCoverRefreshIdle"
+        ]
+      },
+      "ownedResources": [
+        "artist E2E Bonus Join <uuid> (Glass Harbor, Night Ferry Tapes)",
+        "media dir media/E2E Bonus Join <uuid>"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/renameOntoRatedAlbum.functional.spec.js (afterEach)",
+        "mechanism": "stop app, rm owned media dir, restart app, Full Rescan + wait idle, then restore the remembered cover-miss rows",
+        "provesConsistency": false,
+        "evidence": "the rescan removes the owned albums and the join row goes with its bonus album; nothing checks ids, sequences, History events or projections return to their start, so the harness whole restore is the boundary"
+      },
+      "integrity": "Test asserts that no rating question opens, one card with the existing album's rating and the songs of both after the rename, and both cards with their own ratings after renaming back and a reload; no post-cleanup verification beyond the harness restore report.",
+      "processGroup": "own-app: managedAppLifecycle stops/restarts the app twice and Full Rescans the whole library",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "restarts the app process and runs whole-library Full Rescans with a background cover lookup in beforeEach/afterEach"
+      },
+      "evidence": [
+        "tests/e2e/specs/renameOntoRatedAlbum.functional.spec.js",
+        "tests/e2e/helpers/bonusJoinFixture.js",
+        "tests/e2e/poms/ratingChoiceDialog.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the rows the tag saves and the scan write are not traced statement by statement here",
+      "matchesCurrentMatrix": false,
+      "proposedChange": "test-data-matrix row FTC-MBID-029: stateMode owned-mutation -> global-mutation with globalMutationReason \"stops/restarts the app and runs whole-library Full Rescans (beforeEach/afterEach) around its owned media\"; keep setupScope isolated, appProcessScope isolated, setupGroup rename-onto-rated-album",
+      "owns": {
+        "tables": [
+          {
+            "table": "app.album_ratings",
+            "key": {
+              "album": "<the two owned albums>"
+            },
+            "keyNote": "written through Edit Tags; removed with the owned albums by the cleanup rescan and the harness restore",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "artist": "E2E Bonus Join <uuid>"
+            },
+            "keyNote": "scanned from the owned media folder and removed by the cleanup rescan",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
     "case": "FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good",
     "profile": "functional-core",

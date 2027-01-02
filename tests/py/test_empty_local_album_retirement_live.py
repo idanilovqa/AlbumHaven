@@ -707,6 +707,57 @@ def test_live_edit_tags_splitting_an_album_in_two_leaves_no_empty_row(watcher_re
     assert sorted(album["track_count"] for album in _albums(fixture)) == [1, 1]
 
 
+def _song_rows(fixture):
+    """The waiting songs' rows: (the album each belongs to, the album it is on, whether only its origin is kept)."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return sorted((row["album_key"].split("::")[-1], row["joined_album_key"].split("::")[-1], row["origin_only"])
+                      for row in connection.execute("select * from library.local_album_song_returns").fetchall())
+
+
+def _foreign_songs(fixture):
+    """Each album's title with the files of its songs that belong to another album."""
+    from music_app.services.mixed_track_list import foreign_songs_sql
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return {row["title"]: sorted(song["path"] for song in row["songs"] or ()) for row in connection.execute(
+            f"select album.title, {foreign_songs_sql('album')} as songs from library.local_albums album").fetchall()}
+
+
+def test_live_songs_split_off_to_a_new_name_and_renamed_back_are_the_albums_own_again(watcher_repair_inventory):
+    """An album name typed wrong and corrected: the songs went to a name no album had and came back. Their album
+    is as it was, holds no song of another album, and the album of the wrong name is gone."""
+    fixture = watcher_repair_inventory
+    first, second = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(first, second)
+
+    _edit_album_tag(fixture, [second], "Quiet Harbor")
+    assert _song_rows(fixture) == [("quiet harbour", "quiet harbor", True)], "where the song came from is kept"
+    assert _foreign_songs(fixture) == {"Quiet Harbour": [], "Quiet Harbor": []}, "a new album's songs are its own"
+
+    _edit_album_tag(fixture, [{**second, "album": "Quiet Harbor"}], "Quiet Harbour")
+
+    assert [(album["album_key"].split("::")[-1], album["track_count"]) for album in _albums(fixture)] == [
+        ("quiet harbour", 2)], "no row is kept for a song that went home"
+    assert _song_rows(fixture) == []
+    assert _foreign_songs(fixture) == {"Quiet Harbour": []}
+
+
+def test_live_a_song_split_off_and_renamed_onto_another_album_than_its_own_is_foreign_there(watcher_repair_inventory):
+    """Only the album a song came from takes it back as its own: on any other album that held songs it is a song
+    of the album it was last on, whose row is kept for it."""
+    fixture = watcher_repair_inventory
+    first, second = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(first, second, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    _edit_album_tag(fixture, [second], "Paper Comet")
+
+    _edit_album_tag(fixture, [{**second, "album": "Paper Comet"}], "Lantern Field")
+
+    assert sorted((album["album_key"].split("::")[-1], album["track_count"]) for album in _albums(fixture)) == [
+        ("lantern field", 3), ("paper comet", 0), ("quiet harbour", 1)]
+    assert ("paper comet", "lantern field", False) in _song_rows(fixture)
+    assert _foreign_songs(fixture) == {"Quiet Harbour": [], "Paper Comet": [], "Lantern Field": [second["path"]]}
+
+
 def test_live_edit_tags_joining_two_albums_onto_a_third_keeps_both_emptied_rows(watcher_repair_inventory):
     """Each of the two albums is kept, empty, for its own songs: all of them joined one album that held songs."""
     fixture = watcher_repair_inventory

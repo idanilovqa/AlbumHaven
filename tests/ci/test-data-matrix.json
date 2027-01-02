@@ -131241,6 +131241,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a rename onto another album of the artist says the songs will join it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a rename onto another album of the artist says the songs will join it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a rename to a name no album of the artist has says nothing about joining",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a rename to a name no album of the artist has says nothing about joining"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "the joining line goes when the name is typed over after the check",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the joining line goes when the name is typed over after the check"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/compactDataTableAttachedRow.spec.js",
     "case": "CompactDataTable attached row: no divider above it, indented content, a connector from the row above",
     "profile": null,

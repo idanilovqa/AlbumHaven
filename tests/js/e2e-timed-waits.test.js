@@ -32,6 +32,7 @@ const PLAIN_TIMES = {
   'artistFamilyResponsiveness.spec.js': { searchSubmittedAt: 'not covered yet: its search waits still look every 25 ms' },
   'artistTreeScrollNavigation.spec.js': { continuationStartedAt: 'starts at a request; its clock starts at the page wait' },
   'coldStartFirstPage.spec.js': { startedAt: 'the second one only stamps status samples' },
+  'editsQueueLongAlbums.spec.js': { journalWaitFrom: 'a wait for the server before the measures, printed beside them' },
   'editTagsApiConsecutivePerformance.spec.js': { startedAt: 'the first one times one request' },
   'editTagsPostEditPerformance.spec.js': { startedAt: 'the first one times one request' },
   'longSessionGalleryMemory.spec.js': {

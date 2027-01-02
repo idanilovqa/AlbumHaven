@@ -79,6 +79,7 @@ async function expectBothCopiesShowTheAlbumsSongs(fixtures, testInfo, { viewport
     await expect(async () => {
       await galleryActions.goto(url);
       await galleryActions.waitForAlbumVisible(COPY_ALBUM, { timeout: 60000 });
+      await expect(copies.startUp, 'the loading screen is gone before the album is opened').toBeHidden({ timeout: 60000 });
       await galleryActions.clickAlbumDetailsByAlbumName(COPY_ALBUM);
       await trackModalActions.waitForLoadedSummary();
       await expect(copies.tabs).toHaveCount(COPY_FOLDERS.length);
@@ -111,6 +112,7 @@ async function expectBothCopiesShowTheAlbumsSongs(fixtures, testInfo, { viewport
       expect(songs.every((song) => song.path), 'every listed song names its file').toBe(true);
       files.push(songs.map((song) => song.path));
 
+      await expect(copies.startUp, 'nothing covers the tab').toBeHidden();
       await testInfo.attach(`copy-shown-songs-${name}-copy-${index + 1}.png`, {
         body: await page.screenshot(), contentType: 'image/png',
       });

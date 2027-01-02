@@ -6,6 +6,8 @@ export class CopyShownSongs {
     this.rows = page.locator('#track-modal [data-track-row-path]');
     this.coverTexts = page.locator('#track-modal .album-track-table__cover-of');
     this.guestLines = page.locator('#track-modal .album-track-table__secondary');
+    // The loading screen a page load shows: while it is up it covers the whole page, and clicks pass through it.
+    this.startUp = page.locator('[data-startup-progress]');
   }
 
   tab(index) {

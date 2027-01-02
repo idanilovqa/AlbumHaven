@@ -142,6 +142,7 @@ def test_a_start_up_refusal_with_no_stored_rows_hands_the_replay_to_the_owner(mo
 def test_a_library_change_during_start_up_readiness_hands_the_journal_to_the_owner(monkeypatch):
     """Another writer's commit refuses the batch being replayed. Nothing is wrong with the library and nobody has to
     do anything, so the status shows no error."""
+    from music_app.services import scoped_relation_projection as scoped
     from music_app.services import state
     from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
 
@@ -150,6 +151,7 @@ def test_a_library_change_during_start_up_readiness_hands_the_journal_to_the_own
 
     requests = []
     monkeypatch.setattr(state, "ensure_relation_projection_ready", conflict)
+    monkeypatch.setattr(scoped, "relation_reconciliation_plan", lambda _config: {"action": "replay"})
     app = SimpleNamespace(config={}, library_state={}, logger=logging.getLogger("test"),
                           relation_reconciliation=SimpleNamespace(request=lambda: requests.append(True)))
 
@@ -159,6 +161,29 @@ def test_a_library_change_during_start_up_readiness_hands_the_journal_to_the_own
     assert requests == [True]
     assert app.library_state["relation_projection_rebuild_reason"] == "reconciliation_required"
     assert not app.library_state.get("last_error") and "relation_projection_failure" not in app.library_state
+
+
+def test_a_library_change_never_turns_start_ups_own_proof_into_the_whole_library_backfill(monkeypatch):
+    """A library-wide change waits: start-up proves it itself, and the owner would run the backfill for it. So
+    start-up's own bounded retry proves it again."""
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services import state
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+
+    def conflict(_config, **_kwargs):
+        raise GalleryPublicationConflict("Library sources changed")
+
+    requests = []
+    monkeypatch.setattr(state, "ensure_relation_projection_ready", conflict)
+    monkeypatch.setattr(scoped, "relation_reconciliation_plan", lambda _config: {"action": "backfill"})
+    app = SimpleNamespace(config={}, library_state={}, logger=logging.getLogger("test"),
+                          relation_reconciliation=SimpleNamespace(request=lambda: requests.append("backfill")),
+                          relation_startup_retry=SimpleNamespace(request=lambda: requests.append("start-up again")))
+
+    with pytest.raises(GalleryPublicationConflict):
+        state.ensure_runtime_relation_projection_ready(app)
+
+    assert requests == ["start-up again"]
 
 
 def test_a_library_change_during_the_queued_drain_hands_the_journal_to_the_owner(monkeypatch):

@@ -753,6 +753,18 @@
       ],
       "account": "unlinked_by_account_id"
     },
+    "library.local_album_song_returns": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ],
+        [
+          "local_track_id",
+          "track"
+        ]
+      ]
+    },
     "library.local_album_tag_exceptions": {
       "owner": [
         [

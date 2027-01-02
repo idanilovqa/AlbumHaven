@@ -16,7 +16,11 @@ def album_state(fixture, title):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         album = connection.execute("""select albums.id,albums.album_key,albums.metadata,owner.name as owner
           from library.local_albums albums left join library.local_artists owner on owner.id=albums.artist_id
-          where albums.title=%s""", (title,)).fetchone()
+          where albums.title=%s
+          -- Of two rows of one title the album is the one that holds songs: a row may be kept, empty, for songs
+          -- that joined the other.
+          order by exists (select 1 from library.local_tracks held where held.album_id=albums.id) desc, albums.id
+          limit 1""", (title,)).fetchone()
         assert album is not None
         credits = connection.execute("""select artist.name,credit.featured_kind
           from library.local_album_featured_artists credit join library.local_artists artist on artist.id=credit.artist_id

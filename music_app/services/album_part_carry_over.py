@@ -227,8 +227,11 @@ _PAIR = f"from {_ONE} join unnest(families.albums) other on other.id <> one.id"
 
 # Two albums of the family (a row of `families`) hold different choices a join would have to drop one of: an
 # album rating or disc rating of one account, an artist identity one of them was given by hand, different
-# additional artwork, or different covers the user chose. Equal choices, and a choice only one holds, are no
-# difference: the join carries those (carry_on_join, retire_vacated_local_albums).
+# additional artwork, or different covers of which one was chosen in the app. Equal choices, and a choice only one
+# holds, are no difference: the join carries those (carry_on_join, retire_vacated_local_albums).
+# A cover marked the user's is a choice only with its selection recorded (cover_selection_provenance): the mark
+# alone is also on covers nobody chose, and two of those that differ hold no join apart. One chosen in the app
+# beside another that differs does: the join would show only one of them.
 CHOICES_DIFFER_SQL = f"""(
     exists (select 1 {_PAIR}
             join app.album_ratings rated on rated.library_id = one.library_id and rated.album_key = one.album_key
@@ -255,9 +258,10 @@ CHOICES_DIFFER_SQL = f"""(
                             from library.local_album_additional_artworks art where art.album_id = one.id) as artworks(chosen)
         where artworks.chosen is not null) > 1
     or (select count(distinct jsonb_build_array(one.cover_path, one.metadata ->> 'remote_cover_url',
-                                                one.metadata ->> 'selected_local_cover_source_path'))
+                                                one.metadata ->> 'selected_local_cover_source_path')) > 1
+               and coalesce(bool_or(one.metadata ->> 'cover_selection_provenance' = 'explicit'), false)
         from {_ONE}
-        where one.metadata ->> 'cover_selection_origin' = 'user') > 1)"""
+        where one.metadata ->> 'cover_selection_origin' = 'user'))"""
 
 # The family's release decisions made by hand.
 MANUAL_DECISIONS_SQL = f"""(

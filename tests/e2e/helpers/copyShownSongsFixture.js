@@ -60,8 +60,10 @@ print(json.dumps({"owner": str(owner)}))
 `;
 
 // The application's own comparison of the seeded album, as the worker that matched it would ask for: it stores the
-// release's title for the song the files call "Untitled". Prints how many albums it compared.
+// release's title for the song the files call "Untitled". Prints how many albums it compared, each file's stored
+// corrected title by track number, and the rows the comparison stored (field, track, kind, mode).
 const COMPARE = `
+import json
 import sys
 import psycopg
 from psycopg.rows import dict_row
@@ -76,7 +78,18 @@ with psycopg.connect(sys.argv[1], row_factory=dict_row) as connection:
 repository = MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": sys.argv[1]},
     connect=lambda url: psycopg.connect(url, row_factory=dict_row))
-print(repository.refresh(album_ids=albums) if albums else 0)
+compared = repository.refresh(album_ids=albums) if albums else 0
+with psycopg.connect(sys.argv[1], row_factory=dict_row) as connection:
+    titles = [[row["track_number"], row["corrected_title"]] for row in connection.execute(
+        "select track_number, corrected_title from library.local_tracks where album_id = any(%s)"
+        " order by track_number, id", (albums,)).fetchall()]
+    rows = [[row["field"], row["track_number"], row["kind"], row["mode"]] for row in connection.execute(
+        "select stored.field, stored.track_number, stored.kind, stored.mode"
+        " from library.local_album_musicbrainz_correction_rows stored"
+        " join library.local_albums albums"
+        "   on albums.library_id = stored.library_id and albums.album_key = stored.album_key"
+        " where albums.id = any(%s) order by stored.field, stored.track_number", (albums,)).fetchall()]
+print(json.dumps({"compared": compared, "titles": titles, "rows": rows}))
 `;
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
@@ -188,5 +201,11 @@ export async function seedCopyShownSongsRows(fixture) {
   resolveIsolatedE2ESetupConnection(databaseUrl);
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', COMPARE, databaseUrl],
     { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
-  if (stdout.trim() !== '1') throw new Error(`The seeded album was not compared: "${stdout.trim()}".`);
+  const stored = JSON.parse(stdout);
+  const corrected = SHOWN_SONGS.flatMap((song, index) => (song.tag === song.title ? [] : [[index + 1, song.title]]));
+  const wanted = corrected.flatMap((entry) => COPY_FOLDERS.map(() => entry));
+  const got = stored.titles.filter(([, title]) => title !== null);
+  if (stored.compared !== 1 || JSON.stringify(got) !== JSON.stringify(wanted)) {
+    throw new Error(`The comparison of the seeded album did not store the corrected title for each copy's file: ${stdout.trim()}`);
+  }
 }

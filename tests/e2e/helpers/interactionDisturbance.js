@@ -159,7 +159,7 @@ const LATE_MS = 25;
 const PROCESSORS_EVERY_MS = 100;
 let currentWatch = null;
 
-export function startMomentWatch({ now = () => performance.now(), cpus = os.cpus, usage = process.cpuUsage } = {}) {
+export function startMomentWatch({ now = () => performance.now(), cpus = os.cpus, usage = process.cpuUsage, programs = null } = {}) {
   const readProcessors = () => {
     const times = cpus().map((processor) => processor.times);
     const idle = times.reduce((sum, each) => sum + each.idle, 0);
@@ -185,6 +185,7 @@ export function startMomentWatch({ now = () => performance.now(), cpus = os.cpus
   timer.unref();
   const watch = {
     tick,
+    programs,
     during({ startedAtMs, endedAtMs }) {
       tick(); // a pause still under way counts
       if (readings.at(-1).at < endedAtMs) readings.push(readProcessors());
@@ -207,6 +208,13 @@ export function startMomentWatch({ now = () => performance.now(), cpus = os.cpus
     busyPercentOfCase() {
       const all = readings.at(-1).all - readings[0].all;
       return all > 0 ? Math.round(100 * (readings.at(-1).busy - readings[0].busy) / all) : null;
+    },
+    caseSoFar() {
+      tick();
+      return {
+        processor: cpus()[0]?.model.trim(), processors: readings.at(-1).processors,
+        busyPercent: watch.busyPercentOfCase(), busyOverMs: round(readings.at(-1).at - readings[0].at),
+      };
     },
     stop() {
       clearInterval(timer);
@@ -271,6 +279,14 @@ function pageDuring(seen, { startedAtMs, endedAtMs }) {
   };
 }
 
+// One line for every case, slow or not: how busy the machine was all through it, and with what. A slow case's figures say
+// little without those of a good one on the same kind of processor.
+export async function writeCaseLoad(reportId, log = console.log) {
+  if (!currentWatch) return;
+  const load = { reportId, ...currentWatch.caseSoFar(), ...await currentWatch.programs?.duringCase() };
+  log(`[case-load] ${JSON.stringify(load)}`);
+}
+
 // One line, in the log and in the report, for each judged time of a case that is over its target, whether or not it is
 // within its limit. `rows` are the report's own. It judges nothing, and within the targets it does not touch the page.
 export async function writeSlowMeasures(page, rows, log = console.log, readConnections = readConnectionStarts) {
@@ -279,7 +295,7 @@ export async function writeSlowMeasures(page, rows, log = console.log, readConne
   const seen = await readKeptLongTasks(page);
   const connections = await readConnections();
   const sinceEpochMs = Date.now() - performance.now();
-  disturbances.slowMeasures = slow.map((row) => {
+  const entryOf = async (row) => {
     const { startedAtMs, endedAtMs, placedBy } = placeOfRow(row);
     return {
       metricId: row.metricId || row.key,
@@ -292,9 +308,13 @@ export async function writeSlowMeasures(page, rows, log = console.log, readConne
         // The runner looks up the app's log for this stretch once the start has ended (slow-measure-app-log.cjs).
         startedAt: round(startedAtMs + sinceEpochMs),
         ...connectionsAround(connections, { startedAt: startedAtMs + sinceEpochMs, lastedMs: endedAtMs - startedAtMs }),
+        ...await currentWatch?.programs?.during({ startedAt: startedAtMs + sinceEpochMs, lastedMs: endedAtMs - startedAtMs }),
       } : {}),
     };
-  });
-  for (const entry of disturbances.slowMeasures) log(`[slow-measure] ${JSON.stringify(entry)}`);
+  };
+  const entries = [];
+  for (const row of slow) entries.push(await entryOf(row));
+  disturbances.slowMeasures = entries;
+  for (const entry of entries) log(`[slow-measure] ${JSON.stringify(entry)}`);
   return disturbances.slowMeasures;
 }

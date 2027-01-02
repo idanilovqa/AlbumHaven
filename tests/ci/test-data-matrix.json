@@ -83645,6 +83645,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/startupProgress.spec.js",
+    "case": "a load that failed looks like the phone app's own black screen, in a light palette too, at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-failure-native-look"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
+    "case": "a load that failed looks like the phone app's own black screen, in a light palette too, at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-failure-native-look"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
     "case": "startup progress keeps a colored bar without a themed palette or the sign-in stylesheet",
     "profile": null,
     "setupScope": "suite",
@@ -118270,6 +118300,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the-front-cover-of-a-3-cover-stack-shows-on-first-open-after-reopening-and-after-shuffling"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "an album opened before its details are ready draws the card's picture and asks for no cover again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-opened-before-its-details-are-ready-draws-the-card-s-picture-and-asks-for-no-cover-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "with no picture on hand the cover is asked for once and stays when the details arrive",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "with-no-picture-on-hand-the-cover-is-asked-for-once-and-stays-when-the-details-arrive"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "on a dense screen the picture drawn while loading still takes the sharp one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-dense-screen-the-picture-drawn-while-loading-still-takes-the-sharp-one"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "the phone page header draws the picture on hand, and the address only when there is none",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-phone-page-header-draws-the-picture-on-hand-and-the-address-only-when-there-is-none"
     ],
     "ownerApproval": "approved"
   },

@@ -2,6 +2,7 @@ import { expect, test } from '../support/performanceFixtures.js';
 import {
   assertActiveReplacementContract,
   assertAudibleBoundaryCapture,
+  assertBoundaryStreamOpens,
   assertGaplessBoundaryCapture,
   assertLongWaveformTimingBudget,
   assertNearEndSeekContract,
@@ -138,12 +139,23 @@ test('FTC-PLAYER-016 production playback crosses a sample-exact stable-stream bo
       );
     });
 
-    const diagnostics = await stepLogger.step(
-      'Capture the same-quantum lossless boundary from the production worklet',
-      async () => waitForGaplessBoundary(page, {
-        expectedPromotedStreamId: continuityOpen.streamId,
-      }),
-    );
+    // The controls are kept the moment the third stream opens, and the page is read before the samples are compared:
+    // the replacement is so short that the player may have moved on by the time a busy machine has compared them.
+    const [diagnostics, atThirdOpen] = await Promise.all([
+      stepLogger.step(
+        'Capture the same-quantum lossless boundary from the production worklet',
+        async () => waitForGaplessBoundary(page, {
+          expectedPromotedStreamId: continuityOpen.streamId,
+        }),
+      ),
+      traffic.waitForControl({
+        type: 'open',
+        role: 'continuity',
+        path: replacement.path,
+      }).then(() => traffic.snapshotSince(0)),
+    ]);
+    const settledDiagnostics = await readGaplessPlaybackDiagnostics(page);
+    const controls = traffic.snapshotSince(0);
     const outgoingSamples = outgoing.expectedBoundarySamples || {};
     const incomingSamples = incoming.expectedBoundarySamples || {};
     assertGaplessBoundaryCapture(expect, diagnostics.boundaryCapture, {
@@ -158,31 +170,13 @@ test('FTC-PLAYER-016 production playback crosses a sample-exact stable-stream bo
       },
     });
 
-    await traffic.waitForControl({
-      type: 'open',
-      role: 'continuity',
-      path: replacement.path,
-    });
-    const settledDiagnostics = await readGaplessPlaybackDiagnostics(page);
-
-    const controls = traffic.snapshotSince(0);
-    const opens = controls.filter((control) => control.type === 'open');
-    const promotion = controls.find((control) => control.type === 'promote');
-    const replacementOpen = opens[2];
     expect(diagnostics.underruns).toBe(0);
-    expect(opens).toHaveLength(3);
-    expect(opens.map((control) => control.role)).toEqual([
-      'current',
-      'continuity',
-      'continuity',
-    ]);
-    expect(opens[0]?.path).toBe(outgoing.path);
-    expect(opens[1]?.path).toBe(incoming.path);
-    expect(promotion?.streamId).toBe(continuityOpen.streamId);
-    expect(replacementOpen?.path).toBe(replacement.path);
-    expect(replacementOpen?.streamId).not.toBe(opens[0]?.streamId);
-    expect(replacementOpen?.streamId).not.toBe(opens[1]?.streamId);
-    expect(controls.indexOf(replacementOpen)).toBeGreaterThan(controls.indexOf(promotion));
+    const replacementOpen = assertBoundaryStreamOpens(expect, {
+      atThirdOpen,
+      controls,
+      paths: [outgoing.path, incoming.path, replacement.path],
+      promotedStreamId: continuityOpen.streamId,
+    });
     expect(settledDiagnostics.currentStreamId).toBe(continuityOpen.streamId);
     expect(settledDiagnostics.continuityStreamId).toBe(replacementOpen.streamId);
     expect(settledDiagnostics.activeRoles).toEqual(['current', 'continuity']);

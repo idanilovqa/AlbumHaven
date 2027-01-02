@@ -30,7 +30,10 @@ test('a slow measure names the page\'s own long task or the test\'s own pause, w
     await rest();
     const heldByTest = await measureActionTime(async () => {
       const until = performance.now() + 400;
-      while (performance.now() < until);
+      const before = process.cpuUsage();
+      // On a busy machine 400 ms can hold less than half of them in computing: it goes on until it has computed enough.
+      const computedMs = () => { const { user, system } = process.cpuUsage(before); return (user + system) / 1000; };
+      while (performance.now() < until || computedMs() < 300);
     });
     noteTimingCheckpoint('held-by-test', heldByTest);
     await rest();

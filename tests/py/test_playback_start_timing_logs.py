@@ -133,6 +133,25 @@ def test_a_first_claim_logs_its_time_and_a_fast_heartbeat_logs_nothing(playback_
     assert "opaque-reference" not in caplog.text
 
 
+@pytest.mark.parametrize("prepare,tokens_only", [(None, False), (True, False), (False, True)])
+def test_only_a_player_that_keeps_songs_asks_for_tokens_of_unreachable_ones(playback_app, monkeypatch, prepare, tokens_only):
+    asked = []
+
+    class References:
+        def __init__(self, _config):
+            pass
+
+        def issue_batch(self, _actor, _tracks, *, on_media, **options):
+            asked.append(options.get("tokens_only", False))
+            return {"protocol": 1, "tracks": []}
+
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
+    body = {"protocol": 1, "tracks": [{"clientKey": "a", "path": "/private/library/song.flac"}],
+            **({} if prepare is None else {"prepare": prepare})}
+    assert run_asgi_request(playback_app, "POST", "/playback/refs", json_body=body)[0] == 200
+    assert asked == [tokens_only]
+
+
 def test_reference_batches_log_their_time_and_size_without_naming_a_track(playback_app, monkeypatch, caplog):
     from music_app.services.playback_references import PlaybackContractError
 

@@ -14,6 +14,9 @@ class _Cursor:
     def fetchone(self):
         return self._row
 
+    def fetchall(self):
+        return self._row
+
 
 class _Connection:
     def __init__(self, rows):
@@ -31,6 +34,8 @@ class _Connection:
         if "library.library_memberships" in sql:
             return _Cursor({"library_id": params[1]})
         identity = params[1]
+        if isinstance(identity, list):
+            return _Cursor([dict(item) for item in self._rows if item["private_path"] in identity])
         row = next((item for item in self._rows if identity in {item["id"], item["private_path"]}), None)
         return _Cursor(dict(row) if row else None)
 
@@ -97,12 +102,12 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
             if "library.library_memberships" in sql:
                 return _Cursor({"library_id": params[1]})
             if "cue_issue_segment" in sql:
-                return _Cursor({
-                    "track_id": 41, "program_id": 51, "media_source_id": 61,
+                return _Cursor([{
+                    "track_key": "cue:logical", "track_id": 41, "program_id": 51, "media_source_id": 61,
                     "private_path": str(media), "root_path": str(root),
                     "start_frame": 75, "end_frame": 225,
                     "sample_rate": 44100, "revision_sha256": "a" * 64,
-                })
+                }])
             if "cue_resolve_segment" in sql:
                 return _Cursor({
                     "track_id": params[1], "program_id": params[2],
@@ -146,7 +151,7 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
         service.resolve_cue_track_segment(actor, str(media))
 
 
-def test_listing_references_read_every_file_id_in_one_statement_and_refuse_an_unknown_path(tmp_path):
+def test_listing_references_read_every_file_id_in_one_statement_and_leave_out_an_unknown_path(tmp_path):
     root = tmp_path / "music"
     root.mkdir()
     rows = {str(root / f"{index}.flac"): index for index in range(1, 4)}
@@ -177,12 +182,31 @@ def test_listing_references_read_every_file_id_in_one_statement_and_refuse_an_un
     # No file exists: the listing names inventory rows only, and each token names its own file.
     for path, file_id in rows.items():
         assert service._resume_file_id(actor, issued[path]["resumeToken"]) == file_id
-    try:
-        service.issue_for_listing(actor, [*rows, str(root / "gone.flac")])
-    except PlaybackContractError as error:
-        assert error.status_code == 404
-    else:
-        raise AssertionError("an unknown path must refuse the listing")
+    # One song that is gone leaves the others playable: its row in the listing has no reference.
+    assert list(service.issue_for_listing(actor, [*rows, str(root / "gone.flac")])[1]) == list(rows)
+
+
+def test_a_hundred_songs_of_which_fifty_are_gone_take_two_statements(tmp_path):
+    root = tmp_path / "music"
+    root.mkdir()
+    rows = [{"id": index, "private_path": str(root / f"{index}.flac"), "root_path": str(root)} for index in range(1, 101)]
+    for row in rows[:50]:
+        (root / row["private_path"]).touch()
+    connection = _Connection(rows[:75])
+    actor = SimpleNamespace(is_authenticated=True, account_id=8, current_library_id=23,
+                            library_relationships=(SimpleNamespace(library_id=23),))
+    service = PlaybackReferenceService(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused", "hmac": {"secret": "x" * 32, "key_version": 1}},
+        connect=lambda _url: connection,
+    )
+    # Of the fifty gone, half are in the library without their file and half are not in it at all.
+    issued = service.issue_batch(actor, [{"clientKey": str(row["id"]), "path": row["private_path"]} for row in rows])
+
+    assert len(connection.queries) == 2, "the membership check and one read for every song"
+    assert [item["clientKey"] for item in issued["tracks"]] == [str(row["id"]) for row in rows]
+    assert [bool(item["playbackRef"]) for item in issued["tracks"]] == [
+        index < 50 for index in range(100)]
+    assert ["resumeToken" in item for item in issued["tracks"]] == [index < 75 for index in range(100)]
 
 
 def test_a_reference_names_the_rate_the_scan_read_so_the_first_open_is_not_refused(tmp_path):

@@ -850,6 +850,8 @@ def test_launch_sampler_records_only_production_status_responses(tmp_path, monke
     entry = json.loads(lines[0])
     assert entry["status"]["scan_phase"] == "discovering"
     assert entry["recordedAtEpochMs"] > 0
+    assert 0 < entry["startedAtEpochMs"] <= entry["recordedAtEpochMs"]
+    assert entry["durationMs"] >= 0
 
 
 def test_launch_sampler_defaults_to_low_overhead_bounded_polling(tmp_path):

@@ -5,12 +5,15 @@ const { applyFixtureAppearance } = require('./appearanceFixture');
 
 const root = path.resolve(__dirname, '../..');
 
+const logoSource = `data:image/png;base64,${fs.readFileSync(path.join(root, 'music_app/static/images/album-haven-cloud-vinyl.png')).toString('base64')}`;
+
 const renderProgressMarkup = initialPercent => fs.readFileSync(
   path.join(root, 'music_app/templates/components/startup-progress.html'),
   'utf8',
 )
   .replace(/{% set startup_progress_percent = [^%]+%}\s*/, '')
   .replaceAll('{{ startup_progress_percent }}', String(initialPercent))
+  .replace(/\/static\/images\/album-haven-cloud-vinyl\.png\?v=\{\{[^}]*\}\}/, logoSource)
   .replace(/{% if not startup_progress_percent %} hidden{% endif %}/, initialPercent ? '' : ' hidden')
   .replace(/<script[\s\S]*?<\/script>/, '');
 
@@ -171,6 +174,41 @@ test('an unreachable server says it cannot connect, with Retry; Reload is only f
   await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ broken: true }));
   await expect(page.locator('[data-startup-progress]')).toBeHidden();
 });
+
+for (const width of [390, 1280]) {
+  test(`a load that failed looks like the phone app's own black screen, in a light palette too, at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    await loadProgress(page, 50);
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+    await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
+    const overlay = page.locator('[data-startup-progress]');
+    const logo = overlay.locator('.startup-progress-logo');
+    const card = overlay.locator('.startup-progress-card');
+    const retry = page.getByRole('button', { name: 'Retry' });
+
+    await expect(overlay).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+    await expect(logo).toBeVisible();
+    expect(await logo.evaluate(image => image.complete && image.naturalWidth > 0), 'the logo is drawn').toBe(true);
+    await expect(card).toHaveCSS('background-color', 'rgb(8, 8, 8)');
+    await expect(card).toHaveCSS('border-top-width', '0px');
+    await expect(card).toHaveCSS('outline-style', 'none');
+    await expect(card).toHaveCSS('box-shadow', 'none');
+    await expect(retry).toHaveCSS('background-color', 'rgb(24, 24, 24)');
+    await expect(retry).toHaveCSS('color', 'rgb(255, 255, 255)');
+
+    const [logoBox, cardBox, retryBox, titleBox] = await Promise.all([
+      logo.boundingBox(), card.boundingBox(), retry.boundingBox(),
+      page.getByRole('heading', { name: "Can't connect to the server" }).boundingBox(),
+    ]);
+    expect(logoBox.y + logoBox.height, 'the logo stands above the card').toBeLessThanOrEqual(cardBox.y);
+    for (const box of [logoBox, cardBox]) {
+      expect(Math.abs(box.x + box.width / 2 - width / 2), 'centred').toBeLessThanOrEqual(1);
+    }
+    expect(cardBox.width).toBe(width === 390 ? 342 : 480);
+    expect(Math.abs(retryBox.x - titleBox.x), 'Retry stands under the words').toBeLessThanOrEqual(1);
+    await page.screenshot({ path: testInfo.outputPath(`startup-failure-${width}.png`) });
+  });
+}
 
 // Default accounts set no player tokens, and the app page does not load login.css.
 test('startup bar stays visible on the app page for a default-appearance account', async ({ page }) => {

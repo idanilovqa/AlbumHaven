@@ -1288,6 +1288,12 @@ jobs:
           $env:PGPASSWORD = $null
           python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20
 
+      # Twice no PowerShell step could start any more (0xC0000142): this says whether any program still could.
+      - name: Record which programs still start
+        if: ${{ failure() }}
+        continue-on-error: true
+        uses: ./.github/actions/process-start-record
+
       - name: Validate Python skip policy
         if: ${{ !cancelled() }}
         run: node scripts/ci/validate-foundation-gates.cjs --pytest-junit=${{ runner.temp }}\pytest-results.xml --allowed-skips=tests/ci/pytest-allowed-skips.json

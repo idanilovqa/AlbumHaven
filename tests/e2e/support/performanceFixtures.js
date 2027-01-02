@@ -13,11 +13,13 @@ import {
 } from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
 import {
-  drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances, startMomentWatch, writeSlowMeasures,
+  drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances, startMomentWatch, writeCaseLoad, writeSlowMeasures,
 } from '../helpers/interactionDisturbance.js';
+import { startProgramTimes } from '../helpers/programTimes.js';
 
 import {
   createPerformanceCheckpointRecorder,
+  attachScanStatusRequests,
   createScanStatusSampler,
   formatMegabytes,
   sampleMemoryPoint,
@@ -895,6 +897,7 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
       })),
     };
   }
+  await writeCaseLoad(config.reportId);
   await writeSlowMeasures(page, [
     ...(metricsPayload?.benchmarkValidation?.results || []), ...(metricsPayload?.timingsBeforeFailure || []),
   ]);
@@ -970,19 +973,21 @@ export const test = base.extend({
     await use(Object.freeze({ ...fixture, manifestPath, tracks: Object.freeze(tracks) }));
   },
 
-  scanStatusSampler: async ({}, use) => {
+  scanStatusSampler: async ({}, use, testInfo) => {
     const sampler = createScanStatusSampler();
     try {
       await use(sampler);
     } finally {
       await sampler.stop();
+      await attachScanStatusRequests(testInfo);
     }
   },
 
   performanceReport: async ({ stepLogger, testArtifacts }, use) => {
     let payload = null;
     resetClockDisturbances();
-    const watch = startMomentWatch();
+    const programs = await startProgramTimes();
+    const watch = startMomentWatch({ programs });
 
     try {
       await use({
@@ -992,6 +997,7 @@ export const test = base.extend({
       });
     } finally {
       watch.stop();
+      await programs?.stop();
     }
 
     if (!payload) {

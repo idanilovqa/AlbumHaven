@@ -6484,6 +6484,9 @@ def main() -> None:
         assert_production_runtime_configuration(
             _runtime_config(), temp_root, fixture_media_root=fixture_media_root
         )
+        from tests.e2e.support import stallReader
+
+        stallReader.start()
         app = create_asgi_app()
         _prepare_timing("app-created")
         from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset

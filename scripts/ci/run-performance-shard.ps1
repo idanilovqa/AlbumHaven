@@ -591,6 +591,14 @@ try {
     Prepare-PerformanceFixture
 
     $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
+    # Trial only, never merged: who keeps the interpreter's lock while the app is silent (tests/e2e/support/stallReader.py).
+    $trialCurrent = Join-Path $RepositoryRoot 'test-results\regression-gates\status-parts\current'
+    if (Test-Path -LiteralPath $trialCurrent) { Remove-Item -LiteralPath $trialCurrent -Recurse -Force }
+    New-Item -ItemType Directory -Path $trialCurrent -Force | Out-Null
+    $trialReader = (& $PythonPath (Join-Path $RepositoryRoot 'scripts\ci\trial_install_reader.py') (Join-Path $env:RUNNER_TEMP 'stall-reader') | Select-Object -Last 1)
+    if ($LASTEXITCODE -ne 0) { throw 'the stall reader was not installed' }
+    [IO.File]::WriteAllText((Join-Path $trialCurrent 'side.txt'), 'with')
+    [IO.File]::WriteAllText((Join-Path $trialCurrent 'reader.txt'), $trialReader)
     foreach ($target in $targetNames) {
         $targetIndex += 1
         if ($sharedAppFollowers -contains $target) { continue }
@@ -681,6 +689,9 @@ try {
                 })
                 Write-ShardProgress "target $unitTarget finished: $conclusion in $([Math]::Round($targetClock.Elapsed.TotalSeconds, 1)) s"
             }
+        }
+        foreach ($trialFile in @(Get-ChildItem -LiteralPath $trialCurrent -Filter '*-*.jsonl' -File | Sort-Object LastWriteTime)) {
+            Get-Content -LiteralPath $trialFile.FullName | ForEach-Object { Write-Host "[stall-reader] $($trialFile.BaseName) $_" }
         }
         $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $baseTarget
         if ($processCleanupFailed) { throw "Performance target $target process cleanup is unproven; stopping remaining targets." }

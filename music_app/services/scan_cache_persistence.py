@@ -3099,15 +3099,25 @@ class PostgresScanCacheAdapter:
                 results.append(result)
                 if result.get("cover_inherited_from_structural_edit") and result.get("inserted_destination_album"):
                     inherited_destination_ids.add(int(result["destination_album_id"]))
+            # An album this save makes or renames was not there under its name: it holds no songs of its own, so
+            # the albums emptied into it end, and their notifications and ratings go with their songs.
+            named_anew = {int(result["destination_album_id"]) for result in results if (
+                result.get("inserted_destination_album")
+                or result.get("source_album_id") == result.get("destination_album_id")
+                and result.get("source_album_key") != result.get("destination_album_key"))}
             for rebind in cover_lookup_rebinds:
-                connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+                joined_album_id = rebind.pop("joined_album_id")
+                if joined_album_id is None or joined_album_id in named_anew:
+                    connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
             # Every move is given, as an album's tracks may have gone to several; none is, where no group emptied an
             # album. A group whose tracks leave for Loose Tracks does not say whether it did.
             if any(result.get("retired_album_keys") or "retained_album_membership" in result for result in results):
-                # The files are named only when an album that was there took some: a new one holds none of its own.
-                joined_one = any(not result.get("inserted_destination_album") for result in results)
+                # The files are named only where an album that was there under its name took them; songs that stay
+                # in their album join none.
                 retire_vacated_local_albums(connection, vacated_album_moves, moved_paths=[
-                    path for paths in groups for path in paths] if joined_one else ())
+                    path for paths, result in zip(groups, results) for path in paths
+                    if result.get("source_album_id") != result.get("destination_album_id")
+                    and int(result["destination_album_id"]) not in named_anew])
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -3557,7 +3567,9 @@ class PostgresScanCacheAdapter:
             joins_a_stored_album = (
                 source_album_id != destination_album_id and not result.get("inserted_destination_album"))
             if (
-                rebind_cover_lookup_tasks and source_album_id and not joins_a_stored_album
+                rebind_cover_lookup_tasks and source_album_id
+                # A multi-group save knows only after its last group whether the album was there under its name.
+                and (not joins_a_stored_album or cover_lookup_rebinds is not None)
                 and source_album_track_file_count == input_path_count
             ):
                 rebind = {
@@ -3573,6 +3585,7 @@ class PostgresScanCacheAdapter:
                 if cover_lookup_rebinds is None:
                     connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
                 else:
+                    rebind["joined_album_id"] = destination_album_id if joins_a_stored_album else None
                     cover_lookup_rebinds.append(rebind)
             with persistence_stage("semantic_album_reconciliation"):
                 merged_albums = _execute_semantic_local_album_reconciliation(
@@ -10409,6 +10422,11 @@ def _persist_structural_album_tag_edit_sql(
                   exists (select 1 from existing_destination_album)
                   and (select input_path_count from selection_scope) = (
                         select count(*) from source_album_track_files
+                      )
+                  -- An album that holds songs of its own keeps its own ratings: the songs bring it none.
+                  and not exists (
+                        select 1 from library.local_tracks as own
+                        join existing_destination_album on existing_destination_album.id = own.album_id
                       )
                 )
           on conflict (account_id, library_id, album_key) do nothing

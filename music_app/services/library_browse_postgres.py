@@ -59,6 +59,7 @@ from music_app.services.artist_credits import deduplicate_repeated_album_artist_
 from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services import mixed_track_list
+from music_app.services.empty_local_album_retirement import KEPT_WITHOUT_SONGS_SQL as _KEPT_WITHOUT_SONGS_SQL
 from music_app.services.musicbrainz_cover_credits_postgres import TRACK_COVERS_SQL
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
@@ -8505,7 +8506,12 @@ def _album_folder_sources(album: Mapping[str, object]) -> list[dict[str, object]
     if len(set(folders.values())) < 2:  # Nearly every album: its songs' titles and lengths are not compared.
         return []
     groups = album_folder_groups({**track, "folder": folders[parent]} for parent, track in zip(parents, tracks))
-    return folder_sources(tracks, groups) if len(groups) >= 2 else []
+    if len(groups) < 2:
+        return []
+    # Each file's own album rating, as its tags carry it: Combine asks which to keep where the folders differ.
+    ratings = {str(entry.get("path") or ""): entry.get("album_rating")
+               for entry in album.get("_file_entries") or () if isinstance(entry, Mapping)}
+    return folder_sources([{**track, "album_rating": ratings.get(str(track["path"]))} for track in tracks], groups)
 
 
 def _album_in_multiple_folders(album: Mapping[str, object]) -> bool:
@@ -14022,12 +14028,9 @@ def _artist_musicbrainz_projection_joins_sql(
                 select 1 from library.album_bonus_joins joins
                 where joins.library_id = identity_album.library_id and joins.bonus_album_key = identity_album.album_key
                   and joins.state = 'joined' and joins.applied_at is not null)
-              -- Nor an album kept, empty, for songs renamed onto another album's name (local_album_song_returns).
-              and not exists (
-                select 1 from library.local_album_song_returns awaited
-                where awaited.library_id = identity_album.library_id and awaited.album_key = identity_album.album_key
-                  and not awaited.origin_only
-                  and not exists (select 1 from library.local_tracks own where own.album_id = identity_album.id))
+              -- Nor an album kept without songs for songs renamed onto another album's name (0994).
+              and not {_KEPT_WITHOUT_SONGS_SQL.format(
+                  library_id="identity_album.library_id", album_key="identity_album.album_key")}
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true
@@ -14276,6 +14279,9 @@ def _root_gallery_page_rows_sql(*, named_artists: bool = False, facts: frozenset
            and library.local_artists.id = featured.artist_id
           where library.local_albums.id = any(%(gallery_album_ids)s::bigint[])
             and ({_visible_album_clause("library.local_albums")})
+            -- Not an album kept without songs (0994): its card goes with its songs, whatever is published yet.
+            and not {_KEPT_WITHOUT_SONGS_SQL.format(
+                library_id="library.local_albums.library_id", album_key="library.local_albums.album_key")}
             {artist_clause}
         )
         select

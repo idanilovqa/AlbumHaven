@@ -24,7 +24,7 @@ out of the joined album after which none of those songs is on it any more.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from music_app.services.album_part_carry_over import _DISC_RAW_SQL, DISC_KEY_SQL
@@ -102,6 +102,8 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.sound_lookups",
         # The songs an album kept empty waits for, and those an album took from one (0994).
         "library.local_album_song_returns",
+        # That the album is kept without songs (0994), for the lists of albums.
+        "library.local_albums_without_songs",
     }
 )
 
@@ -123,6 +125,27 @@ _NO_TRACK_SQL = """not exists (
 # join put on its main album (album_bonus_joins, applied): that row stays, with its id, key and all it holds,
 # for the songs to go back to.
 _SONG_RETURNS = "library.local_album_song_returns"
+# One row per album kept without songs: what the lists of albums read, by the album's key, in place of its songs.
+_WITHOUT_SONGS = "library.local_albums_without_songs"
+# True when the row (library and key given) is an album kept without songs.
+KEPT_WITHOUT_SONGS_SQL = f"""exists (
+      select 1 from {_WITHOUT_SONGS} as without_songs
+      where without_songs.library_id = {{library_id}} and without_songs.album_key = {{album_key}})"""
+# The albums that hold a song again are no longer kept without songs: those given, or every such album.
+_HOLD_SONGS_AGAIN_SQL = f"""delete from {_WITHOUT_SONGS} as without_songs
+    using library.local_albums as album
+    where album.library_id = without_songs.library_id and album.album_key = without_songs.album_key
+      and (%(album_ids)s::bigint[] is null or album.id = any(%(album_ids)s::bigint[]))
+      and exists (select 1 from library.local_tracks as song where song.album_id = album.id)"""
+
+
+def forget_albums_holding_songs_again(connection: Any, album_ids: Iterable[int] | None = None) -> None:
+    """The gallery publication's first step, before it reads what to publish: an album of its batch that holds a
+    song again is no longer kept without songs. ``album_ids``: the batch; None: a publication of the whole
+    library. The only place such a row is deleted, beside its album's own deletion."""
+    ids = None if album_ids is None else sorted({int(album_id) for album_id in album_ids})
+    if ids is None or ids:
+        connection.execute(_HOLD_SONGS_AGAIN_SQL, {"album_ids": ids})
 # True when the row (alias `album`) is kept for songs that joined another album and are still on it.
 WAITS_FOR_SONGS_SQL = f"""exists (
       select 1 from {_SONG_RETURNS} as awaited
@@ -231,6 +254,10 @@ _KEEP_FOR_SONGS_SQL = f"""with moved as (
       on conflict (library_id, album_key, local_track_id)
         do update set joined_album_key = excluded.joined_album_key, origin_only = false
       returning library_id, album_key
+    ), without_songs as (
+      insert into {_WITHOUT_SONGS} (library_id, album_key)
+      select distinct kept.library_id, kept.album_key from kept
+      on conflict (library_id, album_key) do nothing
     )
     select distinct album.id from kept
     join library.local_albums as album on album.library_id = kept.library_id and album.album_key = kept.album_key"""
@@ -383,6 +410,7 @@ def retire_vacated_local_albums(
     *,
     moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None = None,
     moved_paths: Iterable[str] | None = None,
+    before_retiring: Callable[[set[int]], object] | None = None,
 ) -> set[int]:
     """Retire album rows that tracks moved out of and left empty, after carrying their ratings, artist identity
     and what a person decided about them to each successor.
@@ -400,7 +428,29 @@ def retire_vacated_local_albums(
     (carry_choices) and one that queues the albums a split left to be matched again.
 
     Returns the ids of the emptied albums it kept for their songs; every other emptied album is retired.
+
+    ``before_retiring`` is called once with those ids, before any row is deleted: what must leave a retired album
+    first (its Cover Look Up notifications go with the row) is moved there.
     """
+    told: list[set[int]] = []
+
+    def kept_is_known(kept: set[int]) -> None:
+        if before_retiring is not None and not told:
+            told.append(kept)
+            before_retiring(kept)
+
+    kept = _retire_vacated_local_albums(connection, moves, moved_tracks, moved_paths, kept_is_known)
+    kept_is_known(kept)
+    return kept
+
+
+def _retire_vacated_local_albums(
+    connection: Any,
+    moves: Iterable[tuple[int, int | None]],
+    moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None,
+    moved_paths: Iterable[str] | None,
+    kept_is_known: Callable[[set[int]], None],
+) -> set[int]:
     successors: dict[int, set[int | None]] = {}
     kept: set[int] = set()
     for album_id, successor_id in moves:
@@ -435,6 +485,7 @@ def retire_vacated_local_albums(
             parameters["successor_ids"] = [target for _album_id, target in left]
             if not emptied:
                 return kept
+    kept_is_known(kept)
     bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
     choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
     if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):

@@ -4,6 +4,7 @@ The app's side writes one byte every 100 ms into the second process's input. Whe
 reads the app's Python stacks from outside with py-spy, every 150 ms until the silence ends: the same place each time is one
 long call, changing places are many. It keeps module and function names with their line, times and exit codes: no paths,
 arguments or values. The app's side notes each garbage-collector pass from 2 ms on: when, how long, which generation.
+The second process also measures the machine every 50 ms, in numbers only: a silence it shares is the machine's, not the app's.
 GitHub's own runners only."""
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parents[3] / "test-results/regression-gates/status-parts/current"
@@ -114,13 +115,62 @@ def _read_stacks(program: str, pid: str) -> dict:
             "others": [f"{count}x {name}" for name, count in others.most_common(30)]}
 
 
+class _Disk(ctypes.Structure):  # Windows' DISK_PERFORMANCE
+    _fields_ = [(name, ctypes.c_longlong) for name in ("read", "written", "readTime", "writeTime", "idle")] + [
+        (name, ctypes.c_ulong) for name in ("reads", "writes", "queue", "splits")] + [
+        ("at", ctypes.c_longlong), ("number", ctypes.c_ulong), ("manager", ctypes.c_wchar * 8)]
+
+
+class _Machine:
+    """Every 50 ms one row: [when, how late this process woke ms, processors busy %, processor time counted % of the time
+    passed (under 100: the host kept it), each disk's queue, each disk's busy %]."""
+
+    def __init__(self, write_late) -> None:
+        self.rows, self._write_late = deque(maxlen=400), write_late
+        self._kernel = ctypes.WinDLL("kernel32")
+        self._kernel.CreateFileW.restype = ctypes.c_void_p
+        opened = [self._kernel.CreateFileW(f"\\\\.\\PhysicalDrive{number}", 0, 3, None, 3, 0, None) for number in range(4)]
+        self._disks = [ctypes.c_void_p(handle) for handle in opened if handle != ctypes.c_void_p(-1).value]
+        threading.Thread(target=self._measure, daemon=True).start()
+
+    def _read(self) -> tuple[float, list[int], list[_Disk]]:
+        times, disks, size = [ctypes.c_ulonglong() for _ in range(3)], [], ctypes.c_ulong()
+        self._kernel.GetSystemTimes(*(ctypes.byref(value) for value in times))
+        for handle in self._disks:
+            disk = _Disk()
+            if self._kernel.DeviceIoControl(handle, 0x70020, None, 0, ctypes.byref(disk), ctypes.sizeof(disk), ctypes.byref(size), None):
+                disks.append(disk)
+        return time.perf_counter(), [value.value for value in times], disks
+
+    def _measure(self) -> None:
+        before = self._read()
+        while True:
+            time.sleep(LOOK_SECONDS)
+            now = self._read()
+            passed = now[0] - before[0]
+            idle, kernel, user = (new - old for new, old in zip(now[1], before[1]))  # the kernel's time holds the idle time
+            row = [now[0], round((passed - LOOK_SECONDS) * 1000), round(100 - 100 * idle / max(1, kernel + user)),
+                   round((kernel + user) / (passed * 1e5 * os.cpu_count())), [disk.queue for disk in now[2]],
+                   [round(100 - 100 * (new.idle - old.idle) / max(1, new.at - old.at)) for new, old in zip(now[2], before[2])]]
+            self.rows.append(row)
+            if row[1] >= 200:
+                self._write_late({"epoch": round(time.time() * 1000), "lateMs": row[1], "machine": row[2:]})
+            before = now
+
+    def since(self, start: float) -> list[list]:
+        return [[round((row[0] - start) * 1000), *row[1:]] for row in list(self.rows) if row[0] > start]
+
+
 def _main(pid: str, folder: Path) -> None:
     program, born = (folder / "reader.txt").read_text(encoding="utf-8").strip(), time.perf_counter()
     heard, late, stalls = [born], 0.0, 0
 
-    def write(entry: dict) -> None:
-        with (folder / f"stalls-{pid}.jsonl").open("a", encoding="utf-8") as out:
+    def write(entry: dict, name: str = "stalls") -> None:
+        with (folder / f"{name}-{pid}.jsonl").open("a", encoding="utf-8") as out:
             out.write(json.dumps(entry) + "\n")
+
+    write({"reader": os.getpid()}, "machine")
+    machine = _Machine(lambda entry: write(entry, "machine"))
 
     def listen() -> None:
         while os.read(0, 4096):
@@ -153,7 +203,9 @@ def _main(pid: str, folder: Path) -> None:
                 time.sleep(0.01)
         while heard[0] == last:
             time.sleep(0.01)
-        write({**entry, "wholeMs": round((heard[0] - last) * 1000), "readings": readings})
+        until = heard[0]
+        time.sleep(LOOK_SECONDS)  # the machine's row that covers the silence's end
+        write({**entry, "wholeMs": round((until - last) * 1000), "readings": readings, "machine": machine.since(last)})
 
 
 if __name__ == "__main__":

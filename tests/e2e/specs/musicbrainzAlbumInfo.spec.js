@@ -228,3 +228,33 @@ test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown 
     await utilityLogHistoryActions.expectUndoRefused(CHOSEN_AGAIN);
   });
 });
+
+test('FTC-MBID-089 a pasted link to a release of the album\'s own band names the release and the band before saving, and closing then keeps nothing', { tag: '@area:album-details' }, async ({
+  galleryActions, musicBrainzInfoActions, searchToolbarActions, stepLogger,
+}) => {
+  const own = pasted.artist.name;
+  const none = { lines: [`This album belongs to ${own}`], alerts: [NO_RELEASE], reference: '', saveEnabled: false };
+  await openArtist({ galleryActions, searchToolbarActions }, own);
+
+  await stepLogger.step('The album has no release yet: the window names its band alone, and Save is off', async () => {
+    await musicBrainzInfoActions.open(pasted.title, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({ ...none, helper: HINT }));
+  });
+
+  await stepLogger.step('A pasted link to a release of the same band is checked: the window names the release and the band, and Save turns on', async () => {
+    await musicBrainzInfoActions.paste(`https://musicbrainz.org/release/${pasted.release}`, title(pasted));
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
+      lines: [`Release: ${title(pasted)}`, `This album belongs to ${own}`],
+      alerts: [NO_RELEASE], saveEnabled: true,
+    }));
+  });
+
+  await stepLogger.step('Closing with the checked release in the window saves nothing: opened again, the album has no release', async () => {
+    await musicBrainzInfoActions.closeDialog();
+    // Still under its band, and its menu still offers to add a release.
+    await openArtist({ galleryActions, searchToolbarActions }, own);
+    await musicBrainzInfoActions.open(pasted.title, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({ ...none, helper: HINT }));
+    await musicBrainzInfoActions.closeDialog();
+  });
+});

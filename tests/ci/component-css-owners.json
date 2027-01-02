@@ -82,11 +82,13 @@
         "mobile-artist-info-close",
         "mobile-bar-action",
         "mobile-tree-edge-anchor",
+        "musicbrainz-lookup-results-close",
         "non-album-modal-back",
         "page-gallery-bar__back",
         "page-gallery-bar__back--narrow-only",
         "player-collapse-button",
         "player-transport-icon",
+        "series-kind-edit",
         "settings-button__icon",
         "shell-navigation-compact-action",
         "shell-navigation-rail-toggle",
@@ -109,11 +111,16 @@
       "hostAttributes": [
         "data-close-cover-lookup-delete-confirm",
         "data-close-cover-lookup-modal",
+        "data-close-musicbrainz-lookup-results",
         "data-close-repair-confirm",
         "data-close-tag-edit-confirm",
         "data-close-tag-editor",
+        "data-confirm-tag-edit",
         "data-gallery-bar-action",
         "data-gallery-view-choice",
+        "data-musicbrainz-choice",
+        "data-open-edits-queue-data-correction",
+        "data-open-problematic-files-from-lookup",
         "data-open-tag-edit-confirm",
         "data-save-cover-lookup-remote",
         "data-settings-parent",
@@ -193,6 +200,7 @@
         "search-field-action"
       ],
       "hostClasses": [
+        "musicbrainz-manual-field",
         "search-input-wrap"
       ],
       "hostAttributes": [
@@ -214,12 +222,28 @@
         "on-page-alert",
         "small-alert",
         "alert-label",
+        "alert-label-change",
         "ui-status-badge"
       ],
       "hostClasses": [],
       "hostAttributes": [
         "data-on-page-alert"
       ]
+    },
+    {
+      "id": "hover-label",
+      "name": "HoverLabel",
+      "owners": [
+        "music_app/static/js/runtime/hover-label.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/hover-label.css"
+      ],
+      "classes": [
+        "hover-label"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
     },
     {
       "id": "dialogs",
@@ -241,7 +265,10 @@
         "app-form-reading",
         "app-form-anchored"
       ],
-      "hostClasses": [],
+      "hostClasses": [
+        "musicbrainz-lookup-results-dialog",
+        "musicbrainz-lookup-results-modal"
+      ],
       "hostAttributes": []
     },
     {

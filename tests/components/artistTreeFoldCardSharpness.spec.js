@@ -79,7 +79,7 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
     window.scheduleBrowserTimeout = (callback, delay) => setTimeout(callback, delay);
   });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
-  for (const script of ['gallery-main-state.js', 'gallery-main-components.js', 'shell-navigation-drawer.js']) {
+  for (const script of ['view-state-helpers.js', 'gallery-main-state.js', 'gallery-main-components.js', 'shell-navigation-drawer.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', script) });
   }
   await page.addScriptTag({ content: `${gridSource.slice(0, gridSource.indexOf('const virtualGrid ='))}

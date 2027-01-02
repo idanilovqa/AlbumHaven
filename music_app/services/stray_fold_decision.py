@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
+from time import perf_counter
 from typing import Any
 
 from psycopg.types.json import Jsonb
 
 from music_app.services import scan_cache_persistence as saves
+from music_app.services.edit_tag_timings import persistence_lap, record_persistence_stage
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.metadata import normalize_exception_value
@@ -132,6 +134,7 @@ _DECISION_SQL = """
           where album_id = any(array(select id from scoped_albums))
         ), active_tracks as materialized (
           select id, album_id, library.duplicate_identity_text(title) as title_identity, duration_seconds,
+            track_number, coalesce(nullif(disc_number, 0), 1) as disc,
             row_number() over (
               partition by album_id
               order by coalesce(disc_number, 1), coalesce(track_number, 2147483647), id
@@ -233,7 +236,8 @@ _COMMITTED_KEYED_READS = {
 
 def _committed_decision_sql() -> str:
     """The rule over the committed library, scoped by the saved files' albums as stored: nothing is proposed,
-    so no stored path is replaced. One statement, answering only the albums that fold."""
+    so no stored path is replaced. One statement, answering the database's time when it began to run, beside each
+    album that folds; that time alone when none does."""
     sql = _COMMITTED_FILES_SQL + _DECISION_SQL.split("with ", 1)[1]
     for read, keyed in _COMMITTED_KEYED_READS.items():
         if sql.count(read) != 1:
@@ -249,7 +253,11 @@ def _committed_decision_sql() -> str:
         if parameter not in sql:
             raise RuntimeError(f"The decision SQL no longer takes {parameter}.")
         sql = sql.replace(parameter, committed)
-    return sql + """        where owners.paths is not null
+    return f"""
+    select began.execution_began_at, folds.*
+    from (select clock_timestamp() as execution_began_at) began
+    left join ({sql}        where owners.paths is not null
+    ) folds on true
 """
 
 
@@ -266,49 +274,11 @@ def decide_stray_folds(
     """Every album the save can fold or unfold, with the album it would fold into."""
     # Read first: a save committing while this decides makes the answer read as stale.
     revision = int(saves._load_inventory_mutation_revision(connection) or 0)
-    previous, updated = dict(previous_entries), dict(updated_entries)
-    edited = {row["private_path"]: row for row in connection.execute(
-        _EDITED_SQL, {"paths": sorted(previous)},
-    ).fetchall()}
-    if not edited:
+    planned = _planned_albums(connection, previous_entries, updated_entries, changed_fields)
+    if planned is None:
         return {"inventory_mutation_revision": revision, "albums": []}
-    library_id = next(iter(edited.values()))["library_id"]
+    edited, updated, library_id, album_of_path, albums = planned
     paths = sorted(edited)
-    moves_albums = not set(changed_fields) <= saves._TARGETED_INVENTORY_EDIT_FIELDS
-    # The groups only say where a moved album goes.
-    groups = (
-        saves._structural_tag_edit_groups(connection, paths, previous, updated, set(changed_fields))[0]
-        if moves_albums else ()
-    )
-    separate_keys, owner_separate_keys = (
-        saves._load_separate_release_key_sets(connection) if moves_albums else (set(), set())
-    )
-
-    albums: dict[int, dict[str, object]] = {}
-    album_of_path = {path: edited[path]["album_id"] for path in paths}
-    new_album_of_key: dict[str, int] = {}
-    for group in groups:
-        # A track left with a blank Album or an Exception joins no named album (the save's own blank-album
-        # persistence keeps it where it is stored), so it neither folds nor takes a destination album.
-        group = [path for path in group if str(updated[path].get("album") or "").strip()
-                 and not normalize_exception_value(updated[path].get("exception_type"))]
-        if not group:
-            continue
-        source = edited[group[0]]
-        destination = saves._structural_destination_album_projection(
-            build_albums_from_file_cache, {path: updated[path] for path in group},
-            frozenset(changed_fields), separate_keys,
-        )
-        album = _destination_album(
-            connection, library_id, source, group, destination, changed_fields, separate_keys,
-            owner_separate_keys, new_album_of_key,
-        )
-        for path in group:
-            album_of_path[path] = album["id"]
-        if "album_key" in album:
-            albums[album["id"]] = album
-            new_album_of_key[str(album["album_key"])] = album["id"]
-
     scope = {row["album_id"] for row in edited.values()} | {album for album in album_of_path.values() if album > 0}
     rows = connection.execute(_DECISION_SQL, {
         "library_id": library_id,
@@ -338,6 +308,107 @@ def _album_answer(row: Mapping[str, object], left: set[int]) -> dict[str, object
     }
 
 
+def _planned_albums(connection, previous_entries, updated_entries, changed_fields):
+    """The album each edited track is in after the save, by the save's own rule: (edited rows by path, updated
+    entries, library id, album id by path, proposed new or re-keyed albums by id). None when no edited file is
+    stored. Bounded by the edited albums."""
+    previous, updated = dict(previous_entries), dict(updated_entries)
+    edited = {row["private_path"]: row for row in connection.execute(
+        _EDITED_SQL, {"paths": sorted(previous)},
+    ).fetchall()}
+    if not edited:
+        return None
+    library_id = next(iter(edited.values()))["library_id"]
+    paths = sorted(edited)
+    moves_albums = not set(changed_fields) <= saves._TARGETED_INVENTORY_EDIT_FIELDS
+    # The groups only say where a moved album goes.
+    groups = (
+        saves._structural_tag_edit_groups(connection, paths, previous, updated, set(changed_fields))[0]
+        if moves_albums else ()
+    )
+    separate_keys, owner_separate_keys = (
+        saves._load_separate_release_key_sets(connection) if moves_albums else (set(), set())
+    )
+
+    albums: dict[int, dict[str, object]] = {}
+    album_of_path = {path: edited[path]["album_id"] for path in paths}
+    new_album_of_key: dict[str, int] = {}
+    for group in groups:
+        # A track left with a blank Album or an Exception joins no named album (the save's own blank-album
+        # persistence keeps it where it is stored), so it neither folds nor takes a destination album.
+        group = [path for path in group if not saves.is_on_no_album(updated[path])]
+        if not group:
+            continue
+        source = edited[group[0]]
+        destination = saves._structural_destination_album_projection(
+            build_albums_from_file_cache, {path: updated[path] for path in group},
+            frozenset(changed_fields), separate_keys,
+        )
+        album = _destination_album(
+            connection, library_id, source, group, destination, changed_fields, separate_keys,
+            owner_separate_keys, new_album_of_key,
+        )
+        for path in group:
+            album_of_path[path] = album["id"]
+        if "album_key" in album:
+            albums[album["id"]] = album
+            new_album_of_key[str(album["album_key"])] = album["id"]
+    return edited, updated, library_id, album_of_path, albums
+
+
+def joined_albums(
+    connection: Any,
+    *,
+    previous_entries: Mapping[str, dict[str, object]],
+    updated_entries: Mapping[str, dict[str, object]],
+    changed_fields: set[str],
+) -> list[dict[str, object]]:
+    """The albums this save makes one: each album it leaves with no tracks, all of them going to one album, joins
+    that album (one that exists, or a new one). A join lists the stored album keys it makes one, the destination
+    first when it is stored, and needs two. Tracks that split off, or leave part of an album behind, join
+    nothing. Read-only; one count per edited album."""
+    planned = _planned_albums(connection, previous_entries, updated_entries, changed_fields)
+    if planned is None:
+        return []
+    edited, _updated, library_id, album_of_path, albums = planned
+    by_source: dict[int, list[str]] = defaultdict(list)
+    for path, row in edited.items():
+        by_source[int(row["album_id"])].append(path)
+    key_of = {int(row["album_id"]): row["album_key"] for row in edited.values()}
+    emptied: dict[int, list[int]] = defaultdict(list)
+    for album_id, paths in by_source.items():
+        destinations = {album_of_path[path] for path in paths}
+        if len(destinations) != 1 or album_id in destinations:
+            continue
+        if len(paths) < connection.execute(
+                _SOURCE_FILES_SQL, {"library_id": library_id, "album_id": album_id}).fetchone()["files"]:
+            continue
+        emptied[next(iter(destinations))].append(album_id)
+    stored = {destination for destination in emptied if destination < _NEW_ALBUM_IDS and destination not in key_of}
+    if stored:
+        key_of.update({row["id"]: row["album_key"] for row in connection.execute(
+            "select id, album_key from library.local_albums where library_id = %s and id = any(%s::bigint[])",
+            (library_id, sorted(stored)))})
+    joins = []
+    for destination, sources in sorted(emptied.items()):
+        members = ([destination] if destination < _NEW_ALBUM_IDS else []) + sorted(sources)
+        if len(members) < 2:
+            continue
+        joins.append({
+            "album_keys": [key_of[album_id] for album_id in members],
+            "library_id": library_id,
+            # The joined album's title when the save names it anew; otherwise the stored album's own.
+            "title": str((albums.get(destination) or {}).get("title") or ""),
+            "emptied_keys": [key_of[album_id] for album_id in sorted(sources)],
+            "moved_paths": sorted(path for album_id in sources for path in by_source[album_id]),
+            # The destination was there under its name before this save (first of ``album_keys``): not a new
+            # album, and not one the save itself renames.
+            "onto_stored": destination < _NEW_ALBUM_IDS and str(
+                (albums.get(destination) or {}).get("album_key") or key_of[destination]) == str(key_of[destination]),
+        })
+    return joins
+
+
 def decide_stray_folds_for_save(
     config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]],
 ) -> dict[str, object]:
@@ -361,20 +432,10 @@ def _decide_for_save(
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
         connection.execute(f"set local statement_timeout = {DECISION_TIMEOUT_MS}")
         made_from = saves._load_inventory_mutation_revision(connection)
-        previous = PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths(set(updates))
-        if set(updates) - set(previous):
+        entries = save_entries(config, updates)
+        if entries is None:
             return {"ok": False, "code": "outdated"}
-        updated, changed_fields = {}, set()
-        for path, values in updates.items():
-            entry = dict(previous[path])
-            for field in _DECIDING_FIELDS & set(values):
-                value, was = _tag_value(field, values[field]), _tag_value(field, entry.get(field))
-                if value != was:
-                    entry[field] = value
-                    changed_fields.add(field)
-            if "exception_type" in values:
-                entry["exception_type"] = normalize_exception_value(values["exception_type"])
-            updated[path] = entry
+        previous, updated, changed_fields = entries
         if not changed_fields:
             return {"ok": True, "inventory_mutation_revision": made_from, "albums": []}
         try:
@@ -391,6 +452,26 @@ def _decide_for_save(
         if saves._load_inventory_mutation_revision(connection) != made_from:
             return {"ok": False, "code": "outdated", "revision_moved": True}
     return {"ok": True, **decision}
+
+
+def save_entries(config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]]):
+    """(stored entries, entries as this save leaves them, the deciding fields it changes) for ``updates``, read
+    by their paths; None when one of them is no longer stored."""
+    previous = PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths(set(updates))
+    if set(updates) - set(previous):
+        return None
+    updated, changed_fields = {}, set()
+    for path, values in updates.items():
+        entry = dict(previous[path])
+        for field in _DECIDING_FIELDS & set(values):
+            value, was = _tag_value(field, values[field]), _tag_value(field, entry.get(field))
+            if value != was:
+                entry[field] = value
+                changed_fields.add(field)
+        if "exception_type" in values:
+            entry["exception_type"] = normalize_exception_value(values["exception_type"])
+        updated[path] = entry
+    return previous, updated, changed_fields
 
 
 def _tag_value(field: str, value: object) -> object:
@@ -500,12 +581,26 @@ def decide_committed_folds(
              if str(path).strip() and isinstance(values, Mapping) and _DECIDING_FIELDS & set(values)}
     if not paths:
         return {"ok": True, "albums": []}
-    # The timeout, then one statement.
+    # The timeout, then one statement. The save's log line names each step: a check is slow now and then, and only
+    # the slow one can say whether it waited for a connection, was planned or ran for that time.
+    lap = persistence_lap()
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
-        connection.execute(f"set local statement_timeout = {DECISION_TIMEOUT_MS}")
+        lap("connection")
+        first = connection.execute(
+            "select set_config('statement_timeout', %(limit)s, true), clock_timestamp() as answered_at",
+            {"limit": str(DECISION_TIMEOUT_MS)}).fetchone()
+        lap("first_statement")
+        asked = perf_counter()
         try:
             rows = connection.execute(_COMMITTED_DECISION_SQL, {"paths": sorted(paths)}).fetchall()
         except (errors.QueryCanceled, errors.LockNotAvailable):
+            lap("timed_out")
             connection.rollback()
             return {"ok": False, "code": "timed_out"}
-    return {"ok": True, "albums": [_album_answer(row, set()) for row in rows]}
+        took = (perf_counter() - asked) * 1000
+    # Both times are the database's own, so its clock need not agree with this process's.
+    planning = (rows[0]["execution_began_at"] - first["answered_at"]).total_seconds() * 1000
+    planning = min(max(planning, 0.0), took)
+    record_persistence_stage("planning", planning)
+    record_persistence_stage("execution", took - planning)
+    return {"ok": True, "albums": [_album_answer(row, set()) for row in rows if row["id"] is not None]}

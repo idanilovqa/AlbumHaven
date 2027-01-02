@@ -16,7 +16,9 @@ from tests.py.asgi_websocket_testing import websocket_session
 
 
 def test_logical_playback_reference_becomes_track_identity_without_source_path(monkeypatch):
-    request = SimpleNamespace(state=SimpleNamespace(current_actor=object()))
+    # No database configured: the listen keeps the names it was sent (with_corrected_listen_names).
+    app = SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={}))
+    request = SimpleNamespace(app=app, state=SimpleNamespace(current_actor=object()))
 
     async def allowed(_request):
         return None

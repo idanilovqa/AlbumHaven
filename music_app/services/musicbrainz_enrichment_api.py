@@ -8,6 +8,7 @@ from music_app.services.musicbrainz_enrichment import MusicBrainzEnrichmentSched
 from music_app.services.musicbrainz_enrichment_postgres import (
     MusicBrainzEnrichmentPostgresRepository,
 )
+from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
 
 
 class MusicBrainzProviderUnavailable(RuntimeError):
@@ -28,9 +29,11 @@ class MusicBrainzEnrichmentApiService:
         *,
         gallery_artist_names: Callable[[list[str]], Mapping[str, str]] | None = None,
         now: Callable[[], datetime] | None = None,
+        lookups=None,
     ) -> None:
         self._repository = repository
         self._client = client
+        self._lookups = lookups
         self._gallery_artist_names = gallery_artist_names
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._scheduler = MusicBrainzEnrichmentScheduler(repository, now=self._now)
@@ -67,6 +70,11 @@ class MusicBrainzEnrichmentApiService:
             row["gallery_artist"] = canonical.get(name) or name
         return rows
 
+    def list_album_attention(
+        self, *, album_key: str | None = None, library_id: int | None = None,
+    ) -> list[dict[str, object]]:
+        return self._repository.list_album_attention(album_key=album_key, library_id=library_id)
+
     def get_artist_problem(self, *, local_artist_id: int) -> dict[str, object] | None:
         return self._repository.get_artist_problem(local_artist_id=local_artist_id)
 
@@ -76,6 +84,24 @@ class MusicBrainzEnrichmentApiService:
 
     def read_artist_sync(self) -> dict[str, object]:
         return self._repository.read_artist_sync()
+
+    def request_lookup(self, *, target_kind: str, actor_account_id: int,
+                       local_artist_id: int | None = None, album_key: str | None = None) -> dict[str, object] | None:
+        return self._lookups.request(target_kind=target_kind, actor_account_id=actor_account_id,
+                                     local_artist_id=local_artist_id, album_key=album_key,
+                                     observed_at=self._now())
+
+    def list_lookups(self) -> dict[str, object]:
+        return self._lookups.list_lookups()
+
+    def get_lookup_batch(self, *, batch_id: int) -> dict[str, object] | None:
+        return self._lookups.get_batch(batch_id=batch_id)
+
+    def lookup_target(self, *, album_key: str) -> dict[str, object] | None:
+        return self._lookups.target_status(album_key=album_key)
+
+    def dismiss_lookup_batch(self, *, batch_id: int) -> dict[str, bool]:
+        return {"dismissed": self._lookups.dismiss_batch(batch_id=batch_id, observed_at=self._now())}
 
     def enqueue_artist(self, *, local_artist_id: int, reason: str) -> dict[str, bool]:
         return self._scheduler.schedule(reason, local_artist_id=local_artist_id)
@@ -125,6 +151,21 @@ class MusicBrainzEnrichmentApiService:
         )
         return {"assigned": bool(assigned)}
 
+    # Artist matches made from album release credits, for a bulk review (one page, many at once).
+
+    def list_album_credit_matches(self, *, limit: int = 100, after_artist_id: int = 0) -> list[dict[str, object]]:
+        return self._repository.list_album_credit_matches(limit=limit, after_artist_id=after_artist_id)
+
+    def keep_album_credit_matches(self, *, local_artist_ids: list[int], actor_account_id: int,
+                                  request_ref: str) -> dict[str, list[int]]:
+        return {"kept": self._repository.keep_album_credit_matches(
+            local_artist_ids=local_artist_ids, actor_account_id=actor_account_id, observed_at=self._now(),
+            request_ref=request_ref)}
+
+    def undo_album_credit_matches(self, *, local_artist_ids: list[int]) -> dict[str, list[int]]:
+        return {"undone": self._repository.undo_album_credit_matches(
+            local_artist_ids=local_artist_ids, observed_at=self._now())}
+
     def _verified_artist(self, artist_reference: str) -> Mapping[str, object] | None:
         mbid = str(artist_reference or "").strip().removeprefix("https://musicbrainz.org/artist/").strip("/")
         lookup = self._client.lookup_artist(mbid)
@@ -146,4 +187,5 @@ def build_musicbrainz_enrichment_api_service(config: Mapping[str, object]) -> Mu
             user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven"),
         ),
         gallery_artist_names=PostgresLibraryBrowseRepository(config).canonical_gallery_artist_names,
+        lookups=MusicBrainzLookupQueuePostgresRepository(config),
     )

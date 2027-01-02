@@ -30,24 +30,31 @@ class OpenedTags(NamedTuple):
 _HANDED_OVER: ContextVar[dict[str, OpenedTags] | None] = ContextVar("album_haven_opened_tags", default=None)
 
 
-def exact_stamp(path: str | Path) -> tuple[int, ...] | None:
-    """What changes when the file at the path is replaced or written. No proof: a tag editor set to keep a file's time
-    changes none of it when its tags fit into the old tags' room."""
+def _look(path: str | Path) -> os.stat_result | None:
     try:
-        found = os.stat(path)
+        return os.stat(path)
     except OSError:
         return None
+
+
+def exact_stamp(found: os.stat_result) -> tuple[int, ...]:
+    """What changes when a file is replaced or written. No proof: a tag editor set to keep a file's time changes none
+    of it when its tags fit into the old tags' room."""
     return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns
 
 
-def stamp_before_opening(path: str | Path) -> tuple[int, ...] | None:
+def stamp_before_opening(path: str | Path, found: os.stat_result | None = None) -> tuple[int, ...] | None:
     """The file's stamp when every later write changes it. None for a file written just now: another write in the same
     step of the clock could leave the stamp as it is. None too on a network drive: by its own clock the file may have
-    been written just now."""
+    been written just now.
+
+    ``found``: what the save's check of the song saw there a moment ago; the file is then not looked at again. A write
+    since then is in the tags about to be opened, or changed the stamp: the write then opens the file again."""
     now = time_ns()
-    stamp = exact_stamp(path)
-    if stamp is None:
+    found = found or _look(path)
+    if found is None:
         return None
+    stamp = exact_stamp(found)
     modified = stamp[-1]
     step = _CLOCK_STEP_NS if modified % 1_000_000_000 else _COARSE_CLOCK_STEP_NS
     return stamp if now - modified > step and volume_has_this_computers_clock(path, stamp[0]) else None
@@ -93,8 +100,9 @@ class OpenedTagsOfOneSave:
             _HANDED_OVER.reset(token)
 
 
-def take_opened_tags(path: Path) -> object | None:
-    """The file's tags as its save opened them, once: a second try opens the file. None too when the file was written
-    or replaced since, as saving the older tags would undo that."""
+def take_opened_tags(path: Path) -> tuple[object, os.stat_result] | tuple[None, None]:
+    """The file's tags as its save opened them, once, and the look at the file that confirmed them: a second try opens
+    the file. None too when the file was written or replaced since, as saving the older tags would undo that."""
     opened = (_HANDED_OVER.get() or {}).pop(str(path), None)
-    return opened.audio if opened is not None and exact_stamp(path) == opened.stamp else None
+    found = _look(path) if opened is not None else None
+    return (opened.audio, found) if found is not None and exact_stamp(found) == opened.stamp else (None, None)

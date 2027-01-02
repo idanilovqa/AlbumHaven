@@ -232,7 +232,7 @@ def test_multiple_reversible_plausible_candidates_are_not_resolved_by_enumeratio
 
 @pytest.mark.parametrize('reason', [
     'Album name mismatch', 'Album artist mismatch', 'Year mismatch', 'Inconsistent year',
-    'Missing cover art', 'Poor art quality', 'Duplicate files', 'Album not found',
+    'Missing cover art', 'Poor art quality', 'Duplicate files', 'Files missing',
     'Incomplete track order: Disc 1 missing 2', 'Library watcher overflow', 'Root unavailable',
 ])
 def test_detection_alone_does_not_fabricate_a_tag_proposal(suggestions, reason):

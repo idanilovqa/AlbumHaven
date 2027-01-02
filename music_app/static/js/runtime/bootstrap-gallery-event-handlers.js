@@ -1,6 +1,14 @@
 function handleGalleryBootstrapClick(event) {
   if (typeof handleGalleryMainClick === 'function' && handleGalleryMainClick(event)) return;
   if (typeof handleLibraryNavigationClick === 'function' && handleLibraryNavigationClick(event)) return;
+  // A genre list's "…" and a card's counted genre open the list; neither they nor the open list opens the album.
+  const morePills = event.target.closest('[data-metadata-pill-more], [data-metadata-pill-counted]');
+  if (morePills) {
+    event.preventDefault();
+    toggleMetadataPillPopover(morePills);
+    return;
+  }
+  if (event.target.closest('.ui-metadata-pill-popover')) return;
   const artistTreeAction = event.target.closest('[data-artist-tree-action="scroll-to-artist"]');
   if (artistTreeAction) {
     event.preventDefault();
@@ -11,10 +19,30 @@ function handleGalleryBootstrapClick(event) {
     void scrollRootGalleryToArtist(artist);
     return;
   }
-  const keepMissingAlbumButton = event.target.closest('[data-keep-missing-album="1"]');
-  if (keepMissingAlbumButton) {
+  const seriesKind = event.target.closest('#artist-tree-context-menu [data-series-tree-kind]');
+  if (seriesKind) {
     event.preventDefault();
-    void keepMissingAlbum(resolveTrackModalActionAlbum(keepMissingAlbumButton));
+    const mbid = seriesKind.closest('#artist-tree-context-menu').dataset.series || '';
+    hideArtistTreeContextMenu();
+    void saveSeriesKind(mbid, seriesKind.getAttribute('data-series-tree-kind') || null);
+    return;
+  }
+  // The series header's edit icon opens the same Series or Featured In menu, under the icon.
+  const seriesKindEdit = event.target.closest('[data-series-kind-edit]');
+  if (seriesKindEdit) {
+    event.preventDefault();
+    const rect = seriesKindEdit.getBoundingClientRect();
+    showSeriesTreeContextMenu(rect.left, rect.bottom, seriesKindEdit.getAttribute('data-series-kind-edit') || '');
+    return;
+  }
+  const seriesGroup = event.target.closest('[data-series-tree-group]');
+  if (seriesGroup) {
+    event.preventDefault();
+    const kind = seriesGroup.getAttribute('data-series-tree-group');
+    if (toggleSeriesTreeGroup(kind)) {
+      renderSidebar();
+      document.querySelector(`[data-series-tree-group="${kind}"]`)?.focus({ preventScroll: true });
+    }
     return;
   }
   const rescanMissingAlbumButton = event.target.closest('[data-rescan-missing-album="1"]');
@@ -160,6 +188,11 @@ function handleGalleryBootstrapClick(event) {
       return;
     }
 
+    if (action === 'go-to-artist') {
+      openArtistGallery(albumAction.getAttribute('data-go-to-artist') || '');
+      return;
+    }
+
     if (action === 'open-explorer') {
       openAlbumInExplorer(album);
       return;
@@ -181,6 +214,8 @@ function handleGalleryBootstrapClick(event) {
       void openVersionPickerModal(album);
       return;
     }
+
+    if (typeof runAlbumMenuMusicBrainzAction === 'function') runAlbumMenuMusicBrainzAction(action, album);
 
     return;
   }
@@ -376,6 +411,7 @@ function handleGalleryBootstrapClick(event) {
       && resolveViewSurface(state.view || {}) === 'albums'
       && !String(state.view?.query || '').trim()
       && !String(state.view?.selected_artist || '').trim()
+      && !String(state.view?.selected_series || '').trim()
       && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
       && !Boolean(state.view?.primary_filter_active)
       && !Boolean(state.view?.gallery_page?.has_previous)
@@ -440,6 +476,9 @@ function handleGalleryBootstrapClick(event) {
       } : {}),
       query: activeSearchQuery,
       selected_artist: '',
+      // A series gallery is left too: a view that keeps its series resolves to that series again.
+      selected_series: '',
+      series: null,
       all_artists_active: !opensMobileHome,
       related_filter_artists: [],
       primary_filter_active: false,
@@ -552,6 +591,10 @@ function handleGalleryBootstrapClick(event) {
   const link = event.target.closest('a[data-nav="1"]');
   if (link) {
     event.preventDefault();
+    // A series row opens its gallery from the Status page too, as an artist row does (its own handler above).
+    if (link.matches?.('[data-sidebar-series]') && (state.ui.scanPageReturnContext || state.ui.forceScanPageVisible)) {
+      abandonScanPageForNavigation();
+    }
     fetchAndRender(link.href, true);
   }
   return false;
@@ -626,7 +669,9 @@ function stabilizeRootGalleryArtistAlignment(artist) {
     );
     const aligned = Boolean(scroll && rows)
       && Math.abs(rows.getBoundingClientRect().top - scroll.getBoundingClientRect().top) <= 1
-      && String(chromeName?.textContent || '').trim() === targetArtist;
+      // A split group's chrome shows "Twin Name" with the "(Poland)" beside it.
+      && String(chromeName?.textContent || '').trim() === (typeof galleryArtistDisplayParts === 'function'
+        ? galleryArtistDisplayParts(targetArtist).name.trim() : targetArtist);
     if (aligned) stableFrames += 1;
     else {
       stableFrames = 0;
@@ -1354,7 +1399,9 @@ function clearAlbumCardLongPressGesture() {
 }
 
 function beginAlbumCardLongPress(event) {
-  if (String(event?.pointerType || '').toLowerCase() !== 'touch' || event?.isPrimary === false) return false;
+  if (String(event?.pointerType || '').toLowerCase() !== 'touch') return false;
+  // A second finger makes the touch a pinch, never a long press: the waiting menu is dropped.
+  if (event?.isPrimary === false) { clearAlbumCardLongPressGesture(); return false; }
   const target = getAlbumCardLongPressTarget(event.target);
   if (!target) return false;
   clearAlbumCardLongPressGesture();
@@ -2434,7 +2481,9 @@ function buildOptimisticSidebarArtistSelectionGroups(artist) {
     && (Array.isArray(matchedSelectedArtistGroup?.albums)
       ? matchedSelectedArtistGroup.albums
       : []
-    ).some((album) => String(album?.name || '').toLocaleLowerCase().includes(normalizedQuery))
+    // By either title, as the server's search matches: the tag's, or the applied correction's the card shows.
+    ).some((album) => [album?.name, album?.display_title]
+      .some((title) => String(title || '').toLocaleLowerCase().includes(normalizedQuery)))
   );
   // Clicking the artist already shown, who has no family to resolve, reuses the mounted gallery:
   // it is what the fetch would return (owner, 11-18: navigation never reloads the view on screen).
@@ -3011,7 +3060,8 @@ function handleGalleryBootstrapMouseOut(event) {
 
 function handleGalleryBootstrapFocusIn(event) {
   const albumCard = event.target.closest('.album-card');
-  if (albumCard) {
+  // The pointer brings its own glow; a focus given back by a window closed with it shows none.
+  if (albumCard && event.target.matches?.(':focus-visible') !== false) {
     scheduleGalleryFocusGlow(albumCard);
   }
   return true;
@@ -3067,6 +3117,13 @@ function syncSearchClear() {
   if (!normalizedQuery.trim()) closeRecentSearchPopover();
 }
 
+// The view on screen can stand in for a navigation toward it: it is complete and none is replacing it.
+function isMountedViewSettled() {
+  if (state.ui?.activeViewRequestController || state.ui?.pendingViewRequest) return false;
+  if (state.view?.initial_view_partial) return false;
+  return String(state.view?.payload_tier || '').trim().toLowerCase() !== 'sidebar';
+}
+
 // The library's whole Artists tree for a view without a search, keeping the mounted gallery of that view. An artist
 // page's own request carries no tree: the library's tree comes with the library view, a search's with the search.
 // The tree request names only the view's sources and display: the root sidebar request rejects (400) the gallery's
@@ -3120,9 +3177,7 @@ function showHistoryStepSearch(href) {
 // A history step onto the address of the view already shown (a duplicate history entry) keeps
 // that view: reloading it is navigation that changes nothing (owner, 11-18).
 function historyStepShowsCurrentView(href) {
-  if (state.ui?.activeViewRequestController || state.ui?.pendingViewRequest) return false;
-  if (state.view?.initial_view_partial) return false;
-  if (String(state.view?.payload_tier || '').trim().toLowerCase() === 'sidebar') return false;
+  if (!isMountedViewSettled()) return false;
   return buildUrl(parseBrowserUrlState(href)) === buildUrl(state.view || {});
 }
 

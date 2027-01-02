@@ -76,7 +76,7 @@ function getConsoleLogText(items) {
 
 function buildConsoleLog(items, { label = 'Console log' } = {}) {
   const ordered = orderConsoleLogItems(items);
-  return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} events</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
+  return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} ${ordered.length === 1 ? 'event' : 'events'}</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
     const success = item.level === 'success' || (!item.error && /succeeded|completed|saved/i.test(item.action || ''));
     const text = formatConsoleLogEvent(item);
     return `<span class="console-log__line${success ? ' console-log__line--success' : ''}">${escapeHtml(text)}</span>`;
@@ -113,14 +113,167 @@ async function retryRelationCatchUp() {
   }
 }
 
+// Undo of an Edits Queue write from its entry. Each write is assessed once, on select, and kept by its undo_ref. The
+// undo then asks first only when something changed since; refused, its reason stays beside the disabled Undo. Undo is
+// hollow and small, the height of the Undone badge it becomes; while a whole write goes back it fills with its count.
+function historyUndoStates(owner = state.utility) {
+  if (!owner.historyUndo) owner.historyUndo = {};
+  return owner.historyUndo;
+}
+
+async function assessHistoryUndo(item) {
+  const owner = state.utility, ref = item?.undo_ref;
+  const known = ref ? historyUndoStates(owner)[ref] : null;
+  // A ready or undone write is assessed once; a refused one again each time it is selected (its reason can go away),
+  // shown as refused until the answer comes.
+  if (!ref || (known && (known.state !== 'refused' || known.checking))) return;
+  if (known) known.checking = true;
+  else historyUndoStates(owner)[ref] = { state: 'assessing' };
+  let shown;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
+    // No Undo for an account that may not read it (403) or a write with none (null).
+    shown = response.ok ? (await response.json()) || { state: 'none' } : response.status === 403 ? { state: 'none' } : null;
+  } catch { shown = null; }
+  if (state.utility !== owner) return;
+  if (shown) historyUndoStates(owner)[ref] = shown;
+  else if (known) delete known.checking;
+  else delete historyUndoStates(owner)[ref];
+  renderUtilityLogHistory();
+  if (shown?.state === 'undoing') followHistoryUndo(ref);
+}
+
+// The Undo of a whole write runs in the background: its entry counts it while it is the one on screen, one read at a
+// time. Left, it is read again when it is next selected.
+const HISTORY_UNDO_POLL_MS = 2000;
+
+function selectedHistoryUndoRef() {
+  const value = getUtilityLogHistoryController().getState();
+  return value.items.find(item => String(item.id) === value.selectedEventId)?.undo_ref;
+}
+
+function followHistoryUndo(ref) {
+  const owner = state.utility;
+  clearTimeout(owner.historyUndoTimer);
+  owner.historyUndoTimer = setTimeout(() => pollHistoryUndo(owner, ref), HISTORY_UNDO_POLL_MS);
+}
+
+async function pollHistoryUndo(owner, ref) {
+  const undo = historyUndoStates(owner);
+  if (state.utility !== owner || undo[ref]?.state !== 'undoing') return;
+  if (owner.activeTab !== 'log-history' || getUtilityModalElements().overlay?.hidden || selectedHistoryUndoRef() !== ref) {
+    delete undo[ref];
+    return;
+  }
+  let shown = null;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
+    if (response.ok) shown = await response.json();
+  } catch { /* Read again after the same pause. */ }
+  if (state.utility !== owner) return;
+  if (shown) undo[ref] = shown;
+  if (undo[ref]?.state === 'undoing') {
+    // Only the entry's Undo repaints while it counts; the listed entries stay as they are.
+    const slot = getUtilityModalElements().detail?.querySelector?.('[data-log-history-undo]');
+    if (slot) slot.innerHTML = buildHistoryUndo({ undo_ref: ref });
+    followHistoryUndo(ref);
+    return;
+  }
+  // The queue shows the changes it put back.
+  refreshEditsQueueAfterChange();
+  await listHistoryUndoEntries(ref);
+}
+
+// The undo's own entries join the list. They are no news to ask a refresh for: not while it runs, nor once listed.
+async function listHistoryUndoEntries(ref) {
+  const owner = state.utility, controller = getUtilityLogHistoryController();
+  owner.historyUndoListing = ref;
+  renderUtilityLogHistory();
+  try { await controller.refreshNavigation({ holdsNew: true }); } catch { /* The alert then says there is more. */ }
+  owner.historyUndoListing = null;
+  if (state.utility === owner && controller.getState().stale) renderUtilityLogHistory();
+}
+
+function historyUndoIsRecording(item) {
+  const ref = item?.undo_ref;
+  return Boolean(ref) && (state.utility.historyUndoListing === ref || state.utility.historyUndo?.[ref]?.state === 'undoing');
+}
+
+function buildHistoryUndo(item) {
+  const shown = item?.undo_ref ? state.utility.historyUndo?.[item.undo_ref] : null;
+  // Nothing until the write is assessed, and nothing for a write with no Undo.
+  if (!shown || shown.state === 'none' || shown.state === 'assessing') return '';
+  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>${shown.note
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.note })}</div>` : ''}`;
+  // Why there is no Undo, or why the Undo of a whole write stands still for now.
+  const told = shown.state === 'refused' ? shown.reason : shown.waits;
+  // A whole write counts what it has put back, in the words of the queue's own "Writing… n of N".
+  const going = shown.state === 'undoing', counted = going && shown.total > 0;
+  const label = counted ? `Undoing… ${shown.done} of ${shown.total}` : 'Undo';
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label, ariaLabel: label === 'Undo' ? 'Undo this write' : label,
+    quiet: true, size: 'small', disabled: shown.state !== 'ready', icon: going && !counted ? null : 'undo-write',
+    progress: going ? (counted ? (shown.done / shown.total) * 100 : 0) : null,
+    attributes: { 'data-log-history-action': 'undo-write', 'aria-busy': going && !counted ? 'true' : null } })}</div>${told
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: told })}</div>` : ''}`;
+}
+
+// One question listing each change made since the write (a field changed again, a file moved again or gone, a sheet
+// edited); Undo goes ahead only on its answer.
+function askHistoryUndo(ref, questions) {
+  return showAppFormDialog({ title: ref.startsWith('tags:') ? 'Put back these tags?' : 'Undo this write?',
+    contentHtml: `<div class="confirm-modal-text">${questions.map(question => `<p>${escapeHtml(question.message)}</p>`).join('')}</div>`,
+    submitLabel: 'Undo', buttonSize: 'small' });
+}
+
+async function undoHistoryWrite() {
+  const owner = state.utility, value = getUtilityLogHistoryController().getState();
+  const ref = value.items.find(item => String(item.id) === value.selectedEventId)?.undo_ref;
+  const undo = historyUndoStates(owner);
+  let shown = ref ? undo[ref] : null;
+  if (shown?.state !== 'ready') return;
+  // An answer given to values that changed since is asked again, with what they are now.
+  for (let asked = 0; asked < 3; asked += 1) {
+    if (shown.questions?.length && !(await askHistoryUndo(ref, shown.questions))) { renderUtilityLogHistory(); return; }
+    if (state.utility !== owner) return;
+    undo[ref] = { ...shown, state: 'undoing' };
+    renderUtilityLogHistory();
+    let response, payload = {};
+    try {
+      response = await fetch('/api/musicbrainz/corrections/history/undo', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ undo_ref: ref, ...(shown.questions?.length ? { confirm: shown.token } : {}) }) });
+      payload = await response.json().catch(() => ({}));
+    } catch { response = null; }
+    if (state.utility !== owner) return;
+    if (response?.ok && payload.ask) { shown = { state: 'ready', ...payload.ask }; undo[ref] = shown; continue; }
+    if (response?.ok && payload.state === 'undoing') {
+      undo[ref] = payload;
+      renderUtilityLogHistory();
+      return followHistoryUndo(ref);
+    }
+    if (response?.ok && (payload.undone || payload.state === 'undone')) {
+      undo[ref] = { state: 'undone', ...(payload.note ? { note: payload.note } : {}) };
+      // The queue shows the changes it put back.
+      refreshEditsQueueAfterChange();
+      return listHistoryUndoEntries(ref);
+    }
+    if (response?.status === 409) undo[ref] = { state: 'refused', reason: payload.detail || 'This write cannot be undone.' };
+    else { undo[ref] = shown; showToast(payload.detail || 'The write could not be undone.', 'error', 3200); }
+    renderUtilityLogHistory();
+    return;
+  }
+  undo[ref] = shown;
+  renderUtilityLogHistory();
+}
+
 function buildUtilityLogHistoryConsole(value) {
   const selected = value.items.find(item => String(item.id) === value.selectedEventId);
   const title = selected ? escapeHtml(selected.action || 'Log entry') : value.temporaryRowId ? 'Logs for selected period' : 'Recent activity';
   return `<div class="utility-log-console-detail" aria-busy="${value.loading ? 'true' : 'false'}"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
-    ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
-    ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
+    <div data-log-history-undo>${buildHistoryUndo(selected)}</div>
+    ${value.stale && !historyUndoIsRecording(selected) ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' })}</div>` : ''}
+    ${value.error ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error })}</div>` : ''}
     ${buildConsoleLog(value.items)}</div>`;
 }
 
@@ -174,6 +327,8 @@ async function selectUtilityLogHistoryEvent(id) {
   if (id === controller.getState().temporaryRowId) return controller.selectPeriod();
   if (id === controller.getState().selectedEventId) return;
   await controller.selectEvent(id);
+  const value = controller.getState();
+  void assessHistoryUndo(value.items.find(item => String(item.id) === value.selectedEventId));
 }
 
 // Saved through the Android app where it can (android-bridge-client.js), else by a download anchor.
@@ -254,4 +409,5 @@ async function handleUtilityLogHistoryAction(action) {
   if (action === 'clear') { controller.clear(); const id = controller.getState().selectedEventId; return id ? controller.selectEvent(id) : controller.refresh(); }
   if (action === 'export-current') return downloadUtilityLogHistory();
   if (action === 'retry-relation-catch-up') return retryRelationCatchUp();
+  if (action === 'undo-write') return undoHistoryWrite();
 }

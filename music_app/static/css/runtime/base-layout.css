@@ -142,6 +142,8 @@ input[type='search'] {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* A hidden button stays hidden whatever its own display is. */
+:is(.button, .icon-button, .play-track-button)[hidden] { display: none; }
 .button, .icon-button, .play-track-button {
   display: inline-flex;
   align-items: center;
@@ -368,6 +370,8 @@ input[type='search'] {
 .repair-alert[hidden] {
   display: none;
 }
+/* An error shows over an open dialog, just under the notification layer. */
+.repair-alert.is-error { z-index: 4999; }
 .repair-alert .ui-button { pointer-events: auto; }
 .repair-alert.is-visible {
   opacity: 1;

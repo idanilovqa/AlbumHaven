@@ -338,8 +338,14 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.routes.client_layout_asgi import router as client_layout_asgi_router
     from music_app.routes.selection_accent_asgi import router as selection_accent_asgi_router
     from music_app.routes.musicbrainz_enrichment_asgi import (
+        lookup_router as musicbrainz_lookup_asgi_router,
         router as musicbrainz_enrichment_asgi_router,
     )
+    from music_app.routes.musicbrainz_corrections_asgi import router as musicbrainz_corrections_asgi_router
+    from music_app.routes.musicbrainz_album_identity_asgi import router as musicbrainz_album_identity_asgi_router
+    from music_app.routes.musicbrainz_album_info_asgi import router as musicbrainz_album_info_asgi_router
+    from music_app.routes.musicbrainz_new_album_asgi import router as musicbrainz_new_album_asgi_router
+    from music_app.routes.musicbrainz_series_asgi import router as musicbrainz_series_asgi_router
     from music_app.routes.api_wave_a_asgi_routes import router as api_wave_a_asgi_router
     from music_app.routes.api_wave_b_asgi_routes import router as api_wave_b_asgi_router
     from music_app.routes.api_wave_c_asgi_routes import router as api_wave_c_asgi_router
@@ -506,6 +512,12 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(client_layout_asgi_router)
     app.include_router(selection_accent_asgi_router)
     app.include_router(musicbrainz_enrichment_asgi_router)
+    app.include_router(musicbrainz_lookup_asgi_router)
+    app.include_router(musicbrainz_corrections_asgi_router)
+    app.include_router(musicbrainz_series_asgi_router)
+    app.include_router(musicbrainz_album_identity_asgi_router)
+    app.include_router(musicbrainz_album_info_asgi_router)
+    app.include_router(musicbrainz_new_album_asgi_router)
     app.include_router(admin_asgi_router)
     app.include_router(web_asgi_router)
     app.include_router(api_read_asgi_router)
@@ -558,6 +570,7 @@ def create_asgi_app():
         file_metadata_repair_required_on_startup,
         hydrate_runtime_scan_metadata_on_startup,
         recover_runtime_library_persistence_on_startup,
+        invalidate_shown_value_projections,
         invalidate_targeted_library_projections,
         queue_watcher_cover_refresh_for_track_paths_for_state,
         start_background_refresh_for_state,
@@ -568,6 +581,7 @@ def create_asgi_app():
     from music_app.services.musicbrainz_enrichment_api import (
         build_musicbrainz_enrichment_api_service,
     )
+    from music_app.services.musicbrainz_corrections_postgres import enable_background_correction_refresh
     from music_app.services.musicbrainz_enrichment_postgres import (
         MusicBrainzEnrichmentPostgresRepository,
     )
@@ -579,6 +593,10 @@ def create_asgi_app():
         start_musicbrainz_enrichment_worker,
         stop_musicbrainz_enrichment_worker,
     )
+    from music_app.services.one_file_levels_jobs import start_one_file_levels_worker, stop_one_file_levels_worker
+    from music_app.services.one_file_sheet_requests import request_sheets
+    from music_app.services.sound_lookups import (
+        start_sound_lookup_worker, stop_sound_lookup_worker, wake_sound_lookup_worker)
 
     runtime = _create_asgi_runtime_state()
     _startup_timing(runtime.logger, "imports")
@@ -702,6 +720,27 @@ def create_asgi_app():
 
         _app.state.folder_file_count_backfill = FolderFileCountBackfill(runtime.config, logger=runtime.logger)
         _app.state.folder_file_count_backfill.start()
+        # Migration 0431: the one-time retirement of the empty album and artist rows earlier code left behind.
+        from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
+
+        _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(
+            runtime.config, logger=runtime.logger,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")))
+        _app.state.empty_album_retirement_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
+        # Migration 0954: the one-time read of the stored files without a length ("Broken Files").
+        from music_app.services.audio_read_check_backfill import AudioReadCheckBackfill
+
+        _app.state.audio_read_check_backfill = AudioReadCheckBackfill(
+            runtime.config, logger=runtime.logger,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")))
+        _app.state.audio_read_check_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
+        # Migration 0464: the one-time grouping passes (regroup, carry, copy labels), once per library.
+        from music_app.services.one_time_grouping_passes import GroupingPasses
+
+        _app.state.grouping_passes = GroupingPasses(
+            runtime.config, logger=runtime.logger,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")))
+        _app.state.grouping_passes.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
         from music_app.worker import web_runs_background
 
         # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
@@ -795,6 +834,8 @@ def create_asgi_app():
         _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
+        _app.state.musicbrainz_corrections_writer = None
+        _app.state.edits_queue_decision_runner = None
 
         async def shutdown_resources() -> None:
             _app.state.library_warmup_thread.request_stop()
@@ -812,8 +853,28 @@ def create_asgi_app():
                     lambda: asyncio.to_thread(_app.state.folder_file_count_backfill.stop)
                     if getattr(_app.state, "folder_file_count_backfill", None) is not None else None,
                 ),
+                (
+                    "empty album retirement",
+                    lambda: asyncio.to_thread(_app.state.empty_album_retirement_backfill.stop)
+                    if getattr(_app.state, "empty_album_retirement_backfill", None) is not None else None,
+                ),
+                (
+                    "audio read check",
+                    lambda: asyncio.to_thread(_app.state.audio_read_check_backfill.stop)
+                    if getattr(_app.state, "audio_read_check_backfill", None) is not None else None,
+                ),
+                (
+                    "grouping passes",
+                    lambda: asyncio.to_thread(_app.state.grouping_passes.stop)
+                    if getattr(_app.state, "grouping_passes", None) is not None else None,
+                ),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
+                (
+                    "emptied cover look",
+                    lambda: asyncio.to_thread(_app.state.emptied_cover_return.stop)
+                    if getattr(_app.state, "emptied_cover_return", None) is not None else None,
+                ),
                 (
                     "file identity backfill",
                     lambda: asyncio.to_thread(getattr(_app.state, "file_identity_backfill", None).stop)
@@ -871,6 +932,16 @@ def create_asgi_app():
                     lambda: corrections_writer.stop() if corrections_writer is not None else None,
                 ),
                 (
+                    "musicbrainz corrections writer",
+                    lambda: _app.state.musicbrainz_corrections_writer.stop()
+                    if getattr(_app.state, "musicbrainz_corrections_writer", None) is not None else None,
+                ),
+                (
+                    "edits queue decisions",
+                    lambda: _app.state.edits_queue_decision_runner.stop()
+                    if getattr(_app.state, "edits_queue_decision_runner", None) is not None else None,
+                ),
+                (
                     "library watch supervisor",
                     lambda: watch_host.stop_supervisor() if watch_host is not None else None,
                 ),
@@ -902,6 +973,8 @@ def create_asgi_app():
                     "MusicBrainz enrichment worker",
                     lambda: stop_musicbrainz_enrichment_worker(_app),
                 ),
+                ("one-file levels worker", lambda: stop_one_file_levels_worker(_app)),
+                ("sound look-up worker", lambda: stop_sound_lookup_worker(_app)),
                 (
                     "live library change broker",
                     lambda: getattr(_app.state, "library_change_broker", None)
@@ -952,7 +1025,27 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
+            # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
+            start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
+            start_sound_lookup_worker(_app)
             if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+                # Stored data corrections follow tag changes and a migration's marks from here on (S4): the
+                # refresh compares stored rows alone, so it runs with enrichment off too.
+                enable_background_correction_refresh(
+                    runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
+                    # Corrected values feed search, the gallery and Problematic Files, and nothing built of the
+                    # whole library.
+                    on_change=lambda album_keys: invalidate_shown_value_projections(
+                        runtime.library_state, runtime.config, affected_album_keys=tuple(album_keys)),
+                    # After the first pages, like the relation warm-up.
+                    after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS,
+                )
+                # Albums queued for separation while the application was down are decided now, not beside the
+                # first save.
+                from music_app.services import album_separation_drain
+
+                album_separation_drain.queue_drain_after_start(
+                    runtime.config, after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
                 # Worker mode: the worker hosts both (music_app.worker.kinds); web only wakes the sync.
                 if web_hosts_background:
@@ -977,6 +1070,21 @@ def create_asgi_app():
 
                 corrections_writer = LibraryDataCorrectionsWriter(_app)
                 corrections_writer.start()
+                from music_app.routes.musicbrainz_corrections_writer_asgi import MusicBrainzCorrectionsWriter
+
+                # The Edits Queue's Write to files and Auto submit; it writes only with its switch on.
+                _app.state.musicbrainz_corrections_writer = MusicBrainzCorrectionsWriter(_app)
+                _app.state.musicbrainz_corrections_writer.start()
+                from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
+                from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
+
+                # The Edits Queue's Approve all and Undo all; it goes on with a run a stop left open.
+                _app.state.edits_queue_decision_runner = EditsQueueDecisionRunner(
+                    MusicBrainzCorrectionDecisionRuns(runtime.config),
+                    after_undo=lambda account_id: _app.state.musicbrainz_corrections_writer.request_loose_put_backs(
+                        actor_account_id=account_id),
+                    after_run=lambda: wake_sound_lookup_worker(_app))
+                _app.state.edits_queue_decision_runner.start()
             def after_targeted_reconciliation_commit(result) -> None:
                 invalidate_targeted_library_projections(
                     runtime.library_state,
@@ -1024,6 +1132,15 @@ def create_asgi_app():
             logger=runtime.logger,
         )
         _app.state.file_identity_backfill.start()
+        # The one-time look for user-chosen covers an earlier version emptied; it stops for good once done.
+        from music_app.services.emptied_cover_return import EmptiedCoverReturn
+
+        _app.state.emptied_cover_return = EmptiedCoverReturn(
+            runtime.config,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")),
+            logger=runtime.logger,
+        )
+        _app.state.emptied_cover_return.start()
         # Migration 0381: the identities of saved cover selections' sources, recorded in the background so the
         # cover replace/delete owner check reads matching albums by key.
         from music_app.services.ordered_cover_sources import OrderedCoverSourceIdentityOwner
@@ -1058,7 +1175,8 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT,
                 apply_inventory_revision_announcement,
             )
-            from music_app.services import library_scan_job, ordered_cover_sources, problematic_index, worker_library
+            from music_app.services import (
+                library_scan_job, musicbrainz_corrections_postgres, ordered_cover_sources, problematic_index, worker_library)
             from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
@@ -1069,6 +1187,7 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT: apply_inventory_revision_announcement(
                     runtime.library_state, runtime.config),
                 **problematic_index.web_announcements(runtime.config),
+                **musicbrainz_corrections_postgres.web_announcements(runtime.config),
                 **library_scan_job.web_announcements(runtime.library_state, runtime.config, state_cache_lock,
                                                      runtime.logger),
                 **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,

@@ -13,6 +13,7 @@ from threading import Event, Lock
 from typing import Protocol
 
 from music_app.services.generated_preview_storage import is_managed_preview_path
+from music_app.services.library_trash import in_trash
 from music_app.services.library_watch_suppression import (
     is_library_watch_event_suppressed,
 )
@@ -194,6 +195,14 @@ def publish_watchdog_event(
             return False
         name = path.name.casefold()
         return name.startswith(".cover.jpg.") and name.endswith(".tmp")
+
+    # The trash is not library content: a file moved into it left the library; one moved out entered it.
+    if in_trash(source_path):
+        if destination_path is None or in_trash(destination_path):
+            return
+        source_path, kind, destination_path = destination_path, LibraryEventKind.CREATED, None
+    elif destination_path is not None and in_trash(destination_path):
+        kind, destination_path = LibraryEventKind.DELETED, None
 
     if is_cover_transaction_artifact(source_path):
         if kind is not LibraryEventKind.MOVED or destination_path is None:

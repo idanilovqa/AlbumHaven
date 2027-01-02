@@ -52,8 +52,10 @@ from music_app.services.gallery_projection_postgres import queue_journaled_relat
 from music_app.services.library_browse_postgres import (
     invalidate_postgres_utility_projection_cache,
     refresh_postgres_utility_projections_after_edit,
+    schedule_musicbrainz_correction_refresh,
 )
 from music_app.services.problematic_albums import (
+    drop_problematic_albums_payload_cache,
     invalidate_problematic_albums_payload_cache,
 )
 from music_app.services.utility_rules import invalidate_utility_rules_payload_cache
@@ -153,6 +155,13 @@ def run_runtime_state_mutation_for_state(
         return mutation_action()
 
 
+def status_inventory_mutation_revision(library_state: Mapping[str, object]) -> int:
+    """The inventory revision /status and the page bootstrap report, lock-free. A mutation
+    publishes its own albums with its commit (or journals them for the keyed drain), so no
+    revision is held back until a whole-library gallery refresh (FTC-SEARCH-NAV-033)."""
+    return int(library_state.get("inventory_mutation_revision") or 0)
+
+
 def invalidate_targeted_library_projections(
     library_state: dict[str, object],
     config: dict[str, object],
@@ -187,6 +196,8 @@ def invalidate_targeted_library_projections(
             database_url=config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
             kinds=("rules", "loose-tracks"),
         )
+        # Tags may have changed (the track-path branch's refresh does the same).
+        schedule_musicbrainz_correction_refresh(config.get("ALBUM_HAVEN_APP_DATABASE_URL"))
     if config.get("ALBUM_HAVEN_APP_DATABASE_URL") and library_browse_postgres_is_effective(config):
         # As after a scan: rebuild the dropped projections in the background
         # (when prewarm is enabled) so the next Problematic Files open is warm.
@@ -204,6 +215,26 @@ def invalidate_targeted_cover_projections(
     the Postgres projections that do."""
     _mark_targeted_albums(library_state, revision=revision, affected_album_keys=affected_album_keys)
     drop_in_memory_cover_payloads(library_state)
+
+
+def invalidate_shown_value_projections(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    *,
+    affected_album_keys: tuple[str, ...],
+) -> None:
+    """Follow albums whose shown values changed (a decision on a correction, a Latin title). No tag, file or membership
+    did, and the Rules, the duplicates and the artists' alias maps read none of these values: they stay built. The
+    database marked the albums; each indexed projection evaluates those marks alone."""
+    _mark_targeted_albums(library_state, revision=0, affected_album_keys=affected_album_keys)
+    drop_problematic_albums_payload_cache(library_state)
+    if not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+        return
+    queue_journaled_relation_drain(config)
+    if library_browse_postgres_is_effective(config):
+        repository = PostgresLibraryBrowseRepository(config)
+        problematic_index.queue_maintenance(repository)
+        repository.queue_utility_projection_prewarm("loose-tracks")
 
 
 def _announce_missing_marks(library_state: dict[str, object], config: dict[str, object]):
@@ -235,10 +266,8 @@ def _mark_targeted_albums(
         browse_cache = library_state.get("_view_payload_root_browse_cache")
         if isinstance(browse_cache, dict):
             browse_cache.clear()
-        library_state["inventory_mutation_revision"] = max(
-            0, int(revision or 0),
-            int(library_state.get("inventory_mutation_revision") or 0),
-        )
+        previous_revision = int(library_state.get("inventory_mutation_revision") or 0)
+        library_state["inventory_mutation_revision"] = max(0, int(revision or 0), previous_revision)
         library_state["targeted_inventory_album_keys"] = tuple(affected_album_keys)
 
 

@@ -36,6 +36,7 @@ async function openArtistTreeFixture(page, { viewRail = '', compactViews = '' } 
   await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/app-chrome.css') });
   await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/appearance-backgrounds.css') });
   await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/button-component.css') });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/view-state-helpers.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/shell-navigation-drawer.js') });
 }
 

@@ -66,6 +66,30 @@ def test_scan_reload_uses_same_library_active_root_authority():
     assert "library.library_roots.is_active is true" in sql
 
 
+def test_a_read_of_named_albums_checks_the_library_once_and_not_again_for_each_file():
+    """Named again per file, the library let a planner without statistics read all of its tracks for each file."""
+    sql = _normalized_sql(scan_cache_persistence._load_file_entries_sql(targeted_albums=True))
+    named_files, per_file = sql.split("select targeted.* from targeted_files")
+
+    assert "bootstrap_context" not in sql
+    assert sql.count("%(album_keys)s") == 1 and "albums.album_key = any(array(select unnest(%(album_keys)s::text[])))" in named_files
+    assert "tracks.library_id = albums.library_id" in named_files
+    assert "library.library_roots.library_id = targeted_files.library_id" in per_file
+    assert "library.library_roots.is_active is true" in per_file
+
+
+def test_a_read_of_named_albums_joins_no_table_for_the_bonus_album():
+    """Each table joined there is planned again with every tag save; the whole read plans once."""
+    named = _normalized_sql(scan_cache_persistence._load_file_entries_sql(targeted_albums=True))
+    whole = _normalized_sql(scan_cache_persistence._load_file_entries_sql())
+
+    assert "join library.album_bonus_joins" not in named
+    assert "( select bonus_joins.bonus_album_key from library.album_bonus_joins bonus_joins where" in named
+    assert "left join library.album_bonus_joins bonus_joins on" in whole
+    for sql in (named, whole):
+        assert sql.count("as album_join_bonus_key") == 1 and "__" not in sql
+
+
 def test_root_linkage_migration_is_rerunnable_and_fails_on_unresolved_rows():
     sql = _migration_sql()
 

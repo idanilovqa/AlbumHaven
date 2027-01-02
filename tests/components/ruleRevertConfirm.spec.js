@@ -154,3 +154,31 @@ for (const client of clients) {
     }
   });
 }
+
+const focusedIn = (page) => page.evaluate(() => document.activeElement?.closest('#repair-confirm-modal, #utility-modal')?.id || document.activeElement?.tagName);
+
+test('a window found open together with the one under it takes the focus from a control of the lower one', async ({ page }) => {
+  // Wider than a phone's pages, which keep their own focus.
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openRules(page);
+  const revert = page.locator(cases[0].button);
+  await page.evaluate(() => { document.getElementById('utility-modal').hidden = true; });
+  // Settings with the focus on one of its controls and the confirmation above it, which chooses none of its own, open
+  // in one step: the watch finds both at once.
+  await revert.evaluate((button) => { document.getElementById('utility-modal').hidden = false; button.focus(); document.getElementById('repair-confirm-modal').hidden = false; });
+  await expect.poll(() => focusedIn(page)).toBe('repair-confirm-modal');
+});
+
+test('a redraw that removes the focused control leaves the keyboard with the window at the next key', async ({ page }) => {
+  // Wider than a phone's pages, which keep their own focus.
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openRules(page);
+  const revert = page.locator(cases[0].button);
+  await revert.focus();
+  await expect(revert).toBeFocused();
+  await revert.evaluate((button) => button.remove());
+  expect(await focusedIn(page), 'the browser leaves the focus nowhere').toBe('BODY');
+  await page.keyboard.press('ArrowDown');
+  expect(await focusedIn(page)).toBe('utility-modal');
+  await expect(page.locator('#utility-problematic-detail')).toBeFocused();
+});

@@ -96,6 +96,67 @@ async function holdCardCover(page) {
   };
 }
 
+// FTC-COVERS-014: a card clicked before its details answered draws the loading shell. The card's cover, already loaded,
+// shows there and is not requested again by the shell, by the details' render, or by the close. The only other request
+// is the full-size picture, which the details' render loads ahead for the viewer.
+for (const held of [true, false]) {
+  test(`opening before the details answer requests the card cover no second time (picture ${held ? 'held' : 'only stored'})`, async ({ page }) => {
+    await mountAlbumDetails(page);
+    await loadRuntime(page);
+    const single = { album_id: 7, selected_covers: [], cover_revision: '9' };
+    const requests = [];
+    await page.route(`${origin}/cover/front-ref**`, (route) => {
+      requests.push(route.request().url());
+      return route.fulfill({ contentType: 'image/png', body: coverPng, headers: { 'cache-control': 'no-store' } });
+    });
+    let answerDetails;
+    const answered = new Promise((resolve) => { answerDetails = resolve; });
+    await page.route(`${origin}/album-details**`, async (route) => {
+      await answered;
+      await route.fulfill({ json: { ok: true, album: { ...detailsAlbum, ...single } } });
+    });
+    const firstSource = await page.evaluate(async ({ card, isHeld }) => {
+      // Cache Storage exists only on a secure origin; here the store keeps its entries in memory.
+      const entries = new Map();
+      galleryCoverPreviewCache.cacheStorage = {
+        keys: async () => [],
+        open: async () => ({
+          match: async key => entries.get(key)?.clone(),
+          put: async (key, response) => { entries.set(key, response); },
+          delete: async key => entries.delete(key),
+        }),
+      };
+      const coverSrc = buildAlbumDisplayCoverUrl(card);
+      if (!(await galleryCoverPreviewCache.prefetch(coverSrc)).cached) throw new Error('The cover was not stored.');
+      if (isHeld) await galleryCoverPreviewCache.resolve(coverSrc);
+      openTrackModal(card);
+      window.loadingViewCover = document.querySelector('#track-modal-cover .track-modal-cover-visual img');
+      return window.loadingViewCover.getAttribute('src') || '';
+    }, { card: { ...cardAlbum, ...single }, isHeld: held });
+    if (held) expect(firstSource).toMatch(/^blob:/);
+    else expect(firstSource).toBe('');
+
+    // The details are still held back, and the cover is on screen.
+    const cover = page.locator('#track-modal-cover .track-modal-cover-visual img');
+    await expect(page.locator('#track-modal-list')).toContainText('Loading album details');
+    await expect.poll(() => cover.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    await expect(cover).toBeVisible();
+    await expect(cover).toHaveAttribute('src', /^blob:/);
+    const cardCover = `${origin}/cover/front-ref?size=480&v=9`;
+    expect(requests).toEqual([cardCover]);
+
+    answerDetails();
+    await expect(page.locator('#track-modal-list')).toContainText(detailsAlbum.tracks[0].title);
+    await expect(cover).toBeVisible();
+    expect(await cover.evaluate(image => image === window.loadingViewCover)).toBe(true);
+    const cardThenFullSize = [cardCover, `${origin}/cover/front-ref?v=9`];
+    await expect.poll(() => requests).toEqual(cardThenFullSize);
+    await page.evaluate(() => closeTrackModal());
+    await expect(page.locator('#track-modal')).toBeHidden();
+    expect(requests).toEqual(cardThenFullSize);
+  });
+}
+
 // The shell shows the card's cover; the cached details render before that image has arrived. Each open uses a new
 // cover revision, so the browser cannot answer the card cover from its memory cache.
 async function openWithCachedDetails(page, coverRevision) {

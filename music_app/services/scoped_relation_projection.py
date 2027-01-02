@@ -166,12 +166,6 @@ def _upsert_entries(connection, library_id, entries, *, compatibility=False):
         {'library_id': library_id, 'rows': _jsonb(entries)})
 
 
-_FACT_COLUMNS = ('album_id bigint', 'album_key text', 'source_rows jsonb', 'connection_keys text[]',
-                 'low_value_keys text[]', 'low_value_artists jsonb')
-_ENTRY_COLUMNS = ('section text', 'entry_key text', 'payload jsonb', 'sort_key text', 'artist_names text[]',
-                  'connection_keys text[]', 'low_value_keys text[]')
-
-
 # A full publication reads and writes its tables in pages of at most this many rows and characters. As one parameter,
 # the facts of a large library took one statement of 4 s, and requests beside it waited up to 1.4 s.
 _PAGE_ROWS = 500
@@ -642,6 +636,10 @@ STRAY_RULE_CTES = """        ), paired_albums as materialized (
                     source_sizes.track_count > small_sizes.track_count
                     and stray_track.title_identity <> ''
                     and source_track.title_identity=stray_track.title_identity
+                    -- A separate file still carries its track number: the song is a copy
+                    -- at its own place on the album only; a missing number never matches.
+                    and source_track.track_number=stray_track.track_number
+                    and source_track.disc=stray_track.disc
                     and stray_track.duration_seconds > 0
                     and source_track.duration_seconds > 0
                     and abs(source_track.duration_seconds-stray_track.duration_seconds) <= 2
@@ -712,7 +710,7 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
         ), active_tracks as materialized (
           select tracks.id, tracks.album_id,
             library.duplicate_identity_text(tracks.title) as title_identity,
-            tracks.duration_seconds,
+            tracks.duration_seconds, tracks.track_number, coalesce(nullif(tracks.disc_number, 0), 1) as disc,
             row_number() over (
               partition by tracks.album_id
               order by coalesce(tracks.disc_number, 1),
@@ -723,7 +721,13 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
           -- and file in the library for the few albums a save touches. The album ids already
           -- belong to this library: a library_id filter here would match a library_id-prefixed
           -- index that, without statistics, looks as selective as album_id and walks every track.
-          where tracks.album_id = any(array(select id from scoped_albums))
+          -- Only of the albums the rule pairs (``paired_albums``, below): it reads no other album's songs, and a
+          -- save of an album whose title no other shares reads none here.
+          where tracks.album_id = any(array(
+              select titled.id from (
+                select scoped_albums.id, count(*) over (partition by scoped_albums.title_identity) as same_title
+                from scoped_albums) titled
+              where titled.same_title > 1))
             and (
               select true from library.local_track_files files
               where files.track_id=tracks.id and files.scan_cache_stale is false
@@ -760,6 +764,35 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
+def separation_tracks_select(batch_ids: str, *, whole_journal: bool, songs_read: tuple[str, str] | None = None) -> str:
+    """The facts read's column of the batch's separation tracks (album_separation_postgres), as one JSON array;
+    null for a replay of the whole journal, which may name every album of the library and leaves separation to
+    the one-time regroup backfill. ``songs_read``: the songs the statement has read already (separation_tracks_sql)."""
+    if whole_journal:
+        return "null::jsonb"
+    from music_app.services.album_separation_postgres import separation_tracks_sql
+    families = separation_tracks_sql(batch_ids, songs_read=songs_read)
+    return f"(select coalesce(jsonb_agg(to_jsonb(tracks)), '[]'::jsonb) from ({families}) tracks)"
+
+
+# The albums a write names by id, by key or by a file's path, each a keyed read. The paths' tracks are read by
+# key (a path names one file) and their library checked on those rows: a tracks.library_id predicate let the
+# planner, without statistics, AND in the library_id-prefixed index and walk the library even with no path given.
+_NAMED_ALBUMS = """with path_tracks as materialized (
+          select track.library_id, track.album_id from library.local_track_files files
+          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
+            where keyed.id=files.track_id offset 0) track
+          where files.private_path=any(%(paths)s::text[]))
+        select id,album_key from library.local_albums
+        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
+        union select id,album_key from library.local_albums
+        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
+        union select albums.id,albums.album_key from path_tracks
+          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
+            where keyed.id=path_tracks.album_id offset 0) albums
+          where path_tracks.library_id=%(library_id)s"""
+
+
 def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None, context=None):
     """``context`` is ``_CONTEXT`` as the caller read it in this transaction, under both publication locks."""
     from music_app.services import relation_projection_postgres as relations
@@ -790,6 +823,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     ids = set(album_ids)
     keys = set(album_keys)
     legacy_views = None
+    whole_journal = False
     if replay_pending:
         # A batch of the journal by key; a library-wide replay (a marker, changed evidence) proves the whole of it.
         batch = replay_batch_albums and not (fingerprint_changed or prepare_compatibility)
@@ -803,7 +837,8 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
                                        (library_id,)).fetchall()
         ids.update(row['album_id'] for row in dirty)
         keys.update(key for row in dirty for key in row['album_keys'])
-        if fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility:
+        whole_journal = bool(fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility)
+        if whole_journal:
             if keyed_only:
                 # The reconciliation job replays by key only; proving the legacy contract is the backfill's.
                 raise relations.RelationReconciliationRequired(
@@ -851,30 +886,47 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             ids.add(row['album_id'])
             keys.update(row['album_keys'])
     # One indexed lookup per kind of reference: an OR across them read every album of the library.
-    # The paths' tracks are read by key (a path names one file) and their library checked on those rows:
-    # a tracks.library_id predicate let the planner, without statistics, AND in the library_id-prefixed
-    # index and walk the library even with no path given.
-    current_albums =connection.execute("""with path_tracks as materialized (
-          select track.library_id, track.album_id from library.local_track_files files
-          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
-            where keyed.id=files.track_id offset 0) track
-          where files.private_path=any(%(paths)s::text[]))
-        select id,album_key from library.local_albums
-        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
-        union select id,album_key from library.local_albums
-        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
-        union select albums.id,albums.album_key from path_tracks
-          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
-            where keyed.id=path_tracks.album_id offset 0) albums
-          where path_tracks.library_id=%(library_id)s
+    current_albums =connection.execute(_NAMED_ALBUMS + """
         union all select 0 as id, null as album_key where exists (
           select 1 from path_tracks where library_id=%(library_id)s and album_id is null)""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
-    old = connection.execute("""select * from library.local_relation_album_facts
-        where library_id=%s and (album_id=any(%s::bigint[]) or album_key=any(%s::text[]))""",
-        (library_id, sorted(ids), sorted(keys))).fetchall()
+    from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
+    from music_app.services.copy_folder_links import COPY_LINK_CTES, MINE_BY_ALBUM_CTE
+
+    # The copy links of these albums (copy_folder_links) are refreshed in this read, which they never change: the
+    # albums they relink are read with the rest, and named in the last row, whose facts are null. That row also
+    # carries the batch's tracks for its separation parts (0422), decided from the tracks alone. A replay of the
+    # whole journal (a library-wide marker, changed evidence) may name every album: it leaves separation to the
+    # one-time regroup backfill, so no read aggregates the library's tracks.
+    batch_ids = "array(select unnest(%(album_ids)s::bigint[]) union select id from copy_linked)"
+    # The copy links read the given albums' songs (``mine``); the separation tracks take them from there, and read
+    # only the other albums of their families.
+    separation_tracks = separation_tracks_select(
+        batch_ids, whole_journal=whole_journal, songs_read=("mine_by_album", "%(copy_album_ids)s::bigint[]"))
+    shared_songs = "" if whole_journal else f", {MINE_BY_ALBUM_CTE}"
+    rows = connection.execute(f"""with {COPY_LINK_CTES}{shared_songs}
+        select facts.*, null::bigint[] as copy_linked_ids, null::jsonb as separation_tracks
+        from library.local_relation_album_facts facts
+        where facts.library_id=%(library_id)s and (facts.album_key=any(%(album_keys)s::text[])
+          or facts.album_id=any({batch_ids}))
+        union all
+        select (null::library.local_relation_album_facts).*, array(select id from copy_linked), {separation_tracks}""",
+        {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
+         'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0),
+         **matching_parameters(config)}).fetchall()
+    old = [{key: value for key, value in row.items() if key not in ('copy_linked_ids', 'separation_tracks')}
+           for row in rows if row['copy_linked_ids'] is None]
+    last = next(row for row in rows if row['copy_linked_ids'] is not None)
+    ids.update(last['copy_linked_ids'])
+    if last['separation_tracks'] is not None and (
+            changed := store_album_separation_parts(connection, library_id, last['separation_tracks'])):
+        # The albums whose parts changed, a part album its tracks were moved to included, are published with
+        # this batch: the journal rows the move wrote are consumed here, not left for another drain.
+        ids.update(row['id'] for row in connection.execute(
+            'select id from library.local_albums where library_id=%s and album_key=any(%s::text[])',
+            (library_id, list(changed))).fetchall())
     ids.update(row['album_id'] for row in old)
     keys.update(row['album_key'] for row in old)
     if not replay_pending:
@@ -1021,16 +1073,10 @@ def _publish_own_gallery_membership(connection, options):
             if context is None:
                 return
             library_id = context['library_id']
-            rows = connection.execute(
-                '''select albums.id, albums.album_key from library.local_albums albums
-                   where albums.library_id=%(library_id)s
-                     and (albums.id=any(%(ids)s::bigint[]) or albums.album_key=any(%(keys)s::text[])
-                          or albums.id in (select tracks.album_id from library.local_track_files files
-                                           join library.local_tracks tracks on tracks.id=files.track_id
-                                           where tracks.library_id=%(library_id)s
-                                             and files.private_path=any(%(paths)s::text[])))''',
-                {'library_id': library_id, 'ids': sorted(album_ids), 'keys': sorted(album_keys),
-                 'paths': track_paths}).fetchall()
+            # By key: one condition over all three made the planner read every album of the library.
+            rows = connection.execute(_NAMED_ALBUMS, {
+                'library_id': library_id, 'album_ids': sorted(album_ids), 'album_keys': sorted(album_keys),
+                'paths': track_paths}).fetchall()
             album_ids.update(int(row['id']) for row in rows)
             album_keys.update(str(row['album_key']) for row in rows if row['album_key'])
             # The keys these albums had before the write (a vacated album is gone from local_albums): its
@@ -1116,15 +1162,25 @@ def _compatibility_state(connection, library_id, *, context=None):
     return state
 
 
-def _store_compatibility_state(connection, library_id, metadata, relations_last_built):
-    connection.execute("""insert into library.local_relation_compatibility_state
+def _store_compatibility_state(connection, library_id, metadata, relations_last_built, *, gallery_context=False):
+    """Upsert the library's compatibility state; with ``gallery_context``, also return the gallery projection
+    context (gallery_projection_context) as it stands after the upsert, which changes no gallery row."""
+    from music_app.services.gallery_projection_postgres import GALLERY_PROJECTION_CONTEXT_SQL
+
+    returning = (f""" returning (select to_jsonb(context) from ({GALLERY_PROJECTION_CONTEXT_SQL}) context)
+        as gallery_context""" if gallery_context else "")
+    cursor = connection.execute("""insert into library.local_relation_compatibility_state
       (library_id,legacy_semantics,current_semantics,source_fingerprint,relations_last_built,last_publication_xid)
       values (%s,%s,%s,%s,%s,pg_current_xact_id())
       on conflict(library_id) do update set
         legacy_semantics=excluded.legacy_semantics,current_semantics=excluded.current_semantics,
         source_fingerprint=excluded.source_fingerprint,relations_last_built=excluded.relations_last_built,last_publication_xid=excluded.last_publication_xid,
-        pending_scan_receipt=NULL,pending_scan_xid=NULL""",
+        pending_scan_receipt=NULL,pending_scan_xid=NULL""" + returning,
       (library_id, LEGACY_ALIAS_POLICY, CURRENT_ALIAS_POLICY, metadata['source_fingerprint'], relations_last_built))
+    if not gallery_context:
+        return None
+    row = _first_row(cursor) if cursor is not None else None
+    return (row or {}).get('gallery_context') if isinstance(row, Mapping) else (row[0] if row else None)
 
 
 def _prepare_compatibility_in_transaction(connection, context, metadata, captured_legacy_views, *, cancel_requested=None, progress=None):
@@ -1181,11 +1237,14 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
     metadata['status'] = 'ready'
     connection.execute('update library.local_relation_projection_state set source_fingerprint=%s,last_publication_xid=pg_current_xact_id() where library_id=%s',
                        (metadata['source_fingerprint'], library_id))
-    _store_compatibility_state(connection, library_id, metadata, result['relations_last_built'])
+    gallery_context = _store_compatibility_state(
+        connection, library_id, metadata, result['relations_last_built'], gallery_context=config is not None)
     bridge_started = perf_counter()
     # 0312: the relation views live only in their indexed rows. The library row keeps just the projection
     # marker, written when a replay changes it; a save that leaves it as it was never rewrites the row.
     if metadata != (context.get('metadata') or {}):
+        # Its gallery triggers may move the generation: the context is read again below.
+        gallery_context = None
         connection.execute("""update library.libraries set metadata=jsonb_set(metadata,
             '{scan_cache,relation_projection}',%(metadata)s::jsonb),updated_at=now() where id=%(library_id)s""",
             {'library_id': library_id, 'metadata': _jsonb(metadata)})
@@ -1198,7 +1257,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
             gallery_membership_headers_behind,
         )
         # Read once: the checks below and the patch that follows share these headers.
-        membership = gallery_membership_baseline(connection)
+        membership = gallery_membership_baseline(connection, context=gallery_context)
         baseline_ready = gallery_membership_baseline_ready(
             connection, result['first_gallery_generation'], baseline=membership)
         # R3: the journal is never emptied ahead of the headers. A save leaves these albums journaled when a
@@ -1536,6 +1595,7 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
         while True:
             connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_replay"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
+            held_from = perf_counter()  # every save waits for these two locks: the line below says how long
             # The journal's size rides on the context read: one statement per batch.
             context = _first_row(connection.execute(
                 'select context.*, (select count(*) from library.local_relation_dirty_albums dirty'
@@ -1555,8 +1615,9 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
             replayed['batches'] += 1
             replayed['albums'] += processed
             remaining = pending - processed
-            logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s',
-                                             replayed['batches'], processed, remaining)
+            logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s held_ms=%.0f',
+                                             replayed['batches'], processed, remaining,
+                                             (perf_counter() - held_from) * 1000)
             if remaining <= 0:
                 # Albums journaled after this batch's count are the next drain's: their writers queue it.
                 if progress is not None:

@@ -30,6 +30,9 @@ class RecordingRepository:
         self.calls: list[dict[str, object]] = []
         self.cue_calls: list[dict[str, object]] = []
 
+    def load_folder_entries(self, paths, **_gone):
+        return self.load_file_entries(paths), False
+
     def persist_targeted_inventory_mutation(self, **kwargs):
         self.calls.append(kwargs)
         return {
@@ -1122,6 +1125,8 @@ def test_targeted_projection_invalidation_queues_the_settings_prewarm(monkeypatc
     from music_app.services import state
 
     events: list[str] = []
+    # The real drain would run on the cache-write thread, and fail, during a later test.
+    monkeypatch.setattr(state, "queue_journaled_relation_drain", lambda config, **_options: None)
     monkeypatch.setattr(state, "invalidate_problematic_albums_payload_cache", lambda _: None)
     monkeypatch.setattr(state, "invalidate_utility_rules_payload_cache", lambda _: None)
     monkeypatch.setattr(state, "invalidate_postgres_utility_projection_cache", lambda **_: events.append("invalidate"))
@@ -2224,6 +2229,31 @@ def _worker_watch_reconciler(tmp_path, *, stale: str = ""):
         wait=lambda _seconds: None,
     )
     return reconciler, repository, read_paths, album
+
+
+def test_a_catch_up_asks_for_chosen_covers_only_when_it_publishes(tmp_path, monkeypatch):
+    """Its read is the entries' own. The publication looks for the covers of the files it changes; an idle catch-up,
+    which has none, asks nothing."""
+    reconciler, repository, read_paths, album = _worker_watch_reconciler(tmp_path, stale="01.flac")
+    stored_at_first, published, loaded = repository.load_file_entries, {}, []
+    monkeypatch.setattr(repository, "load_file_entries", lambda paths: loaded.append(set(paths)) or {
+        **stored_at_first(paths), **{path: entry for path, entry in published.items() if path in paths}})
+    monkeypatch.setattr(repository, "load_folder_entries", lambda *_args, **_options: pytest.fail("asked for covers"))
+    monkeypatch.setattr(repository, "load_subtree_files_to_mark_missing", lambda *_args: (), raising=False)
+
+    def catch_up():
+        return reconciler.reconcile(_request(paths=(album,), deleted_subtrees=(album,)), reuse_unchanged_entries=True,
+                                    publish_only_changes=True, require_stable_writes=False)
+
+    catch_up()
+    assert read_paths == [album / "01.flac"]
+    [publication] = repository.calls
+    assert publication["touches_user_covers"] is True
+    published.update(publication["active_file_entries"])
+
+    catch_up()
+    assert len(repository.calls) == 1 and read_paths == [album / "01.flac"], "the second catch-up was not idle"
+    assert loaded == [{str(album / "01.flac"), str(album / "02.flac")}] * 2
 
 
 def test_a_watcher_event_for_an_already_published_write_publishes_nothing(tmp_path):

@@ -9,7 +9,7 @@ async function mountCoverColumn(page, { saved = false, links = false } = {}) {
     <div class="track-modal-body" style="display:grid;grid-template-columns:288px 1fr;height:420px;padding:16px">
       <div class="track-modal-cover" id="track-modal-cover"></div><main></main>
     </div></body></html>`);
-  for (const file of ['runtime/album-artbox-and-gallery-card.css', 'runtime/track-modal-and-lightbox.css', 'runtime/album-details-components.css']) {
+  for (const file of ['button-component.css', 'runtime/album-artbox-and-gallery-card.css', 'runtime/track-modal-and-lightbox.css', 'runtime/album-details-components.css']) {
     await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
   }
   await page.addScriptTag({ content: 'function escapeHtml(v){return String(v ?? "").replaceAll("\\"","&quot;");} var state={modalReleases:[],modalReleaseIndex:0,coverLookup:{modal:{}}};' });
@@ -27,7 +27,7 @@ async function mountCoverColumn(page, { saved = false, links = false } = {}) {
     cover.innerHTML = `<div class="track-modal-cover-shell">${buildAlbumArtboxHtml({ state: 'ready', label: 'Album cover', coverHtml: '<span style="display:block;width:100%;height:100%;background:#345"></span>' })}</div>`;
     if (!saved) albumAdditionalArtboxState.pendingAlbumKey = album.key;
     renderAlbumAdditionalArtbox(cover, album);
-    if (links) cover.insertAdjacentHTML('beforeend', buildAlbumServiceLinksHtml([{ provider: 'discogs', url: 'https://www.discogs.com/release/663181' }, { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/x' }]));
+    if (links) cover.insertAdjacentHTML('beforeend', buildAlbumServiceLinksHtml([{ provider: 'discogs', url: 'https://www.discogs.com/release/663181' }, { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/11111111-2222-4333-8444-555555555555' }]));
   }, { saved, links });
 }
 
@@ -70,8 +70,7 @@ for (const scenario of [{ saved: false, links: false }, { saved: true, links: tr
       expect(linksBox.y + linksBox.height).toBeLessThanOrEqual(column.y + column.height + 1);
       await expect(links.locator('a').first()).toHaveCSS('text-decoration-line', 'none');
       await links.locator('a').first().hover();
-      await expect(links.locator('.album-details-service-link__label').first()).toHaveCSS('text-decoration-line', 'underline');
-      await expect(links.locator('img').first()).toHaveCSS('text-decoration-line', 'none');
+      await expect(links.locator('a').first()).toHaveCSS('text-decoration-line', 'underline');
     } else {
       const add = page.getByRole('button', { name: 'Add art' });
       await expect(add).toBeVisible();
@@ -157,3 +156,26 @@ test('a second artbox with three covers shows its own stack beside the album cov
   expect(Math.abs(secondBox.width - secondBox.height)).toBeLessThan(2);
   expect(Math.abs(secondBox.width - firstBox.width)).toBeLessThan(2);
 });
+
+// The release pages under the cover are the shared external service link, so its one rule shows the Discogs
+// record in white on every dark theme (the default included) and as drawn on a light one.
+for (const [appearance, filter] of [[null, 'invert(1)'], ['dark', 'invert(1)'], ['light', 'none']]) {
+  test(`the Discogs mark under the cover is ${filter === 'none' ? 'left dark' : 'turned white'} with ${appearance || 'no'} appearance mode set`, async ({ page }) => {
+    await mountCoverColumn(page, { saved: true, links: true });
+    await page.evaluate((mode) => {
+      if (mode) document.documentElement.setAttribute('data-appearance-mode', mode);
+    }, appearance);
+    const links = page.locator('#track-modal-cover .album-details-service-links');
+    const discogs = links.locator('a.ui-external-link--discogs');
+    await expect(discogs).toHaveText('Discogs');
+    await expect(discogs).toHaveAttribute('href', 'https://www.discogs.com/release/663181');
+    const mark = discogs.locator('.ui-external-link__icon');
+    await expect(mark).toBeVisible();
+    await expect(mark).toHaveCSS('filter', filter);
+    await expect(mark).toHaveCSS('background-image', /discogs-favicon-32\.png/);
+    expect(await mark.evaluate((node) => { const r = node.getBoundingClientRect(); return [r.width, r.height]; })).toEqual([16, 16]);
+    // Only the Discogs record is turned: the MusicBrainz mark keeps its colours, and the name is never inverted.
+    await expect(links.locator('a.ui-external-link--musicbrainz .ui-external-link__icon')).toHaveCSS('filter', 'none');
+    await expect(discogs.locator('.ui-external-link__text')).toHaveCSS('filter', 'none');
+  });
+}

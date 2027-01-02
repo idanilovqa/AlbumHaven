@@ -2319,6 +2319,23 @@ test('IAR-W20: album details opened online open offline, kept without a file pat
   for (const response of stored) assert.doesNotMatch(await response.clone().text(), /Music/);
 });
 
+test('a series\' pages are kept by their address, never served as a page of All artists', async () => {
+  const first = '/view-data?surface=albums&series=s1';
+  const next = `${first}&gallery_cursor=after-50&gallery_page_size=50&omit_sidebar=1`;
+  const server = dataServer({
+    [ROOT]: galleryPage(['Aster'], { end: 1 }), [pageAt(1)]: galleryPage(['Briar']),
+    [first]: galleryPage(['Long Meadow'], { revision: 's1' }), [next]: galleryPage(['Long Meadow'], { revision: 's1' }),
+  });
+  const { handle } = setup({ mode: 'web', respond: server.respond });
+  for (const url of [ROOT, pageAt(1), first, next]) await handle(resource(url));
+  server.online.value = false;
+
+  assert.deepEqual(artistsOf(await json(await handle(resource(next)))), ['Long Meadow']);
+  assert.deepEqual(artistsOf(await json(await handle(resource(ROOT)))), ['Aster']);
+  await assert.rejects(handle(resource(`${first}&gallery_cursor=after-100&gallery_page_size=50&omit_sidebar=1`)), /Failed to fetch/,
+    'a page never read says so, as any other');
+});
+
 test('IAR-W20: an answer still holding a path outside the listed fields is not kept', async () => {
   const url = '/album-details?album_key=A%3A%3AB';
   const other = '/album-details?album_key=C%3A%3AD';
@@ -2874,6 +2891,7 @@ test('IAR-W21: the gallery\'s first block, kept with the app page, opens its art
     initial_view: {
       ...galleryPage(['311', '3 Crows'], { end: 8 }),
       surface: { active: 'albums' },
+      artist_labels: { names: { '夜明け': 'Yoake' } },
     },
   };
   const html = `<!doctype html><html><head><meta name="album-haven-app-copy" content="network" data-account="acct-a"></head><body>
@@ -2893,6 +2911,7 @@ test('IAR-W21: the gallery\'s first block, kept with the app page, opens its art
   const payload = await json(await handle(resource('/view-data?surface=albums&artist=3%20Crows&payload_tier=gallery_summary')));
   assert.equal(payload.selected_artist, '3 Crows');
   assert.deepEqual(artistsOf(payload), ['3 Crows']);
+  assert.deepEqual(payload.artist_labels, { names: { '夜明け': 'Yoake' } }, 'the kept copy shows the artist labels too');
 });
 
 test('IAR-W25: a slow request that fails after the server was found reachable still falls back to the kept data', async () => {

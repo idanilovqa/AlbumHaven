@@ -17,7 +17,7 @@ from tests.py.test_problematic_albums import (
 KEPT = "Kept Root Album"
 REMOVED = "Removed Root Album"
 REMOVED_ARTIST = "Removed Root Owner"
-# Already "Album not found" (its file deleted) before its root is removed.
+# Already "Files missing" (its file deleted) before its root is removed.
 MISSING = "Missing Root Album"
 MISSING_ARTIST = "Missing Root Owner"
 

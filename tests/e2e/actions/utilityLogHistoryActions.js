@@ -56,6 +56,32 @@ export class UtilityLogHistoryActions {
     );
   }
 
+  // Undo of the selected entry's write, as a person presses it: Undo, then Undone in its place.
+  async undoSelectedWrite({ timeout = 60000 } = {}) {
+    const tab = this.utilityLogHistoryTab;
+    await expect(tab.undoWriteButton).toBeEnabled({ timeout });
+    await tab.undoWriteButton.click();
+    await expect(tab.undoneBadge).toBeVisible({ timeout });
+    await expect(tab.undoWriteButton).toHaveCount(0);
+  }
+
+  // The selected entry's write cannot be undone: Undo is off and the reason stands beside it.
+  async expectUndoRefused(reason, { timeout = 60000 } = {}) {
+    const tab = this.utilityLogHistoryTab;
+    await expect(tab.undoRefusal).toHaveText(reason, { timeout });
+    await expect(tab.undoWriteButton).toBeDisabled();
+    await expect(tab.undoneBadge).toHaveCount(0);
+  }
+
+  // Two status reads, so the first one's news is on the page by the second.
+  async expectNoNewActivityNotice() {
+    for (let reads = 0; reads < 2; reads += 1) {
+      await this.utilityLogHistoryTab.page.waitForResponse((response) => (
+        new URL(response.url()).pathname === '/status' && response.ok()), { timeout: 60000 });
+    }
+    await expect(this.utilityLogHistoryTab.newActivityNotice).toHaveCount(0);
+  }
+
   async readSelectedEntryId() {
     return String(
       await this.utilityLogHistoryTab.activeListItem.getAttribute('data-utility-log-history-id')

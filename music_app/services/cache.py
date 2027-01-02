@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import threading
 
-from music_app.services.metadata import FIELDS_FILLED_ON_READ, normalize_exception_value
+from music_app.services.metadata import CD_IMAGE_FIELDS, FIELDS_FILLED_ON_READ, normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _CACHE_WRITE_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-cache")
@@ -79,11 +79,21 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
             serialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         serialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    if entry.get("kept_loose_album"):
+        serialized["kept_loose_album"] = entry["kept_loose_album"]
+    for key in ("album_from_names", "album_from_folder"):
+        if entry.get(key):
+            serialized[key] = entry[key]
+    for key in CD_IMAGE_FIELDS:
+        if key in entry:
+            serialized[key] = entry[key]
     if "total_tracks" in entry:
         serialized["total_tracks"] = entry.get("total_tracks")
     if "text_corrections" in entry:
         # Kept even when null, so a merge into the stored entry clears it.
         serialized["text_corrections"] = entry.get("text_corrections") or None
+    if "audio_read_problem" in entry:
+        serialized["audio_read_problem"] = entry.get("audio_read_problem") or None
     return serialized
 
 def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
@@ -125,10 +135,20 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
             deserialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         deserialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    if entry.get("kept_loose_album"):
+        deserialized["kept_loose_album"] = entry["kept_loose_album"]
+    for key in ("album_from_names", "album_from_folder"):
+        if entry.get(key):
+            deserialized[key] = entry[key]
+    for key in CD_IMAGE_FIELDS:
+        if key in entry:
+            deserialized[key] = entry[key]
     if "total_tracks" in entry:
         deserialized["total_tracks"] = entry.get("total_tracks")
     if entry.get("text_corrections"):
         deserialized["text_corrections"] = entry["text_corrections"]
+    if entry.get("audio_read_problem"):
+        deserialized["audio_read_problem"] = entry["audio_read_problem"]
     return deserialized
 
 
@@ -797,8 +817,8 @@ def validate_structural_tag_edit_for_config(
     updated_file_entries: dict[str, dict[str, object]],
     changed_field_names: set[str],
     allow_targeted_identity: bool = True,
-) -> None:
-    _select_runtime_scan_cache_adapter(config).validate_structural_tag_edit(
+) -> list[tuple[str, str]] | None:
+    return _select_runtime_scan_cache_adapter(config).validate_structural_tag_edit(
         changed_paths=set(changed_paths),
         previous_file_entries=previous_file_entries,
         updated_file_entries=updated_file_entries,

@@ -745,4 +745,46 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     expect((await tagEditorActions.readEditableValues(['album'])).album).toBe(renamed);
     await tagEditorActions.close();
   });
+
+  test('FTC-MBID-065 joining an album into another by its Album name leaves one card at Save, in search, on the artist\'s page and in the tree, also after a reload', { tag: '@area:tag-edit' }, async ({
+    page, managedAppLifecycle, galleryActions, appBarActions, navigationPanelActions, searchToolbarActions, tagEditorActions,
+  }) => {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 8);
+    const band = `Quay Walkers ${suffix}`;
+    const emptied = 'Amber Quay';
+    const joined = 'Stone Harbor';
+    const other = 'Winter Boats';
+    const { albumCard } = galleryActions.galleryPage;
+    await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
+      ...albumTracks(band, joined, ['Low Water', 'High Water']),
+      ...albumTracks(band, emptied, ['Rope Song', 'Lantern Song'], { number: index => index + 3 }),
+      ...albumTracks(band, other, ['Ice Song']),
+    ]);
+    await openArtist(galleryActions, band);
+    await expect.poll(() => navigationPanelActions.readSidebarArtistAlbumCount(band)).toBe(3);
+
+    await galleryActions.openAlbumTagEditorFromContextMenu(emptied);
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
+    await tagEditorActions.selectAllTracks();
+    await tagEditorActions.setAlbumName(joined);
+    // From the Save click the page goes from three cards straight to two: no frame shows both albums as cards.
+    await saveAndExpectOneRender(page, tagEditorActions, frame => sectionOf(frame, band)?.blocks ?? null,
+      [{ title: null, albums: [[joined, 4], [other, 1]] }]);
+
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await openArtist(galleryActions, band);
+      await expect(albumCard.cardByAlbumName(joined)).toHaveCount(1);
+      await expect(albumCard.trackCountByAlbumName(joined)).toHaveText('4 tracks');
+      await expect(albumCard.cardByAlbumName(emptied)).toHaveCount(0);
+      await expect.poll(() => navigationPanelActions.readSidebarArtistAlbumCount(band), {
+        message: `The tree counts the two albums that are left${reload ? ' after a reload' : ''}.`, timeout: 30000,
+      }).toBe(2);
+    }
+    await searchToolbarActions.search(band, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(band);
+    await expect(albumCard.cardByAlbumName(joined)).toHaveCount(1);
+    await expect(albumCard.cardByAlbumName(other)).toHaveCount(1);
+    await expect(albumCard.cardByAlbumName(emptied)).toHaveCount(0);
+  });
 });

@@ -1,4 +1,5 @@
 import { VISIBLE_ALBUM_YEAR_PATTERN } from '../helpers/visibleAlbumMetadata.js';
+import { startPaintedFrames } from '../helpers/paintedFrames.js';
 import { AlbumCard } from './albumCard.js';
 import { BasePage } from './basePage.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
@@ -385,11 +386,15 @@ export class GalleryPage extends BasePage {
     // Owner (2026-12-01): the genres group draws the one fat dot before its first shown genre.
     this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genres:visible');
     this.artistInfoTrigger = this.galleryContext.locator('[data-artist-info-trigger]');
+    this.phoneHome = page.locator('#mobile-home');
     this.pageMarkedWithWindow = page.locator('body.modal-open');
     this.phoneAlbumPage = page.locator('#mobile-page-outlet #track-modal');
+    this.phoneBack = page.locator('#mobile-back-button');
     this.artistInfoPanel = page.locator('[data-artist-info-overlay]');
     this.artistInfoHeading = this.artistInfoPanel.locator('h2');
-    this.artistInfoCredit = this.artistInfoPanel.locator('[data-artist-info-credit]');
+    this.artistInfoBody = this.artistInfoPanel.locator('.artist-info-overlay__body');
+    this.firstArtistHeadingInfoTrigger = page.locator('.family-artist-header [data-artist-info-trigger]').first();
+    this.artistInfoTaggedAsLines = this.artistInfoPanel.getByText(/Tagged as/);
     this.artistInfoCountryPills = this.artistInfoPanel.locator('.ui-metadata-pill--country');
     this.artistInfoGenrePills = this.artistInfoPanel.locator('.ui-metadata-pill--genre');
     this.artistInfoIdentities = this.artistInfoPanel.locator('[data-artist-info-identities]');
@@ -430,6 +435,32 @@ export class GalleryPage extends BasePage {
     }
   }
 
+  async readAlbumCardKeyAt(index) {
+    // parity-check: allow-read-only-measurement-evaluate -- the identity of the card that holds one details button
+    return this.albumDetailsButtons.nth(index).evaluate(button => button.closest('[data-gallery-card-key]').getAttribute('data-gallery-card-key'));
+  }
+
+  // Where the keyboard focus is: in which window, in the player, in the gallery or elsewhere; whether on the window's own
+  // body or on a control of it, whether anything is drawn around it, how far what has the focus is scrolled.
+  async readKeyboardFocus() {
+    // parity-check: allow-read-only-measurement-evaluate -- which element has the focus, its outline and its scroll place
+    return this.page.evaluate(() => {
+      const node = document.activeElement;
+      const overlay = node?.closest('#track-modal, #utility-modal, #tag-editor-modal, #tag-edit-confirm-modal, #cover-lookup-modal, #image-lightbox, #non-album-modal');
+      const style = node ? getComputedStyle(node) : null;
+      return {
+        area: overlay?.id || (node?.closest('.global-player') ? 'player' : node?.closest('#albums-scroll') ? 'gallery' : 'elsewhere'),
+        onWindow: Boolean(overlay) && node.tabIndex < 0,
+        // The element itself, without its text: what a press outside the round is told by.
+        element: node ? `${node.localName}${node.id ? `#${node.id}` : ''}${[...node.classList].map(name => `.${name}`).join('')}` : 'none',
+        outline: style && style.outlineStyle !== 'none' ? style.outline : 'none',
+        card: node?.closest('[data-gallery-card-key]')?.getAttribute('data-gallery-card-key') || '',
+        scrolled: node ? node.scrollTop : 0,
+        scrollable: node ? node.scrollHeight - node.clientHeight : 0,
+      };
+    });
+  }
+
   // The gallery's place, the width its grid has, the width of its scroll bar's room, the first drawn card's box; whether
   // the overlay covers the gallery's scroll bar; and a point of the dark area beside the overlay's window, if it has one.
   async readGalleryBehind(overlay = null) {
@@ -456,20 +487,6 @@ export class GalleryPage extends BasePage {
     }, over);
     await over?.dispose();
     return place;
-  }
-
-  /** The album drawn at the top of the gallery: its card key and how far its top is from the gallery's top. */
-  async readGalleryTopAlbum() {
-    // parity-check: allow-read-only-measurement-evaluate -- read which album card is drawn at the gallery's top edge
-    return this.page.evaluate(() => {
-      const scroller = document.getElementById('albums-scroll');
-      const view = scroller.getBoundingClientRect();
-      if (!view.width || !view.height) return { shown: false };
-      const card = [...scroller.querySelectorAll('.album-card[data-gallery-card-key]')]
-        .find(element => element.getBoundingClientRect().bottom >= view.top + 1);
-      return { shown: true, scrollTop: scroller.scrollTop, key: card?.getAttribute('data-gallery-card-key') || '',
-        offset: card ? Math.round(card.getBoundingClientRect().top - view.top) : null };
-    });
   }
 
   async readScrollTop() {
@@ -543,6 +560,34 @@ export class GalleryPage extends BasePage {
 
   get galleryScrollSelector() {
     return '#albums-scroll';
+  }
+
+  /** The album drawn at the top of the gallery: its card key and how far its top is from the gallery's top. */
+  async readGalleryTopAlbum() {
+    // parity-check: allow-read-only-measurement-evaluate -- read which album card is drawn at the gallery's top edge
+    return this.page.evaluate(() => {
+      const scroller = document.getElementById('albums-scroll');
+      const view = scroller.getBoundingClientRect();
+      if (!view.width || !view.height) return { shown: false };
+      const card = [...scroller.querySelectorAll('.album-card[data-gallery-card-key]')]
+        .find(element => element.getBoundingClientRect().bottom >= view.top + 1);
+      return { shown: true, scrollTop: scroller.scrollTop, key: card?.getAttribute('data-gallery-card-key') || '',
+        offset: card ? Math.round(card.getBoundingClientRect().top - view.top) : null };
+    });
+  }
+
+  /** Whether the album card `key` is drawn, and in the row at the gallery's top edge. */
+  async readGalleryAlbumRow(key) {
+    // parity-check: allow-read-only-measurement-evaluate -- read whether one album card is drawn in the gallery's top row
+    return this.page.evaluate((wanted) => {
+      const scroller = document.getElementById('albums-scroll');
+      const view = scroller.getBoundingClientRect();
+      const boxes = [...scroller.querySelectorAll('.album-card[data-gallery-card-key]')]
+        .map(element => [element.getAttribute('data-gallery-card-key'), element.getBoundingClientRect()]);
+      const first = boxes.find(([, box]) => box.bottom >= view.top + 1)?.[1];
+      const card = boxes.find(([cardKey]) => cardKey === wanted)?.[1];
+      return { drawn: Boolean(card), inTopRow: Boolean(card && first) && Math.abs(card.top - first.top) <= 2 };
+    }, key);
   }
 
   /** What a painted frame shows of the gallery: its scroll place and the header naming the shown section. */
@@ -643,6 +688,40 @@ export class GalleryPage extends BasePage {
   familyArtistSectionByName(artistName) {
     return this.familyArtistSections.filter({
       has: this.page.locator('.artist-name').filter({ hasText: exactNormalizedText(artistName) }),
+    });
+  }
+
+  // Records the open artist panel, the "i" it is open at and the gallery's bar as they were painted in each frame.
+  async startArtistInfoFrames() {
+    return startPaintedFrames(this.page, { trigger: '[data-artist-info-trigger][aria-expanded="true"]',
+      panel: '[data-artist-info-overlay]', bar: '[data-gallery-bar-instance="gallery"]' });
+  }
+
+  // Where the open artist panel is, how far it and the gallery are scrolled, and at how many of five points of it
+  // (four near its corners, one in its middle) something else is painted.
+  async readArtistInfoPlace() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the open panel's boxes, scroll positions and what is painted over it
+    return this.page.evaluate(() => {
+      const box = (element) => {
+        if (!element) return null;
+        const { left, right, bottom, top } = element.getBoundingClientRect();
+        return { left, right, bottom, top };
+      };
+      const panel = document.querySelector('[data-artist-info-overlay]');
+      const body = panel.querySelector('.artist-info-overlay__body');
+      const at = box(panel);
+      const points = [[at.left + 20, at.top + 20], [at.right - 20, at.top + 20], [at.left + 20, at.bottom - 20],
+        [at.right - 20, at.bottom - 20], [(at.left + at.right) / 2, (at.top + at.bottom) / 2]];
+      return {
+        panel: at,
+        trigger: box(document.querySelector('[data-artist-info-trigger][aria-expanded="true"]')),
+        bar: box(document.querySelector('[data-gallery-bar-instance="gallery"]')),
+        window: { width: window.innerWidth, height: window.innerHeight },
+        read: body.scrollTop,
+        readable: body.scrollHeight - body.clientHeight,
+        gallery: document.getElementById('albums-scroll').scrollTop,
+        covered: points.filter(([x, y]) => !panel.contains(document.elementFromPoint(x, y))).length,
+      };
     });
   }
 

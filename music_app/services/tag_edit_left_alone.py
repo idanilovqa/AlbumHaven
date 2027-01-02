@@ -7,6 +7,7 @@ most formats move the audio before them.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+import os
 from pathlib import Path
 
 WRITE_BROKE_OFF = "the app could not finish writing the file"
@@ -17,12 +18,15 @@ MAYBE_ANOTHER_FILE = "the app could not tell whether it is still the same song"
 _TAGS_WRITTEN_LAST = frozenset({".mp3", ".flac", ".wav", ".wv", ".tta"})
 
 
+def stamp_of(found: os.stat_result) -> list[float]:
+    return [found.st_size, found.st_mtime]
+
+
 def file_stamp(path: str | Path) -> list[float] | None:
     try:
-        found = Path(path).stat()
+        return stamp_of(Path(path).stat())
     except OSError:
         return None
-    return [found.st_size, found.st_mtime]
 
 
 def known_stamp(entry: Mapping[str, object]) -> list[float] | None:

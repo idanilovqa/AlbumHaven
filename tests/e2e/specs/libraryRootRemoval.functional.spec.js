@@ -15,12 +15,12 @@ const MEMBERSHIP_ALBUMS = Object.freeze({
 // Only the second root holds this artist, so the Artist Tree must drop and restore it with the root.
 const DEPARTING_ARTIST = 'Roots Removal Departing Artist';
 const DEPARTING_ALBUM = 'Roots Removal Departing Album';
-// Deleted on disk before the root is removed, so it already shows "Album not found".
+// Deleted on disk before the root is removed, so it already shows "Files missing".
 const MISSING_ALBUM = 'Roots Removal Missing Album';
 
 // Owner-reported 2026-11-29 (FTC-LIBROOTS-026): removing a library root in Settings › Integrations › Library takes
 // that root's albums out of the gallery, search, the Artist Tree and Problematic Files, without a single frame of
-// them, an album already shown as "Album not found" included; its folder stays on disk, and adding the root back
+// them, an album already shown as "Files missing" included; its folder stays on disk, and adding the root back
 // brings the albums back.
 test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back', {
   tag: '@area:integrations',
@@ -138,7 +138,7 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
       await expect(navigationPanel.sidebarArtistByName(DEPARTING_ARTIST)).toHaveCount(1);
     });
 
-    await stepLogger.step('An album deleted on disk shows Album not found before its root is removed', async () => {
+    await stepLogger.step('An album deleted on disk shows Files missing before its root is removed', async () => {
       const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
       fs.rmSync(path.join(roots.second, MISSING_ALBUM), { recursive: true });
       await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);

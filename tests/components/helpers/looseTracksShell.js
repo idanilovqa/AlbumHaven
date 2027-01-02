@@ -31,7 +31,7 @@ async function mountLooseTracksShell(page, tracks, { beforeLoad = null } = {}) {
     <div class="non-album-modal" id="non-album-modal" hidden>
       <div class="non-album-modal-dialog" role="dialog" aria-modal="true">
         <div class="non-album-modal-header gallery-bar page-gallery-bar" id="non-album-modal-header"></div>
-        <div class="non-album-modal-table-wrap"><div class="non-album-modal-table" id="non-album-modal-table"></div></div>
+        <div class="non-album-modal-table-wrap" data-window-focus tabindex="-1"><div class="non-album-modal-table" id="non-album-modal-table"></div></div>
       </div>
     </div></body></html>`);
   for (const file of ['base.css', 'app-chrome.css', 'button-component.css', 'mobile-layout.css', 'gallery-main.css',
@@ -58,7 +58,7 @@ async function mountLooseTracksShell(page, tracks, { beforeLoad = null } = {}) {
   }, tracks);
   for (const file of ['button-component.js']) await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   for (const file of ['browser-scheduling-helpers.js', 'markup-format-helpers.js', 'running-line.js', 'compact-data-table.js',
-    'player-track-source.js', 'album-track-table.js', 'gallery-main-components.js', 'album-details-components.js', 'modal-and-overlay-helpers.js', 'mobile-navigation.js']) {
+    'player-track-source.js', 'album-track-table.js', 'gallery-main-components.js', 'album-details-components.js', 'browser-dialog-helpers.js', 'modal-and-overlay-helpers.js', 'mobile-navigation.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }
   await page.evaluate(() => {

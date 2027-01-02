@@ -159,8 +159,7 @@ test('FTC-TAGS-039 a save whose fold decision failed folds its copy at once from
   assert.deepEqual(shownAlbums(), ['Twin'], 'the completion refresh does not bring the folded copy back');
 });
 
-// FTC-TAGS-031P (owner, 2026-12-11): a refused check replaced the running save's message, whose result the
-// owner then never saw. The warning is its own notice; the save's alert keeps its progress.
+// FTC-TAGS-031P: a refused check replaced the running save's message, whose result the person then never saw. The warning is its own notice; the save's alert keeps its progress.
 test('FTC-TAGS-031P a refused fold check leaves the save\'s progress message and warns on its own', async () => {
   const running = 'Updating 5 tracks in “Ремиксы”.';
   let saveAlert = running;

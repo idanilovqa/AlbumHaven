@@ -17,7 +17,55 @@
       // Browse permission is explicit so hosts can toggle the button without losing it.
       attributes: { 'data-path-input-browse': true, 'data-path-input-browsable': Boolean(options.canBrowse), ...(options.browseAttributes || {}) },
     });
-    return `<div class="ui-path-input ui-input-action${options.className ? ` ${escape(options.className)}` : ''}"><input type="text" autocomplete="off" value="${escape(options.value || '')}" aria-label="${escape(options.ariaLabel || 'Server path')}" placeholder="${escape(options.placeholder || '')}"${options.disabled ? ' disabled' : ''}${inputAttributes}>${browse}${options.trailingHtml || ''}</div>`;
+    const input = `<input type="text" autocomplete="off" value="${escape(options.value || '')}" aria-label="${escape(options.ariaLabel || 'Server path')}" placeholder="${escape(options.placeholder || '')}"${options.error ? ' aria-invalid="true"' : ''}${options.disabled ? ' disabled' : ''}${inputAttributes}>`;
+    const suffix = options.suffix && String(options.suffix.text || '') ? options.suffix : null;
+    // A suffix: dim text the field completes the typed path with, drawn inline right after the typed text (or the
+    // placeholder) by a ghost line over the input; bindSuffix keeps it there. While the box is not in use the ghost
+    // also draws the typed path, whose END stays in sight when it is too long; `showEnd` asks for that without a suffix.
+    const ghosted = Boolean(suffix || options.showEnd);
+    const completion = suffix
+      ? `<span class="ui-path-input__suffix" data-path-input-suffix${suffix.editable ? ' data-path-input-suffix-editable' : ''}>${escape(suffix.text)}</span>` : '';
+    const field = ghosted
+      ? `${input}<span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__line"><bdi class="ui-path-input__typed" dir="ltr">${escape(options.value || options.placeholder || '')}</bdi></span>${completion}</span>`
+      : input;
+    const box = `<div class="ui-path-input ui-input-action${ghosted ? ' ui-path-input--suffixed' : ''}${options.error ? ' ui-path-input--invalid' : ''}${options.className ? ` ${escape(options.className)}` : ''}">${field}${browse}${options.trailingHtml || ''}</div>`;
+    // What is wrong with the path, under its box.
+    return options.error ? `<div class="ui-path-input-checked">${box}<span class="ui-path-input__error" role="alert">${escape(options.error)}</span></div>` : box;
+  }
+
+  /* Keeps the ghost line, and a rendered suffix right after its typed text, with the input: the ghost takes the input's font, its typed part the
+     input's value (the placeholder when empty). Text too long for the line has the suffix under it
+     (button-component.css), so the ghost never scrolls with the input. A click on an editable suffix makes it the
+     user's own text. Returns the function that removes the listeners. */
+  function bindSuffix(container, { onAdopt } = {}) {
+    const input = container.querySelector('input');
+    const ghost = container.querySelector('.ui-path-input__ghost');
+    const typed = container.querySelector('.ui-path-input__typed');
+    const suffix = container.querySelector('[data-path-input-suffix]');
+    if (!input || !ghost || !typed) return () => {};
+    const style = getComputedStyle(input);
+    ghost.style.font = style.font;
+    ghost.style.letterSpacing = style.letterSpacing;
+    const sync = () => {
+      typed.textContent = input.value || input.placeholder || '';
+    };
+    const adopt = (event) => {
+      if (!suffix.hasAttribute('data-path-input-suffix-editable')) return;
+      event?.preventDefault?.();
+      input.value = `${input.value}${suffix.textContent}`;
+      suffix.remove();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      sync();
+      if (typeof onAdopt === 'function') onAdopt(input.value);
+    };
+    input.addEventListener('input', sync);
+    if (suffix) suffix.addEventListener('click', adopt);
+    sync();
+    return () => {
+      input.removeEventListener('input', sync);
+      if (suffix) suffix.removeEventListener('click', adopt);
+    };
   }
 
   /* Browses server-side folders inside the configured bounds and resolves to the chosen path or null. */
@@ -84,7 +132,7 @@
     });
   }
 
-  const api = { render, choose };
+  const api = { render, choose, bindSuffix };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.AlbumHavenPathInput = api;
 })(typeof window !== 'undefined' ? window : globalThis);

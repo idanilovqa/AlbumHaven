@@ -172,6 +172,7 @@ def test_live_a_title_and_a_rating_are_saved_together_or_not_at_all(watcher_repa
     import pytest
 
     from music_app.services.cue_corrections import CueCorrectionError
+    from music_app.services.edit_tags_album_rating import RATING_ERROR
 
     fixture = watcher_repair_inventory
     actor, tracks = _cue_album(fixture)
@@ -179,7 +180,7 @@ def test_live_a_title_and_a_rating_are_saved_together_or_not_at_all(watcher_repa
     titles = _titles(service, actor, tracks[0])
     edit = {"fields": {"title": "Another Sine"}, "write_source": False}
 
-    with pytest.raises(CueCorrectionError, match="Invalid CUE metadata correction."):
+    with pytest.raises(CueCorrectionError, match=RATING_ERROR):
         service.apply(actor=actor, payload=_payload(tracks[0], **edit, album_rating="11"))
     with pytest.raises(CueCorrectionError):
         service.apply(actor=actor, payload=_payload(tracks[0], fields={"edition": "Live"}, album_rating="4"))
@@ -191,7 +192,7 @@ def test_live_a_title_and_a_rating_are_saved_together_or_not_at_all(watcher_repa
 
 
 def test_live_a_rating_typed_with_a_name_that_joins_a_rated_album_is_the_one_kept(watcher_repair_inventory, monkeypatch):
-    """The typed rating is on the album the songs end in, whatever that one held."""
+    """As for an album of files: the typed rating is on the album the songs end in, whatever that one held."""
     from music_app.services import cache, cue_corrections
 
     fixture = watcher_repair_inventory

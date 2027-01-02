@@ -7,9 +7,11 @@ gallery preparation, and never drains a marker it doesn't own (6.5's four reds, 
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import shutil
 import time
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -36,6 +38,12 @@ def numbered_library(watcher_repair_inventory):
 
 @pytest.fixture
 def no_autovacuum(watcher_repair_inventory):
+    with _autovacuum_off(watcher_repair_inventory):
+        yield
+
+
+@contextlib.contextmanager
+def _autovacuum_off(fixture):
     """Autovacuum is off on every table a measured save reads, in every statistics state, so it cannot act between
     a seed and a save: the setting is each table's own, in the isolated test database only, and is put back after
     the test, passed or failed.
@@ -43,18 +51,20 @@ def no_autovacuum(watcher_repair_inventory):
     Two effects changed the rows read by more than the library's size did. A vacuum that empties the change
     journal's pages makes the same lookups read that table whole (8 rows more). A session holding an old snapshot
     while the seed is vacuumed, as an autovacuum worker can, added 53 rows between 2,001 and 6,001 albums."""
-    tables = [row["name"] for row in _rows(watcher_repair_inventory, """
+    tables = [row["name"] for row in _rows(fixture, """
         select format('%%I.%%I', schemaname, relname) as name
         from pg_stat_user_tables where schemaname in ('library', 'app', 'ops')""")]
 
     def switch(setting):
-        with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
             for table in tables:
                 connection.execute(f"alter table {table} {setting}")
 
     switch("set (autovacuum_enabled = false)")
-    yield
-    switch("reset (autovacuum_enabled)")
+    try:
+        yield
+    finally:
+        switch("reset (autovacuum_enabled)")
 
 
 def test_live_an_edited_track_loads_its_folder_and_disc_subfolders_only(watcher_repair_inventory):
@@ -99,6 +109,20 @@ def _library(watcher_repair_inventory, *, numbered):
     # A queued drain may still hold a lease: the next test's baseline reset must find no pooled backend.
     isolatedPostgres.quiesce_background_executors()
     postgres_connections.close_pools()
+
+
+@contextlib.contextmanager
+def _new_library(fixture, *, numbered=False):
+    """``library`` (or ``numbered_library``) once more in the same test: the database as migrated, the same roots,
+    autovacuum off (a reset may build the tables anew, without that setting)."""
+    from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
+
+    isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
+    PostgresLibraryRootSettingsStore(fixture.config).save_settings({
+        "main_library_roots": [fixture.roots[0]], "hoarding_library_roots": [fixture.roots[1]],
+        "new_arrivals_roots": []})
+    with _autovacuum_off(fixture):
+        yield from _library(fixture, numbered=numbered)
 
 
 def _rows(fixture, sql, params=(), *, connection=None):
@@ -198,6 +222,76 @@ def _album_titles(fixture):
         where files.scan_cache_stale is false""")}
 
 
+# (a2) A save that leaves an artist with nothing retires it in the save's own transaction (0431): the artist is
+# gone and its album shows the new artist at the commit. Like every save, it leaves its albums, and the marker
+# the deletion journals (0316), to the drain it queues (R4).
+
+def _reattribute(fixture, artist):
+    """A structural Edit Tags save giving every track of the album another artist and album artist."""
+    previous = {entry["path"]: dict(entry) for entry in fixture.tracks}
+    updated = {path: {**entry, "artist": artist, "album_artist": artist, "artists": [artist]}
+               for path, entry in previous.items()}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"artist", "album_artist"})
+    fixture.adapter.validate_structural_tag_edit(**options)
+    result = fixture.adapter.persist_structural_tag_edit(**options)
+    fixture.tracks = list(updated.values())
+    return result
+
+
+def _artist_named(fixture, name):
+    return _rows(fixture, "select id from library.local_artists where name = %s", (name,))
+
+
+def _album_artist(fixture, title):
+    return {row["name"] for row in _rows(fixture, """select artists.name from library.local_albums albums
+        join library.local_artists artists on artists.id = albums.artist_id where albums.title = %s""", (title,))}
+
+
+def test_live_a_save_that_empties_an_artist_retires_it_at_its_commit(library, monkeypatch):
+    queued = _hold_background_owners(monkeypatch)
+    assert _artist_named(library, "Owner"), "The fixture's album has no artist of its own to empty."
+
+    result = _reattribute(library, "Guest")
+
+    # Before any drain: the commit alone retired the artist and shows the album under its new one.
+    assert not result.get("relation_publication_deferred"), "The save's publication deferred to the journal owner."
+    assert not _artist_named(library, "Owner"), "The emptied artist was not retired at the save's commit."
+    assert _album_artist(library, ALBUM) == {"Guest"}, "The album did not show its new artist at the commit."
+    assert any(kwargs.get("incremental_membership") for kwargs in queued), "The save queued no journaled drain."
+    queued.run_owners()
+    assert _journal_rows(library) == 0, "The drain the save queued left the journal."
+
+
+def test_live_a_save_that_empties_an_artist_keeps_it_when_another_writer_credits_it_meanwhile(library, monkeypatch):
+    """Two writers at once: the save empties the artist while another transaction gives it an album credit. The
+    retirement waits for that writer's commit, sees the credit and keeps the artist; neither writer fails. The
+    credit is on another album, which the save leaves as it is."""
+    import threading
+
+    other = library.entry("Other/Second/01.flac", artist="Other", album="Second")
+    library.seed(*library.tracks, {**other, "album_artist": "Other"})
+    queued = _hold_background_owners(monkeypatch)
+    artist_id = _artist_named(library, "Owner")[0]["id"]
+    album = _rows(library, "select id, library_id from library.local_albums where title = 'Second'")[0]
+    with isolatedPostgres._connect(library.setup_url) as writer:
+        writer.execute("""insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)
+            values (%s, %s, %s, 'featured_member')""", (album["library_id"], album["id"], artist_id))
+        outcome = {}
+        save = threading.Thread(target=lambda: outcome.update(result=_reattribute(library, "Guest")))
+        save.start()
+        save.join(timeout=2)
+        assert save.is_alive(), "The retirement did not wait for the writer holding the artist."
+        writer.commit()
+    save.join(timeout=60)
+
+    assert not save.is_alive() and "result" in outcome, "The save did not finish after the other writer committed."
+    assert _artist_named(library, "Owner"), "The artist another writer credited meanwhile was retired."
+    assert _album_artist(library, ALBUM) == {"Guest"}, "The album did not show its new artist at the commit."
+    queued.run_owners()
+    assert _journal_rows(library) == 0, "The drain the save queued left the journal."
+
+
 # (a) A structural tag save while another transaction holds the library-wide marker.
 
 def test_live_a_structural_save_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
@@ -211,7 +305,7 @@ def test_live_a_structural_save_commits_while_another_transaction_holds_a_librar
     _owner_drain_clears_marker(library, queued)
 
 
-# (b) The same for move-album, confirm-removal and keep-missing.
+# (b) The same for move-album and confirm-removal.
 
 def test_live_a_move_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
     fixture = library
@@ -264,20 +358,6 @@ def test_live_confirming_a_removal_commits_while_another_transaction_holds_a_lib
     _owner_drain_clears_marker(library, queued)
 
 
-# A guard, not a red: keeping a missing album never reached the publication gate, so it already
-# commits at 5ffbaba62. (b)'s reds are the move and the confirmed removal above.
-def test_live_keeping_a_missing_album_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
-    from music_app.services.missing_album_removal_postgres import PostgresMissingAlbumRemovalService
-
-    album_key = _missing_album(library)
-    queued = _hold_library_wide_marker(library, monkeypatch)
-
-    PostgresMissingAlbumRemovalService(library.config, connect=isolatedPostgres._connect).keep_missing(album_key)
-
-    assert _markers(library) == 1, "Keeping the album drained marker 0 in its own transaction."
-    _owner_drain_clears_marker(library, queued)
-
-
 # (c) The baseline isn't ready: no full preparation, no wait, and the save commits.
 
 def test_live_a_save_with_the_baseline_not_ready_commits_with_no_full_prepare_and_no_wait(library, monkeypatch):
@@ -300,7 +380,7 @@ def test_live_a_save_with_the_baseline_not_ready_commits_with_no_full_prepare_an
     assert _album_titles(library) == {"Saved Anyway"}
 
 
-# (d) The save's statements and rows read stay flat at 1, 2,001 and 6,001 albums, with several custom gallery
+# (d) The save's statements and rows read stay flat at 2,001, 4,001 and 6,001 albums, with several custom gallery
 # scopes published, so the per-header membership patch is counted too (6.5's R4 condition).
 
 def _set_statistics(fixture, analysed):
@@ -341,47 +421,213 @@ def test_live_a_blank_album_title_never_reaches_the_same_release_lookup(library,
 
 
 SIZE_GROWTH_ROWS = 25
+# Without statistics PostgreSQL reads a small table whole and takes an index once the table has grown: up to about
+# 1,000 albums a save reads thousands of rows more than at 2,001. Every library starts past that step.
+SETTLED_ALBUMS = 2000
+
+
+def _saves_at_three_sizes(fixture, monkeypatch, saves, *, analysed, numbered=False):
+    """``saves`` measured in a new library that grows from 2,001 to 4,001 and 6,001 albums between them
+    and, without statistics, in another new one that stays at 2,001 but takes the same steps."""
+    measured = []
+    for grows in (True, False)[:1 if analysed else 2]:
+        with monkeypatch.context() as held, _new_library(fixture, numbered=numbered) as library:
+            # The save and then the journal owner's drain it queues are both counted, in that order on this thread.
+            _hold_background_owners(held)
+
+            def grow(count, tag="bulk"):
+                _seed_albums(library, count if grows else 0, tag=tag, analyse=analysed)
+
+            _seed_albums(library, SETTLED_ALBUMS, tag="settled", analyse=analysed)
+            measured.append(saves(library, grow))
+    return measured
+
+
+def _assert_reads_do_not_grow_with_the_library(name, grown, unchanged=None):
+    """Three saves of one album, at 2,001, 4,001 and 6,001 albums (``grown``), beside the same saves in a library
+    that stayed at 2,001 (``unchanged``).
+
+    A save meets the old row versions and the artists the saves before it left behind, so a later save reads more in
+    a library of any size. The size's own part is what a save reads beyond the same-numbered save in the library
+    that got no albums: a step that comes once is held to SIZE_GROWTH_ROWS there. That it is no growth is what the
+    second bound holds: from 4,001 to 6,001 albums the reads stay flat, beyond what the same two saves differ by in
+    the library that got no albums (a blank-Album save reads the index entries its earlier cycles left, at any
+    size).
+
+    With statistics only the second bound applies, on the grown library alone."""
+    print(f"{name}, (statements, rows read, seconds, per table) at 2,001, 4,001 and 6,001 albums:", *grown)
+    small, large, largest = grown
+    assert small[0] == large[0] == largest[0], (
+        f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
+    if unchanged is not None:
+        print(f"{name}, the same saves with no albums added:", *unchanged)
+    left_behind = 0 if unchanged is None else unchanged[2][1] - unchanged[1][1]
+    assert largest[1] - large[1] - left_behind <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew from 4,001 to 6,001 albums: {large} vs {largest}; "
+        f"{left_behind} more with no albums added.")
+    if unchanged is None:
+        return
+    for number, (same, more) in enumerate(zip(unchanged, grown), start=1):
+        assert more[0] == same[0], (
+            f"Save {number} runs other statements in a larger library: {same[0]} vs {more[0]}.")
+        assert more[1] - same[1] <= SIZE_GROWTH_ROWS, (
+            f"Save {number} reads more rows in a larger library: {same} vs {more}.")
+
+
+def _album_changes(library, grow, *, analysed, besides=None):
+    adapter, counted = _counting_adapter(library, besides=besides)
+    # Several custom gallery scopes published, so the per-header membership patch is counted too (R4).
+    _publish_custom_scopes(library)
+    if not analysed:
+        _set_statistics(library, analysed=False)
+
+    small = _measure_save(library, "First Size", adapter, counted)
+    grow(2000)
+    if not analysed:
+        _assert_never_analysed(library)
+    _gallery_state(library, "before the 4,001-album save")
+    large = _measure_save(library, "Second Size", adapter, counted)
+    _gallery_state(library, "after the 4,001-album save")
+    grow(2000, tag="more")
+    if not analysed:
+        _assert_never_analysed(library)
+    return small, large, _measure_save(library, "Third Size", adapter, counted)
+
+
+def _joint_artist_changes(library, grow, *, analysed, besides=None):
+    adapter, counted = _counting_adapter(library, besides=besides)
+    if not analysed:
+        _set_statistics(library, analysed=False)
+
+    small = _measure_save(library, "Wick Guest", adapter, counted, edit=_joint_artist)
+    grow(2000)
+    large = _measure_save(library, "Ember Guest", adapter, counted, edit=_joint_artist)
+    grow(2000, tag="more")
+    return small, large, _measure_save(library, "Lamp Guest", adapter, counted, edit=_joint_artist)
+
+
+def _blank_album_joint_artist_changes(library, grow, *, analysed, besides=None):
+    adapter, counted = _counting_adapter(library, besides=besides)
+    if not analysed:
+        _set_statistics(library, analysed=False)
+
+    small = _measure_save(library, "Wick Guest", adapter, counted, edit=_blank_album_joint_artist)
+    _assert_blank_album_track_saved(library, "Wick Guest")
+    _restore_blank_album_track(library)
+    grow(2000)
+    large = _measure_save(library, "Ember Guest", adapter, counted, edit=_blank_album_joint_artist)
+    _assert_blank_album_track_saved(library, "Ember Guest")
+    _restore_blank_album_track(library)
+    grow(2000, tag="more")
+    largest = _measure_save(library, "Lamp Guest", adapter, counted, edit=_blank_album_joint_artist)
+    _assert_blank_album_track_saved(library, "Lamp Guest")
+    return small, large, largest
 
 
 @pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
 def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_with_custom_scopes(
-        no_autovacuum, library, analysed, monkeypatch):
+        watcher_repair_inventory, analysed, monkeypatch):
     """Both statistics states: a save right after a bulk change runs on missing statistics in production
-    (case 55), so the save's reads must stay flat without ANALYZE too, by keyed lookups, not by statistics.
+    (case 55), so the save's reads must stay flat without ANALYZE too, by keyed lookups, not by statistics."""
+    _assert_reads_do_not_grow_with_the_library("edits always save", *_saves_at_three_sizes(
+        watcher_repair_inventory, monkeypatch, partial(_album_changes, analysed=analysed), analysed=analysed))
 
-    6.5 (11-23): with statistics, 1 -> 2,001 albums may take a one-time planner step; 2,001 -> 6,001 must
-    add 25 rows or fewer, which shows that step is not growth."""
-    fixture = library
-    # The save and then the journal owner's drain it queues are both counted, in that order on this thread.
+
+# What an album change writes, by name: the check below vacuums these itself, so no autovacuum decides its result.
+TABLES_AN_ALBUM_CHANGE_WRITES = tuple(f"library.{name}" for name in (
+    "local_artists", "local_albums", "local_tracks", "local_track_files", "local_album_featured_artists", "libraries",
+    "local_relation_album_facts", "local_relation_projection_entries", "local_relation_projection_state",
+    "local_relation_compatibility_entries", "local_relation_compatibility_state", "local_relation_dirty_albums",
+    "gallery_membership_headers", "gallery_membership_entries", "gallery_membership_artists",
+    "gallery_membership_change_log", "gallery_membership_change_log_state", "gallery_artist_tree_blocks",
+    "gallery_artist_tree_upper_blocks", "gallery_projection_state", "gallery_header_generations",
+    "problematic_index_dirty_albums"))
+
+
+def _vacuum_what_an_album_change_writes(library):
+    from music_app.services import postgres_connections
+
+    postgres_connections.close_pools()
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        connection.autocommit = True  # VACUUM runs outside a transaction.
+        connection.execute("vacuum " + ", ".join(TABLES_AN_ALBUM_CHANGE_WRITES))
+
+
+def _album_change_after_a_vacuum(library, monkeypatch, *, besides=None, after_each=None):
+    """The 4th and the 36th change of one album, each the first after a vacuum. Only these two are measured: a
+    measured save waits over a second for the server's statistics."""
+    from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
     _hold_background_owners(monkeypatch)
-    adapter, counted = _counting_adapter(fixture)
-    # Several custom gallery scopes published, so the per-header membership patch is counted too (R4).
-    _publish_custom_scopes(fixture)
-    if not analysed:
-        _set_statistics(fixture, analysed=False)
+    adapter, counted = _counting_adapter(library, besides=besides)
+    _publish_custom_scopes(library)
+    _set_statistics(library, analysed=False)
+    measured = []
+    for number in range(1, 37):
+        if number in (4, 36):
+            _vacuum_what_an_album_change_writes(library)
+            measured.append(_measure_save(library, f"Title {number:02}", adapter, counted))
+        else:
+            _rename(library, f"Title {number:02}")
+            ensure_pending_relation_projection_ready(library.config, connect=isolatedPostgres._connect)
+        if after_each:
+            after_each(library, number)
+    return measured
 
-    small = _measure_save(fixture, "First Size", adapter, counted)
-    _seed_albums(fixture, 2000, analyse=analysed)
-    if not analysed:
-        _assert_never_analysed(fixture)
-    _gallery_state(fixture, "before the 2,001-album save")
-    large = _measure_save(fixture, "Second Size", adapter, counted)
-    _gallery_state(fixture, "after the 2,001-album save")
-    _seed_albums(fixture, 4000, tag="more", analyse=analysed)
-    if not analysed:
-        _assert_never_analysed(fixture)
-    largest = _measure_save(fixture, "Third Size", adapter, counted)
 
-    print("edits always save, (statements, rows read, seconds, per table) at 1, 2,001 and 6,001 albums:",
-          small, large, largest)
-    assert small[0] == large[0] == largest[0], (
-        f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
-    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
-        f"The save's rows read grew from 2,001 to 6,001 albums: {large} vs {largest}.")
-    if not analysed:
-        # Growth is what (d) bounds: reading fewer rows at the larger size (a plan step) is not growth.
-        assert large[1] - small[1] <= SIZE_GROWTH_ROWS, (
-            f"The save's rows read grew with the library: {small} vs {large}.")
+def _assert_nothing_outlives_the_vacuum(early, late):
+    assert early[0] == late[0], f"A later save of the album runs other statements: {early[0]} vs {late[0]}."
+    assert late[1] - early[1] <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew over 35 saves, and a vacuum did not undo it: {early} vs {late}.")
+
+
+def test_live_35_changes_of_one_album_leave_nothing_a_vacuum_does_not_remove(
+        no_autovacuum, library, monkeypatch):
+    """A save reads the index entries of the row versions earlier saves of its album left, about 7 rows more each
+    time: without a vacuum 829 rows at the first save, 870 at the third, 987 at the twentieth. That is known and
+    harmless: those twenty saves took 180 to 191 ms each, the last no longer than the first, and a vacuum removes those
+    entries. Growth that outlives the vacuum is what this holds: two saves are compared, each the first after one.
+
+    Open: a joint artist or blank album save with a new guest each time also reads more after a vacuum, and these
+    two saves with two guests in turn read more after it than before. No check covers them yet."""
+    _assert_nothing_outlives_the_vacuum(*_album_change_after_a_vacuum(library, monkeypatch))
+
+
+def test_live_a_row_left_behind_by_each_save_fails_the_vacuum_check(no_autovacuum, library, monkeypatch):
+    """The check's own proof: one row a save that no vacuum removes, read by every later save. The 36th save reads 32
+    of them more than the 4th; twenty saves would leave 17, within the limit."""
+    def leave_a_row(library, number):
+        _rows(library, "insert into library.left_behind values (%s)", (number,))
+
+    def read_them(_library):
+        return "select n from library.left_behind", ()
+
+    # A table of its own: no trigger, and nothing of the save reads it.
+    _rows(library, "create table library.left_behind (n integer)")
+    try:
+        _rows(library, "grant select on library.left_behind to public")
+        early, late = _album_change_after_a_vacuum(library, monkeypatch, besides=read_them, after_each=leave_a_row)
+    finally:
+        _rows(library, "drop table library.left_behind")
+    with pytest.raises(AssertionError, match="a vacuum did not undo it"):
+        _assert_nothing_outlives_the_vacuum(early, late)
+
+
+@pytest.mark.parametrize(("saves", "numbered"), [
+    (_album_changes, False), (_joint_artist_changes, False), (_blank_album_joint_artist_changes, True),
+], ids=["album", "joint-artist", "blank-album"])
+def test_live_a_save_that_reads_one_album_in_fifty_fails_the_size_check(
+        watcher_repair_inventory, saves, numbered, monkeypatch):
+    """The size checks' own proof: 40 more rows by key with each 2,000 albums are too many."""
+    def one_in_fifty(library):
+        albums = _rows(library, "select count(*) as n from library.local_albums")[0]["n"]
+        return "select metadata from library.local_albums order by id limit %s", (max(1, albums // 50),)
+
+    measured = _saves_at_three_sizes(
+        watcher_repair_inventory, monkeypatch, partial(saves, analysed=False, besides=one_in_fifty),
+        analysed=False, numbered=numbered)
+    with pytest.raises(AssertionError, match="rows"):
+        _assert_reads_do_not_grow_with_the_library("a save that reads one album in fifty", *measured)
 
 
 STATISTICS_STATES = {"never-analysed": False, "inventory-analysed": True, "all-analysed": "all"}
@@ -391,30 +637,11 @@ STATISTICS_PARAMETERS = pytest.mark.parametrize(
 
 @STATISTICS_PARAMETERS
 def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
-        no_autovacuum, library, analysed, monkeypatch):
+        watcher_repair_inventory, analysed, monkeypatch):
     """An artist edit stores the split track artist and the album's guest credit (the complete build's rows over
-    the edited album): the statements stay the same and the rows read stay flat from 1 to 6,001 albums."""
-    fixture = library
-    _hold_background_owners(monkeypatch)
-    adapter, counted = _counting_adapter(fixture)
-    if not analysed:
-        _set_statistics(fixture, analysed=False)
-
-    small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_joint_artist)
-    _seed_albums(fixture, 2000, analyse=analysed)
-    large = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_joint_artist)
-    _seed_albums(fixture, 4000, tag="more", analyse=analysed)
-    largest = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_joint_artist)
-
-    print("joint artist save, (statements, rows read, seconds, per table) at 1, 2,001 and 6,001 albums:",
-          small, large, largest)
-    assert small[0] == large[0] == largest[0], (
-        f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
-    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
-        f"The save's rows read grew from 2,001 to 6,001 albums: {large} vs {largest}.")
-    if not analysed:
-        assert large[1] - small[1] <= SIZE_GROWTH_ROWS, (
-            f"The save's rows read grew with the library: {small} vs {large}.")
+    the edited album): the statements stay the same and the rows read stay flat from 2,001 to 6,001 albums."""
+    _assert_reads_do_not_grow_with_the_library("joint artist save", *_saves_at_three_sizes(
+        watcher_repair_inventory, monkeypatch, partial(_joint_artist_changes, analysed=analysed), analysed=analysed))
 
 
 def _component_sizes(monkeypatch):
@@ -521,35 +748,12 @@ def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_tr
 
 @STATISTICS_PARAMETERS
 def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
-        no_autovacuum, numbered_library, analysed, monkeypatch):
+        watcher_repair_inventory, analysed, monkeypatch):
     """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
-    same and the rows read stay flat from 1 to 6,001 albums."""
-    fixture = numbered_library
-    _hold_background_owners(monkeypatch)
-    adapter, counted = _counting_adapter(fixture)
-    if not analysed:
-        _set_statistics(fixture, analysed=False)
-
-    small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_blank_album_joint_artist)
-    _assert_blank_album_track_saved(fixture, "Wick Guest")
-    _restore_blank_album_track(fixture)
-    _seed_albums(fixture, 2000, analyse=analysed)
-    large = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_blank_album_joint_artist)
-    _assert_blank_album_track_saved(fixture, "Ember Guest")
-    _restore_blank_album_track(fixture)
-    _seed_albums(fixture, 4000, tag="more", analyse=analysed)
-    largest = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_blank_album_joint_artist)
-    _assert_blank_album_track_saved(fixture, "Lamp Guest")
-
-    print("blank album joint artist save, (statements, rows read, seconds, per table) at 1, 2,001 and 6,001 "
-          "albums:", small, large, largest)
-    assert small[0] == large[0] == largest[0], (
-        f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
-    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
-        f"The save's rows read grew from 2,001 to 6,001 albums: {large} vs {largest}.")
-    if not analysed:
-        assert large[1] - small[1] <= SIZE_GROWTH_ROWS, (
-            f"The save's rows read grew with the library: {small} vs {large}.")
+    same and the rows read stay flat from 2,001 to 6,001 albums."""
+    _assert_reads_do_not_grow_with_the_library("blank album joint artist save", *_saves_at_three_sizes(
+        watcher_repair_inventory, monkeypatch, partial(_blank_album_joint_artist_changes, analysed=analysed),
+        analysed=analysed, numbered=True))
 
 
 @STATISTICS_PARAMETERS
@@ -639,7 +843,70 @@ def _app_caller():
     return "?"
 
 
-def _counting_adapter(fixture):
+def _album_track_index_reads(fixture):
+    """(scans, entries read) so far of the index an album's tracks are read through."""
+    _rows_read(fixture)  # Every backend's pending statistics have flushed.
+    row = _rows(fixture, """select idx_scan, idx_tup_read from pg_stat_user_indexes
+                            where schemaname = 'library' and indexrelname = 'local_tracks_album_id_idx'""")[0]
+    return int(row["idx_scan"] or 0), int(row["idx_tup_read"] or 0)
+
+
+def _dead_album_track_entries(fixture):
+    """The index entries under the saved album's id that none of its tracks stands behind: a bitmap read of the
+    index returns every entry, and the table keeps the tracks. The planner settings end with the transaction."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection, connection.transaction(force_rollback=True):
+        connection.execute("set local enable_seqscan = off")
+        connection.execute("set local enable_indexscan = off")
+        table = connection.execute(
+            """explain (analyze, format json) select tracks.id from library.local_tracks tracks
+               where tracks.album_id = (select album_id from library.local_tracks first
+                                        join library.local_track_files files on files.track_id = first.id
+                                        where files.private_path = %s)""",
+            (fixture.tracks[0]["path"],)).fetchone()["QUERY PLAN"][0]["Plan"]
+    index = next(node for node in table["Plans"] if node["Node Type"] == "Bitmap Index Scan")
+    assert (table["Node Type"], index["Index Name"]) == ("Bitmap Heap Scan", "local_tracks_album_id_idx"), table
+    return int(float(index["Actual Rows"])) - int(float(table["Actual Rows"]))
+
+
+def test_live_a_repeated_blank_album_save_reads_more_only_by_the_index_entries_its_edits_left(
+        numbered_library, monkeypatch):
+    """Why (d)'s blank-Album save reads more from one save to the next without statistics. Each blank-and-restore
+    cycle moves a track out of its album and back, and the old row versions' index entries stay under the album
+    until a vacuum. Without statistics the album's tracks are read through a bitmap, which returns those entries
+    on every read and never marks them. So in a library that stays the same size the save reads the album's
+    tracks the same number of times in every cycle, and reads at most the entries a cycle left, once per read,
+    more than the cycle before."""
+    fixture = numbered_library
+    _hold_background_owners(monkeypatch)
+    adapter, counted = _counting_adapter(fixture)
+    _set_statistics(fixture, analysed=False)
+    _seed_albums(fixture, 2000, analyse=False)
+
+    cycles = []
+    for guest in ("Wick Guest", "Ember Guest", "Lamp Guest", "Reed Guest"):
+        dead = _dead_album_track_entries(fixture)
+        scans, entries = _album_track_index_reads(fixture)
+        _measure_save(fixture, guest, adapter, counted, edit=_blank_album_joint_artist)
+        scans_after, entries_after = _album_track_index_reads(fixture)
+        cycles.append((dead, scans_after - scans, entries_after - entries))
+        _restore_blank_album_track(fixture)
+
+    print("repeated blank album save, (entries left under the album, reads of its tracks' index, entries read) "
+          "per cycle:", cycles)
+    assert len({reads for _dead, reads, _entries in cycles}) == 1, (
+        f"The save read the album's tracks a different number of times from cycle to cycle: {cycles}.")
+    for (dead, reads, entries), (later_dead, _reads, later_entries) in zip(cycles, cycles[1:]):
+        assert later_dead > dead, f"A cycle left no index entries behind, so this test measures nothing: {cycles}."
+        assert later_entries - entries <= (later_dead - dead) * reads, (
+            f"The save read more index entries than its own cycles left behind, once per read: {cycles}.")
+
+
+# The functions that run a save's main statement; a blank Album's save has its own.
+MAIN_STATEMENTS = (" _persist_structural_tag_edit_group", " _persist_blank_album_tag_edit")
+
+
+def _counting_adapter(fixture, *, besides=None):
+    """``besides`` (the library -> a statement and its parameters) is read too, before the save's main statement."""
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
     class Counting:
@@ -678,6 +945,8 @@ def _counting_adapter(fixture):
             # Both reads run in the statement's own transaction, where its counts are visible at once. A
             # failing read fails the test here, with its own error: swallowed, it would leave that
             # transaction aborted and the save failing later under another name.
+            if besides and _app_caller().endswith(MAIN_STATEMENTS):
+                self._connection.execute(*besides(fixture)).fetchall()
             before = self._inventory_rows_read()
             cursor = self._connection.execute(sql, *args, **kwargs)
             read = self._inventory_rows_read() - before
@@ -800,7 +1069,9 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
                 from library.local_albums source, generate_series(1, %(count)s) n where source.id = %(album)s""",
             {"count": count, "album": source["album_id"]})
         track_key = f"'{tag} track ' || n"
-        clone = {"track_key": track_key, "album_id": "albums.id",
+        # Its own song title too: a clone holding the saved song would be a copy of it (copy_folder_links), and
+        # a save then rightly reads every copy; that growth is measured on its own in test_copy_folder_links_live.
+        clone = {"track_key": track_key, "album_id": "albums.id", "title": f"'{tag} song ' || n",
                  "artist_id": "coalesce(albums.artist_id, source.artist_id)"}
         tracks = _catalog_columns(connection, "local_tracks")
         connection.execute(
@@ -1065,10 +1336,14 @@ def _journal_rows(fixture, *, connection=None):
 
 
 def _lower_one_header(fixture):
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
     _publish_custom_scopes(fixture)
-    headers = _headers(fixture)
-    # A header that holds the album (the hoard-only scope does not); scope keys are hashes, so their order says nothing.
-    behind = sorted(set(headers) & _scopes_showing(fixture, ALBUM))[0]
+    # The root scope, named: a scope key hashes the builder version, so the first key in order may be a scope
+    # that holds none of the fixture's albums (New Arrivals).
+    behind = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
+    assert behind in _scopes_showing(fixture, ALBUM), "The root header does not hold the album before the save."
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("""update library.gallery_membership_headers set source_generation = source_generation - 1
             where scope_key = %s""", (behind,))

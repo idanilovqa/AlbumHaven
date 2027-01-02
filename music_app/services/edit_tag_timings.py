@@ -15,6 +15,11 @@ _EDIT_TAG_PHASES = frozenset({
     "payload_read",
     "request_preparation",
     "reservation_wait",
+    # Under the reservation, before anything is written: the edited albums' stored entries, the edit's own checks,
+    # and whether the save joins albums this account rates differently.
+    "edit_state_read",
+    "edit_validation",
+    "rating_question",
     "intent_prepare",
     "media_writes",
     "files_verified_checkpoint",
@@ -25,6 +30,9 @@ _EDIT_TAG_PHASES = frozenset({
     "canonical_album_lookup",
     "problematic_album_lookup",
     "response_construction",
+    # After the save task logged its line (the route logs these in a line of their own).
+    "problematic_origin_album",
+    "committed_folds",
 })
 _POOL_EVENTS = frozenset({"acquired", "released", "timeout"})
 _POOL_WORKLOADS = frozenset({"browse", "default"})
@@ -306,6 +314,13 @@ def persistence_stage(name: str) -> Iterator[None]:
         stages[name] = stages.get(name, 0.0) + (perf_counter() - started_at) * 1000
         if pause := _gc_pause_since(gc_before):
             stages[_GC_PHASE_PREFIX + name] = pause["gen2"] + pause["gen0_1"]
+
+
+def record_persistence_stage(name: str, elapsed_ms: float) -> None:
+    """A step whose time is known only after it, such as the database's own; free when unobserved."""
+    stages = _PERSISTENCE_STAGES.get()
+    if stages is not None:
+        stages[name] = stages.get(name, 0.0) + elapsed_ms
 
 
 @contextmanager

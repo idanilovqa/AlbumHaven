@@ -301,6 +301,38 @@ test('background refresh replays an automatic search without narrowing it to the
   assert.equal(requestedViews[1].selected_artist, 'ДДТ');
 });
 
+// FTC-MBID-001 (MBD1-04): only the artist lookup poll redrew the open panel, so fresh data any other refresh
+// brought stayed unseen in it.
+test('every applied background refresh redraws the open artist panel after its layout settles', async () => {
+  const { context } = createContext();
+  const openArtistInfo = { key: 'artist:Selected Voice' };
+  const lifecycle = [];
+  let frame = null;
+  let applied = true;
+  context.captureOpenGalleryArtistInfo = () => { lifecycle.push('capture'); return openArtistInfo; };
+  context.fetchAndRender = async () => { lifecycle.push('reload'); return applied; };
+  context.scheduleBrowserAnimationFrame = (callback) => { lifecycle.push('schedule'); frame = callback; return 1; };
+  context.restoreOpenGalleryArtistInfo = (captured) => { assert.equal(captured, openArtistInfo); lifecycle.push('restore'); };
+
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule']);
+  frame();
+  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule', 'restore']);
+
+  // Opened while the refresh ran, it still shows the view before it.
+  context.captureOpenGalleryArtistInfo = () => null;
+  context.refreshOpenGalleryArtistInfo = () => { lifecycle.push('redraw'); };
+  lifecycle.length = 0;
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  frame();
+  assert.deepEqual(lifecycle, ['reload', 'schedule', 'redraw']);
+
+  lifecycle.length = 0;
+  applied = false;
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  assert.deepEqual(lifecycle, ['reload'], 'a refresh that was not applied leaves the panel alone');
+});
+
 // FTC-TAGS-043: a refresh that does not preserve scroll swaps the gallery for the library loader until its
 // payload arrives; a pending tag edit settling in the background refreshes in place, so the gallery stays shown.
 test('an in-place background refresh keeps the gallery shown while it loads; a plain one shows the loader', async () => {
@@ -4308,6 +4340,106 @@ test('pollStatus does not reload a foreground view already read at the advanced 
     '/status',
   ]);
   assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+});
+
+function galleryPublicationFixture(knownRevision) {
+  const fixture = createContext();
+  fixture.context.scheduleBrowserTimeout = () => {};
+  fixture.context.buildApiUrl = () => '/view-data?surface=albums';
+  fixture.context.state.view = {
+    ...fixture.context.state.view,
+    artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok', count: 7 }],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
+  };
+  fixture.context.state.status = {
+    scan_in_progress: false, relations_in_progress: false, covers_in_progress: false,
+    inventory_mutation_revision: 12,
+    ...(knownRevision === undefined ? {} : { gallery_process_revision: knownRevision }),
+  };
+  fixture.poll = async (galleryRevision, view = null) => {
+    const first = fixture.pendingRequests.length;
+    const statusRequest = fixture.context.pollStatus();
+    fixture.pendingRequests[first].resolveWith({
+      scan_in_progress: false, relations_in_progress: false, covers_in_progress: false,
+      inventory_mutation_revision: 12, gallery_process_revision: galleryRevision,
+    });
+    for (let attempt = 0; attempt < 5 && fixture.pendingRequests.length === first + 1; attempt += 1) {
+      await flushMicrotasks();
+    }
+    if (fixture.pendingRequests.length > first + 1) {
+      fixture.pendingRequests[first + 1].resolveWith(view);
+    }
+    await statusRequest;
+    await flushMicrotasks();
+  };
+  return fixture;
+}
+
+test('a republished gallery reloads an open tree once, with no inventory change', async () => {
+  const { context, calls, poll } = galleryPublicationFixture(4);
+  await poll(5, {
+    artists_sidebar: [
+      { artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 },
+      { artist: 'Avelok', artist_display: 'Avelok (Spain)', count: 3 },
+    ],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
+    album_count: 7,
+    payload_tier: 'full',
+    inventory_mutation_revision: 12,
+  });
+  assert.deepEqual(
+    Array.from(context.state.view.artists_sidebar, entry => [entry.artist_display, entry.count]),
+    [['Avelok (Poland)', 4], ['Avelok (Spain)', 3]],
+  );
+  await poll(5);
+  assert.deepEqual(calls.fetchRequests.map(request => request.url), [
+    '/status', '/view-data?surface=albums', '/status',
+  ]);
+  assert.equal(calls.fetchRequests[1].options.headers['X-Album-Haven-View-Purpose'], 'artist-tree');
+  assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+});
+
+test('a republished gallery asks for the tree alone, so the covers a run names can still be read', async () => {
+  const { context, calls, pendingRequests } = galleryPublicationFixture(4);
+  context.hasPendingTagEditViewMutations = () => false;
+  assert.equal(context.galleryAcceptsNamedCovers(), true, 'the page is at rest');
+  const statusRequest = context.pollStatus();
+  pendingRequests[0].resolveWith({
+    scan_in_progress: false, relations_in_progress: false, covers_in_progress: false,
+    inventory_mutation_revision: 12, gallery_process_revision: 5,
+  });
+  for (let attempt = 0; attempt < 5 && pendingRequests.length === 1; attempt += 1) await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2, 'the republication reads once');
+  assert.equal(calls.fetchRequests[1].options.headers['X-Album-Haven-View-Purpose'], 'artist-tree');
+  assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false, 'no view reload is asked for');
+  assert.equal(context.galleryAcceptsNamedCovers(), true);
+
+  pendingRequests[1].resolveWith({ artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 }] });
+  await statusRequest;
+  assert.deepEqual(Array.from(context.state.view.artist_groups, group => group.artist), ['Avelok'], 'the gallery is left alone');
+  assert.equal(context.state.view.artists_sidebar[0].artist_display, 'Avelok (Poland)');
+});
+
+test('a republication never cancels the gallery page in flight', async () => {
+  const { context, calls, poll } = galleryPublicationFixture(4);
+  vm.runInContext('rootGalleryPageRequest = { controller: { abort() { globalThis.continuationAborted = true; } } };', context);
+  await poll(5, { artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 }] });
+  assert.equal(context.continuationAborted, undefined);
+  assert.deepEqual(calls.fetchRequests.map(request => request.url), ['/status', '/view-data?surface=albums']);
+  assert.equal(calls.fetchRequests[1].options.headers['X-Album-Haven-View-Purpose'], 'artist-tree');
+  assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+});
+
+test('an unchanged gallery publication count, or a first one, never refetches the view', async () => {
+  for (const known of [4, undefined]) {
+    const { context, calls, poll } = galleryPublicationFixture(known);
+    await poll(4);
+    await poll(4);
+    assert.deepEqual(calls.fetchRequests.map(request => request.url), ['/status', '/status'], String(known));
+    assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+    assert.equal(context.state.view.artists_sidebar[0].count, 7);
+  }
 });
 
 function artistTreeStatus(revision) {
@@ -8460,6 +8592,52 @@ test('BI an unchanged status poll does no presentation or library work at produc
   assert.deepEqual(large, small);
 });
 
+test('BI an applied refresh redraws the open artist panel with one frame and one pass over the loaded artists', async () => {
+  const redraw = async (artistCount) => {
+    const { context, counter } = timedGallery(artistCount, () => { counter.count('requests'); return jsonResponse({}); });
+    const button = path.join(path.dirname(helperPath), '..', 'button-component.js');
+    context.ButtonComponent = require(button);
+    for (const name of ['markup-format-helpers.js', 'gallery-main-state.js', 'gallery-main-interactions.js', 'gallery-main-components.js']) {
+      const sourcePath = path.join(path.dirname(helperPath), name);
+      vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
+    }
+    const artist = viewportArtist(artistCount - 1);
+    let markup = '';
+    const overlay = {
+      setAttribute() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [],
+      set innerHTML(html) { counter.count('domMutations'); markup = html; },
+    };
+    context.document.querySelector = (selector) => (selector === '[data-artist-info-overlay]' ? overlay : null);
+    context.testPanel = { key: `artist:${artist}`, anchor: { dataset: { artist }, isConnected: true }, surface: overlay };
+    vm.runInContext(`galleryMainSurfaceController = createAnchoredSurfaceController();
+      galleryMainSurfaceController.activate(testPanel);`, context);
+    let frame = null;
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); frame = callback; return 1; };
+    context.state.view.artist_groups[artistCount - 1].artist_musicbrainz = { country: 'FI', genres: ['art rock'] };
+
+    const counts = await counter.measure(() => {
+      context.redrawArtistInfoAfterRefresh(context.captureOpenGalleryArtistInfo());
+      frame();
+    });
+    assert.match(markup, /Finland/);
+    assert.match(markup, /art rock/);
+    const repeated = await counter.measure(() => {
+      context.redrawArtistInfoAfterRefresh(context.captureOpenGalleryArtistInfo());
+      frame();
+    });
+    assert.ok(repeated.itemsVisited <= 1, 'the same view is not walked again');
+    return counts;
+  };
+  await measureScalePair({
+    id: 'js:runtime/gallery-refresh-and-status.js#redrawArtistInfoAfterRefresh',
+    small: 50,
+    large: 500,
+    run: redraw,
+    budgets: { itemsVisited: 502, animationFrames: 1, domMutations: 1, requests: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 450 },
+  });
+});
+
 // Startup hydration waits for a busy foreground view by retrying its follow-up.
 async function busyStartupFollowupTick(artistCount, { delayed }) {
   const { capture, context, counter, fireNext, scheduled } = timedGallery(artistCount, () => jsonResponse({ artist_groups: [], payload_tier: 'full' }));
@@ -9121,6 +9299,57 @@ test('a refreshed root window anchors on the section of the card on screen, not 
   assert.equal(context.rootGalleryViewportArtists(groups, { albumKey: 'joint-album' }, 900).artists[0], 'Compilation Signal Guest');
 });
 
+test('request capture: a series link requests its gallery once, also after a phone album page closes, and never the series already shown', async () => {
+  const id = 'js:runtime/gallery-main-interactions.js#openLinkedGallery';
+  const galleryMainPath = path.join(path.dirname(helperPath), 'gallery-main-interactions.js');
+  const galleryMainSource = fs.readFileSync(galleryMainPath, 'utf8');
+  const seriesView = {
+    surface_request: 'albums', surface: { active: 'albums' }, query: '', selected_artist: '', selected_series: 'series-a',
+    payload_tier: 'full', artist_groups: [],
+  };
+  const seriesPage = (view) => {
+    const gallery = capturedGallery(() => jsonResponse(seriesView));
+    const { context } = gallery;
+    vm.runInContext(galleryEventHandlersSource, context, { filename: galleryEventHandlersPath });
+    vm.runInContext(galleryMainSource, context, { filename: galleryMainPath });
+    context.state.view = { ...context.state.view, ...view };
+    const albumPage = { hidden: true };
+    const getElementById = context.document.getElementById;
+    context.document.getElementById = name => (name === 'track-modal' ? albumPage : getElementById(name));
+    context.closeTrackModal = () => { albumPage.hidden = true; };
+    context.setLibraryNavigationMode = (mode) => { context.state.ui.libraryNavigationMode = mode; };
+    context.hasActiveMobilePage = () => true;
+    const historySteps = [];
+    context.window.addEventListener = (type, listener) => { if (type === 'popstate') historySteps.push(listener); };
+    // A phone's album page closes through history; the link can also be pressed again with no page open.
+    const openRepeatedly = async (presses) => {
+      albumPage.hidden = false;
+      context.openSeriesGallery('series-a');
+      historySteps.splice(0).forEach(listener => listener());
+      gallery.timers.splice(0).forEach(callback => callback());
+      for (let press = 1; press < presses; press += 1) context.openSeriesGallery('series-a');
+      await settleRequests();
+    };
+    return { gallery, openRepeatedly };
+  };
+  await measureInteractionContract(id, {
+    async alreadyShown(presses) {
+      const { gallery, openRepeatedly } = seriesPage(seriesView);
+      await openRepeatedly(presses);
+      assert.equal(gallery.context.state.ui.libraryNavigationMode, 'series', 'the Series tree is shown without a request');
+      return { requests: gallery.capture.urls() };
+    },
+    setup: presses => ({ ...seriesPage({ surface_request: 'albums', selected_series: '', selected_artist: 'Broadcast' }), presses }),
+    async act({ gallery, openRepeatedly, presses }, pass) {
+      const captured = await capturedPass(gallery, () => openRepeatedly(presses));
+      if (pass === 1) {
+        assert.deepEqual(captured.requests.map(url => new URL(url, 'http://localhost').searchParams.get('series')), ['series-a']);
+      }
+      return captured;
+    },
+  });
+});
+
 test('a kept-artist search refresh that no longer picks the artist leaves the address without it', async () => {
   const { context, pendingRequests } = createContext();
   const replaced = [];
@@ -9169,6 +9398,32 @@ const navigationTreeSource = fs.readFileSync(
 function treeRows(start, count) {
   return Array.from({ length: count }, (_, offset) => ({ artist: `Artist ${start + offset}`, count: 1 }));
 }
+
+test('a gallery answer and a tree window add the labels of the artists they name before they are drawn', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  const applied = [];
+  context.applyArtistLabels = labels => applied.push([labels, calls.renderSidebar]);
+
+  const view = context.fetchAndRender('/view-data?surface=albums&artist=X', false);
+  const viewLabels = { names: { '夜明け': 'Yoake' } };
+  pendingRequests[0].resolveWith({ selected_artist: '夜明け', artist_groups: [], artist_labels: viewLabels });
+  await view;
+  assert.deepEqual(applied.map(([labels]) => labels), [viewLabels]);
+
+  Object.assign(context.state.view, {
+    query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 20000,
+    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  const drawn = calls.renderSidebar;
+  const read = context.loadSidebarArtistWindow(5000, 5160);
+  const treeLabels = { split_artists: { 'Avelok (Poland)': 'Poland' } };
+  pendingRequests.at(-1).resolveWith({ artists: treeRows(4980, 200), start: 4980, artist_count: 20000, artist_labels: treeLabels });
+  await read;
+  assert.deepEqual(applied.slice(1), [[treeLabels, drawn]]);
+  assert.equal(calls.renderSidebar, drawn + 1);
+});
 
 test('the root tree reads a window it does not hold once, by rank, and drops one a newer request replaced', async () => {
   const { context, calls, pendingRequests } = createContext();
@@ -10181,12 +10436,17 @@ function coverRunPage(size, { liveStream = true } = {}) {
     refreshCurrentViewAfterBackgroundCompletion: async () => { calls.viewReloads += 1; return true; },
   });
   let revision = 1;
-  async function status(running, { changed = false } = {}) {
+  async function status(running, { changed = false, published } = {}) {
     if (changed) revision += 1;
     const answer = { covers_in_progress: running, covers_outcome: running ? 'running' : 'completed',
-      covers_change_revision: revision, scan_in_progress: false, relations_in_progress: false, live_events_head: 1 };
-    context.fetch = async (url) => (String(url).startsWith('/album-covers')
-      ? answerCovers(url) : { ok: true, json: async () => answer });
+      covers_change_revision: revision, scan_in_progress: false, relations_in_progress: false, live_events_head: 1,
+      ...(published === undefined ? {} : { gallery_process_revision: published }) };
+    context.fetch = async (url, options) => {
+      if (String(url).startsWith('/album-covers')) return answerCovers(url);
+      if (options?.headers?.['X-Album-Haven-View-Purpose'] !== 'artist-tree') return { ok: true, json: async () => answer };
+      calls.treeReads = (calls.treeReads || 0) + 1;
+      return { ok: true, json: async () => ({ artists_sidebar: [{ artist: 'Artist', artist_display: 'Artist (Poland)' }] }) };
+    };
     await context.pollStatus();
     await flushMicrotasks();
   }
@@ -10232,6 +10492,37 @@ test('an inventory change during a cover run is shown at once, and the covers na
   assert.deepEqual(calls.batches, ['/album-covers?ids=1,2']);
   assert.deepEqual([calls.reads, calls.viewReloads, reloads()], [[], 1, false]);
 });
+
+// A scan's end does both while its cover search runs: it republishes the gallery, which asks for the artist tree
+// alone, and it changes the inventory, which loads the view. Neither may cost the covers the search names.
+for (const [name, steps] of [
+  ['before', ['republication', 'change']], ['after', ['change', 'republication']], ['together with', ['both']],
+]) {
+  test(`a republication ${name} an inventory change during a cover run: one tree read, one view load, one covers read`, async () => {
+    const { context, calls, reloads, status, named } = coverRunPage(3);
+    context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+    context.buildApiUrl = () => '/view-data?surface=albums';
+    context.state.view.artists_sidebar = [{ artist: 'Artist', artist_display: 'Artist' }];
+    let published = 4;
+    await status(false, { published });
+    await status(true, { published });
+    await named(['album-0']);
+    for (const step of steps) {
+      if (step !== 'republication') context.requestLibraryChangeViewRefresh(6);
+      if (step !== 'change') published += 1;
+      await status(true, { published });
+      assert.equal(reloads(), false, `${step}: a reload left waiting would refuse the covers`);
+    }
+    assert.deepEqual([calls.treeReads, calls.viewReloads, calls.batches], [1, 1, []], 'both are shown during the search');
+    assert.equal(context.state.view.artists_sidebar[0].artist_display, 'Artist (Poland)');
+    await named(['album-1']);
+    await status(true, { published });
+    await status(false, { changed: true, published });
+    await status(false, { published });
+    assert.deepEqual([calls.treeReads, calls.viewReloads, calls.batches], [1, 1, ['/album-covers?ids=1,2']]);
+    assert.deepEqual([calls.shown, reloads()], [[['album-0', 'new-1'], ['album-1', 'new-2']], false]);
+  });
+}
 
 // Every other reload of the page after a change goes through this one call, so what it keeps, a reload during a cover
 // run keeps too: the scroll offset ('preserveScroll root window refresh asks the gallery to hold its scroll offset',

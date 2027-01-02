@@ -8,7 +8,8 @@ test('artwork hover reveals icons but only the individual action expands its lab
   await expect(card.card.locator('.gallery-card__source-actions--artwork')).toHaveCSS('opacity', '1');
   // Collapsed, each marker is the SmallAlert's 30px icon pill.
   await expect.poll(() => width(card.hoard)).toBe(30);
-  await expect.poll(() => width(card.duplicate)).toBe(30);
+  // The duplicate warning at rest is the glyph, a triangle alone in its 24px box.
+  await expect.poll(() => width(card.duplicate)).toBe(24);
   await card.hoard.hover();
   await expect.poll(() => width(card.hoard)).toBeGreaterThan(60);
   await expect(card.hoard.locator('.small-alert__text')).toBeVisible();

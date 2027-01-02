@@ -622,11 +622,13 @@ function getCoverLookupDeleteConfirmElements() {
 
 function buildCoverLookupAlbumSubtitleHtml(album) {
   if (!album) return '';
+  const artist = album.display_artist || album.album_artist;
+  const title = album.display_title || album.name;
   return [
-    album.album_artist
-      ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(album.album_artist)}</span>` : '',
-    album.name
-      ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(album.name)}</button>` : '',
+    artist
+      ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(artist)}</span>` : '',
+    title
+      ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(title)}</button>` : '',
     album.year
       ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(album.year)}</span>` : '',
   ].filter(Boolean).join('<span class="cover-lookup-modal-subtitle-separator" aria-hidden="true"> · </span>');
@@ -3161,6 +3163,8 @@ function rebuildCoverLookupDrawerMarkup(body, markup, taskIds = []) {
   });
 }
 
+let renderedMusicBrainzCardMarkup = '';
+
 function renderCoverLookupDrawer({
   preserveInteraction = true,
   taskIds = [],
@@ -3174,6 +3178,11 @@ function renderCoverLookupDrawer({
   const summary = document.getElementById('cover-lookup-drawer-summary');
   if (!drawer || !body || !button || !badge) return;
   const tasks = Array.isArray(state.coverLookup.tasks) ? state.coverLookup.tasks : [];
+  const musicBrainzBatches = typeof getMusicBrainzLookupBatches === 'function' ? getMusicBrainzLookupBatches() : [];
+  // Edits Queue Write to files runs share the MusicBrainz cards' place.
+  const musicBrainzWrites = typeof getMusicBrainzWriteRuns === 'function' ? getMusicBrainzWriteRuns() : [];
+  // So does the matcher's notification for changes waiting for approval, first.
+  const matcherNotices = typeof getMusicBrainzMatcherNotices === 'function' ? getMusicBrainzMatcherNotices() : [];
   if (state.coverLookup.drawerOpen && typeof activateTriggerSurface === 'function' && !drawer.classList.contains('is-open')) {
     activateTriggerSurface(drawer, () => {
       state.coverLookup.drawerOpen = false;
@@ -3197,17 +3206,21 @@ function renderCoverLookupDrawer({
   const loadedActionedCount = tasks.filter((task) => isActionedCoverLookupNotification(task)).length;
   const counts = state.coverLookup.notificationCounts;
   const hasAuthoritativeCounts = Number.isFinite(Number(counts?.total_count));
-  const activeCount = hasAuthoritativeCounts
+  const musicBrainzActiveCount = musicBrainzBatches.filter((batch) => !batch.finished_at).length
+    + musicBrainzWrites.filter((run) => run.running).length;
+  const activeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.active_count || 0), loadedActiveCount)
-    : loadedActiveCount;
-  const terminalCount = hasAuthoritativeCounts
+    : loadedActiveCount) + musicBrainzActiveCount;
+  const terminalCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.finished_count || 0), loadedTerminalCount)
-    : loadedTerminalCount;
+    : loadedTerminalCount) + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length
+    - musicBrainzActiveCount;
   // A preview move that needs the server owner counts as one more notification (owner, 11-10).
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount;
+    : tasks.length) + attentionCount + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length;
+  const musicBrainzCards = document.getElementById('musicbrainz-lookup-cards');
   if (summary) {
     summary.textContent = [
       attentionCount ? 'Needs your attention' : '',
@@ -3228,6 +3241,18 @@ function renderCoverLookupDrawer({
     body.classList?.toggle('is-clearing', clearInProgress);
     body.setAttribute?.('aria-busy', String(clearInProgress));
     body.inert = clearInProgress;
+  }
+  if (musicBrainzCards) {
+    musicBrainzCards.hidden = !state.coverLookup.drawerOpen
+      || !(musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length);
+    // Repainted only when a card changed, so a pressed or focused card survives cover polling.
+    const markup = musicBrainzCards.hidden ? '' : matcherNotices.map(buildMusicBrainzMatcherNoticeCardHtml).join('')
+      + musicBrainzWrites.map(buildMusicBrainzWriteCardHtml).join('')
+      + musicBrainzBatches.map(buildMusicBrainzLookupCardHtml).join('');
+    if (renderedMusicBrainzCardMarkup !== markup) {
+      musicBrainzCards.innerHTML = markup;
+      renderedMusicBrainzCardMarkup = markup;
+    }
   }
   if (!state.coverLookup.drawerOpen) {
     body.innerHTML = '';
@@ -3261,7 +3286,9 @@ function renderCoverLookupDrawer({
                 <span class="cover-lookup-task-loading-line"></span>
               </span>
             </div>`
-          : '<div class="cover-lookup-drawer-empty">You\'re not looking for anything at the moment. Search for specific album art to see notifications.</div>';
+          : musicBrainzBatches.length
+            ? ''
+            : '<div class="cover-lookup-drawer-empty">You\'re not looking for anything at the moment. Search for specific album art to see notifications.</div>';
       state.coverLookup.drawerRenderedTerminalSignatures = {};
     }
     syncCoverLookupElapsedTimer();
@@ -3383,20 +3410,18 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
     const coverMarkup = coverUrl
       ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}"${fallbackUrl ? ` data-cover-fallback-src="${escapeHtml(fallbackUrl)}"` : ''} alt="" decoding="async" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleCoverLookupTaskCoverError(this)">`
       : buildCoverLookupTaskCoverPlaceholder();
-    return `
-      <div class="cover-lookup-task-card ${taskStateClass}">
-        <div class="cover-lookup-task-open" role="button" tabindex="0" aria-label="${escapeHtml(openLabel)}" data-open-cover-lookup-task="${escapeHtml(task.id || '')}">
-          ${coverMarkup}
-          <span class="cover-lookup-task-copy">
-            <span class="cover-lookup-task-title">${escapeHtml(albumTitle)}</span>
-            <span class="cover-lookup-task-byline">${escapeHtml(albumByline)}</span>
-            <span class="cover-lookup-task-meta">
-              <span class="cover-lookup-task-status-label ${taskStateClass}">${escapeHtml(statusLabel)}</span>
-              <span class="cover-lookup-task-elapsed ${elapsedStateClass}" data-cover-lookup-task-elapsed="${escapeHtml(task.id || '')}" ${elapsedLabel ? '' : 'hidden'}>${escapeHtml(elapsedLabel)}</span>
-            </span>
-          </span>
-        </div>
-      <div class="cover-lookup-task-actions">
+    return buildNotificationTaskCardHtml({
+      kind: 'cover',
+      stateClass: taskStateClass,
+      openAttributes: `data-open-cover-lookup-task="${escapeHtml(task.id || '')}"`,
+      openLabel,
+      coverHtml: coverMarkup,
+      subject: albumTitle,
+      byline: albumByline,
+      statusLabel,
+      elapsedHtml: `<span class="cover-lookup-task-elapsed ${elapsedStateClass}" data-cover-lookup-task-elapsed="${escapeHtml(task.id || '')}" ${elapsedLabel ? '' : 'hidden'}>${escapeHtml(elapsedLabel)}</span>`,
+      progress,
+      actionsHtml: `
         ${status === 'failed' && task?.album_payload
           ? ButtonComponent.renderActionButton({
             icon: 'refresh',
@@ -3425,10 +3450,8 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
               attributes: { 'data-clear-cover-lookup-task': task.id || '' },
             })
             : ''}
-      </div>
-      <div class="cover-lookup-task-progress" aria-hidden="true"><span style="width:${progress}%"></span></div>
-      </div>
-    `;
+      `,
+    });
   }).join('');
   const topSpacerHeight = renderWindow.start * renderWindow.rowHeight;
   const bottomSpacerHeight = (tasks.length - renderWindow.end) * renderWindow.rowHeight;
@@ -3465,6 +3488,32 @@ function renderCoverLookupDrawerScrollWindow(capturedAnchor) {
     state.coverLookup.drawerRenderedTerminalSignatures || {},
     buildCoverLookupDrawerTerminalSignatures(visibleTasks),
   );
+}
+
+// One notification card for every kind: its kind is its title, and the
+// second line names what it is about (the album) before the rest of its byline.
+const NOTIFICATION_CARD_TITLES = {
+  cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files',
+  matcher_tags: 'Matcher found inconsistent tags',
+};
+
+function buildNotificationTaskCardHtml({
+  kind, stateClass, openAttributes, openLabel, coverHtml, subject = '', byline = '', statusLabel, elapsedHtml,
+  actionsHtml, progress,
+}) {
+  const title = NOTIFICATION_CARD_TITLES[kind];
+  const secondLine = [subject, byline].filter(Boolean).join(' · ');
+  // No indentation inside the markup: the drawer repaints up to 60 cards per frame.
+  return `<div class="cover-lookup-task-card ${stateClass}">`
+    + `<div class="cover-lookup-task-open" role="button" tabindex="0" aria-label="${escapeHtml(openLabel)}" ${openAttributes}>`
+    + `${coverHtml}<span class="cover-lookup-task-copy">`
+    + `<span class="cover-lookup-task-title">${escapeHtml(title)}</span>`
+    + `<span class="cover-lookup-task-byline">${escapeHtml(secondLine)}</span>`
+    + `<span class="cover-lookup-task-meta"><span class="cover-lookup-task-status-label ${stateClass}">${escapeHtml(statusLabel)}</span>${elapsedHtml}</span>`
+    + '</span></div>'
+    + `<div class="cover-lookup-task-actions">${actionsHtml}</div>`
+    + `<div class="cover-lookup-task-progress" aria-hidden="true"><span style="width:${progress}%"></span></div>`
+    + '</div>';
 }
 
 async function clearCompletedCoverLookupTasks() {
@@ -3936,6 +3985,7 @@ function replaceCoverLookupModalMarkup(body, markup) {
   // and swallows the first click on controls such as the zoom button.
   if (body.__coverLookupMarkup === markup && body.firstElementChild
     && body.__coverLookupFirstElement === body.firstElementChild) return;
+  const heldFocus = Boolean(body.contains?.(document.activeElement));
   if (body.firstChild) {
     // Candidate polls land several times a second while a search runs. Patch the shown nodes by card key so a
     // pressed card stays mounted (Chromium drops a click whose press target was detached) and decoded previews
@@ -3957,6 +4007,8 @@ function replaceCoverLookupModalMarkup(body, markup) {
   });
   body.__coverLookupMarkup = markup;
   body.__coverLookupFirstElement = body.firstElementChild;
+  // The draw took away the control that held the focus: the window's own part holds it then, not the page.
+  if (heldFocus && (!document.activeElement || document.activeElement === document.body)) body.focus?.({ preventScroll: true });
 }
 
 function formatCoverLookupImageCount(count) {
@@ -6175,20 +6227,21 @@ function handleCoverLookupSplitResponse(releases) {
   void presentCoverLookupSplitChoice(releases, { taskId, mobileSheet });
 }
 
-function buildCoverLookupSplitReleaseItemsHtml(releases) {
+function buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute = 'data-cover-lookup-split-release') {
   return releases.map((release) => {
     const album = (typeof getIndexedAlbum === 'function' && getIndexedAlbum(release.key)) || release;
-    const label = String(release.name || album.name || 'Album');
+    const label = String(album.display_title || release.name || album.name || 'Album');
     return window.NavigationTree.renderItem({
       variant: 'wide',
       action: true,
       key: String(release.album_id || release.key || ''),
       label,
-      subtitle: [release.album_artist, release.edition].filter(Boolean).join(' · '),
+      // The artist as the card names it (D2): an applied correction, else the credited name.
+      subtitle: [release.display_artist || release.album_artist, release.edition].filter(Boolean).join(' · '),
       year: String(release.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(album, { label: `Artwork for ${label}` }),
       count: `${Number(release.track_count || 0)} ${Number(release.track_count) === 1 ? 'track' : 'tracks'}`,
-      attributes: { 'data-cover-lookup-split-release': String(release.album_id || release.key || '') },
+      attributes: { [itemAttribute]: String(release.album_id || release.key || '') },
     });
   }).join('');
 }
@@ -6196,32 +6249,13 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
 // A notification whose album was split asks which current release it belongs to in a compact
 // dialog, then opens Cover Look Up for that release only.
 async function presentCoverLookupSplitChoice(releases, { taskId = '', mobileSheet = false } = {}) {
-  // Owner (2026-12-11): the releases are listed as the gallery lists them (artist, then year, then album name).
-  if (typeof groupAlbumsForCurrentView === 'function') {
-    releases = groupAlbumsForCurrentView(releases).flatMap((group) => group.albums);
-  }
-  let chosenId = '';
-  const chosen = await showAppFormDialog({
+  const found = await chooseCurrentAlbumRelease(releases, {
     title: 'Choose the current release',
-    contentHtml: `<p class="confirm-modal-text">This album was split. Choose the release this notification belongs to.</p><nav class="navigation-tree navigation-tree--choice" aria-label="Split releases">${buildCoverLookupSplitReleaseItemsHtml(releases)}</nav>`,
+    message: 'This album was split. Choose the release this notification belongs to.',
     submitLabel: 'Open Cover Look Up',
-    submitEnabled: false,
-    onMount: (content, dialog) => {
-      content.addEventListener('click', (event) => {
-        const item = event.target.closest('[data-cover-lookup-split-release]');
-        if (!item) return;
-        event.preventDefault();
-        chosenId = item.getAttribute('data-cover-lookup-split-release') || '';
-        content.querySelectorAll('[data-cover-lookup-split-release]')
-          .forEach((node) => window.NavigationTree.setItemSelected(node, node === item));
-        dialog?.setSubmitEnabled(Boolean(chosenId));
-      });
-    },
-    onSubmit: () => chosenId,
+    ariaLabel: 'Split releases',
+    itemAttribute: 'data-cover-lookup-split-release',
   });
-  const found = releases.find((candidate) => (
-    String(candidate?.album_id || candidate?.key || '') === String(chosen || '')
-  ));
   if (!found) return false;
   const release = { ...found, identity_resolution: 'album_split_choice' };
   if (taskId) coverLookupSplitChoiceByTask.set(taskId, release);
@@ -6229,21 +6263,56 @@ async function presentCoverLookupSplitChoice(releases, { taskId = '', mobileShee
   return true;
 }
 
+// The current albums an album became, listed as the gallery lists them (artist, then year, then album name)
+// in the shared dialog; resolves to the chosen one, or null when the dialog is closed. `message` and
+// `ariaLabel` are the caller's fixed text, inserted as markup.
+async function chooseCurrentAlbumRelease(releases, {
+  title, message, submitLabel, ariaLabel, itemAttribute = 'data-album-release-choice',
+} = {}) {
+  if (typeof groupAlbumsForCurrentView === 'function') {
+    releases = groupAlbumsForCurrentView(releases).flatMap((group) => group.albums);
+  }
+  let chosenId = '';
+  const chosen = await showAppFormDialog({
+    title,
+    contentHtml: `<p class="confirm-modal-text">${message}</p><nav class="navigation-tree navigation-tree--choice" aria-label="${ariaLabel}">${buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute)}</nav>`,
+    submitLabel,
+    submitEnabled: false,
+    onMount: (content, dialog) => {
+      content.addEventListener('click', (event) => {
+        const item = event.target.closest(`[${itemAttribute}]`);
+        if (!item) return;
+        event.preventDefault();
+        chosenId = item.getAttribute(itemAttribute) || '';
+        content.querySelectorAll(`[${itemAttribute}]`)
+          .forEach((node) => window.NavigationTree.setItemSelected(node, node === item));
+        dialog?.setSubmitEnabled(Boolean(chosenId));
+      });
+    },
+    onSubmit: () => chosenId,
+  });
+  return releases.find((candidate) => (
+    String(candidate?.album_id || candidate?.key || '') === String(chosen || '')
+  )) || null;
+}
+
 // As for the navigation drawer: a keyboard open moves focus to the panel's first enabled
 // control, and closing it while focus is inside (or on its trigger) returns it to the trigger.
+// Resolves once an opened drawer has loaded its first page; null when this closed the drawer.
 function toggleCoverLookupDrawer({ fromKeyboard = false } = {}) {
   if (state.coverLookup.drawerOpen) {
     closeCoverLookupDrawer();
-    return;
+    return null;
   }
   state.coverLookup.drawerOpen = true;
   ensureCoverLookupPolling();
-  loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
+  const firstPage = loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
   renderCoverLookupDrawer();
-  if (!fromKeyboard) return;
+  if (!fromKeyboard) return firstPage;
   Array.from(document.querySelectorAll('#cover-lookup-drawer :is(button, [href], input, select, textarea, [tabindex])'))
     .find(control => !control.disabled && control.tabIndex >= 0 && !control.closest('[hidden], [inert]'))
     ?.focus({ preventScroll: true });
+  return firstPage;
 }
 
 function closeCoverLookupDrawer() {

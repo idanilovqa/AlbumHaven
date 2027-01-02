@@ -477,8 +477,8 @@ test('bounded interaction: mobile navigation installs its listeners once at any 
     small: 20,
     large: 14000,
     run: initialize,
-    // The one observer is the page's search-field ResizeObserver, created once by the first start.
-    budgets: { listeners: 8, observers: 1, animationFrames: 0, itemsVisited: 0 },
+    // The open suggestions follow the search field through the shared follower, so a start observes nothing.
+    budgets: { listeners: 8, observers: 0, animationFrames: 0, itemsVisited: 0 },
     growth: { metric: 'listeners', largeMinusSmallMax: 0 },
   });
 });
@@ -1634,6 +1634,21 @@ test('a page loaded with an entry that names an album by its paths is rewritten 
   assert.doesNotMatch(JSON.stringify(history.state), /flac|mp3/);
   assert.equal(history.state.albumHavenNavigationPosition, 3);
   assert.deepEqual(history.state.mobilePages.map(page => page.kind), ['utilities']);
+});
+
+test('the phone album page header shows the romanized artist name on its own line (J3)', () => {
+  const context = load('mobile-navigation.js', {
+    getAlbumRequestKey: (album) => album.key,
+    albumDetailsRomanizedArtist: (album) => (album.album_artist === '星門' ? 'Seimon' : ''),
+  });
+  const album = { key: 'a', name: 'Hoshi no Uta', album_artist: '星門', year: 2002 };
+  assert.equal(context.mobilePageDescriptor('album', album).romanized, 'Seimon');
+  assert.equal(context.mobilePageDescriptor('album', { ...album, album_artist: 'Avlen' }).romanized, '');
+  assert.equal(context.mobilePageDescriptor('cover-lookup', album).romanized, '');
+  const source = fs.readFileSync(path.join(runtime, 'mobile-navigation.js'), 'utf8');
+  assert.match(source, /romanized\.className = 'mobile-page-romanized'; romanized\.textContent = `\(\$\{active\.romanized\}\)`/);
+  const css = fs.readFileSync(path.join(runtime, '../../css/mobile-layout.css'), 'utf8');
+  assert.match(css, /\.mobile-page-romanized \{ display: block; color: var\(--muted\); \}/);
 });
 
 test('shared mobile Settings hamburger uses the bare aligned GalleryBar action', () => {

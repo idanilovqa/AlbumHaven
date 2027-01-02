@@ -605,7 +605,7 @@ test('FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All
   const actions = { galleryActions, navigationPanelActions };
   let collectionsMutated = false;
   // Both tracks go back on their album from the artist's Loose Tracks page. Edit Tags takes that page's place (as on
-  // main, f4ac22797), so the saved notice is read on the Status page, as main's Loose Tracks saves read it.
+  // main, f4ac22797), so the saved notice is read over the gallery.
   const restoreFixtures = async () => {
     if (!collectionsMutated) return;
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
@@ -617,7 +617,7 @@ test('FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All
     // The Album tag goes back, which removes the Custom Collection exception after the shared confirm.
     await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
     await tagEditorActions.clearException();
-    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     collectionsMutated = false;
   };
 
@@ -637,8 +637,8 @@ test('FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All
       }
       collectionsMutated = true;
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
     });
 

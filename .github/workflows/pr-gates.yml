@@ -748,6 +748,26 @@ jobs:
         shell: bash
         run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/node-tests/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
 
+      # The Linux fpcalc the repository carries (music_app/vendor/fpcalc), on Linux: its SHA-256 is compared
+      # with the pinned value before the program is first run, then the fingerprint tests run it on made-up
+      # songs and must reach the texts pinned in the test file, the same the Windows program makes in the
+      # Python jobs. Nothing is downloaded but pytest and its dependencies, which this job lacks; the tests use no
+      # database, and tests/py/conftest.py is written for the Windows Python jobs and is left out.
+      - name: Check and run the Linux fingerprint program
+        shell: bash
+        run: |
+          set -euo pipefail
+          program=music_app/vendor/fpcalc/linux-x86_64/fpcalc
+          pinned="$(sed -n 's|^ *"linux-x86_64/fpcalc": "\([0-9a-f]\{64\}\)",.*|\1|p' music_app/services/sound_fingerprint.py)"
+          [[ "$pinned" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::No pinned SHA-256 for the Linux fpcalc was found."; exit 1; }
+          echo "$pinned  $program" | sha256sum --check --strict -
+          test -x "$program" || { echo "::error::The Linux fpcalc is not stored as a program."; exit 1; }
+          uv pip install --system --python "${{ env.pythonLocation }}" "$(grep -E '^pytest==' requirements.txt)"
+          python -m pytest -q --noconftest -p no:cacheprovider -rs tests/py/test_sound_fingerprint.py | tee "$RUNNER_TEMP/fingerprint-tests.txt"
+          if grep -q "no fpcalc is carried for this computer" "$RUNNER_TEMP/fingerprint-tests.txt"; then
+            echo "::error::The fingerprint tests did not run the carried Linux fpcalc."; exit 1
+          fi
+
       # Fails the job when the Android classification above failed. The tests still ran, so one run
       # reports both.
       - name: Enforce Android release order
@@ -1018,7 +1038,7 @@ jobs:
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
   test_python:
-    name: &python-name "Python Tests: ${{ matrix.shard }}/8"
+    name: &python-name "Python Tests: ${{ matrix.shard }}/10"
     needs:
       - review_scope
       - review_prerequisites
@@ -1029,10 +1049,11 @@ jobs:
     timeout-minutes: &python-timeout-minutes 30
     strategy:
       fail-fast: &python-fail-fast false
-      # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
-      # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first. The shards are
+      # Ten shards of three pytest workers each: the heaviest has 14.2 minutes of tests at their usual speed (each
+      # test's median of five runs, 2026-12-29), so the job stays within its limit on a machine 1.8 times slower;
+      # with eight it had 17.9 and 1.5. A shard's three workers take its heavy units first. The shards are
       # tests/ci/ci-waves.json's units of test_python, which the plan puts in this wave or in the copy's; the name
-      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 8, since a copy's job-total is only its own list's length.
+      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 10, since a copy's job-total is only its own list's length.
       matrix:
         shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave1_json != '[]' && needs.review_scope.outputs.test_python_wave1_json || '["none"]') }}
     env: &python-env
@@ -1282,11 +1303,17 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/8
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/10
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
           python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20
+
+      # Twice no PowerShell step could start any more (0xC0000142): this says whether any program still could.
+      - name: Record which programs still start
+        if: ${{ failure() }}
+        continue-on-error: true
+        uses: ./.github/actions/process-start-record
 
       - name: Validate Python skip policy
         if: ${{ !cancelled() }}

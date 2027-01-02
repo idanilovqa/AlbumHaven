@@ -8,6 +8,7 @@ from datetime import datetime,timedelta,timezone
 from urllib.parse import urlparse
 import pytest
 from music_app.services import log_history as history
+from music_app.services import log_history_postgres as history_postgres
 
 @pytest.fixture
 def log_store():
@@ -20,6 +21,9 @@ def log_store():
     assert parsed.hostname in {'localhost','127.0.0.1','::1'}
     assert re.fullmatch(r'(?:album_haven_ci_|pytest_|album_haven_fake_e2e)[a-z0-9_]*',parsed.path.lstrip('/'))
     assert setup and urlparse(setup).hostname==parsed.hostname and urlparse(setup).path==parsed.path
+    # Migrated here, through the ledger (a no-op once migrated), so the test needs no other test to run first.
+    from tests.e2e.support import isolatedPostgres
+    isolatedPostgres.apply_all_migrations(setup)
     def connect(): return psycopg.connect(setup,row_factory=dict_row)
     account=None; libraries=[]
     try:
@@ -185,3 +189,48 @@ def test_append_serialization_prevents_late_lower_revisions_entering_old_snapsho
         first.result(timeout=5); second.result(timeout=5)
     assert ids(adapter.export(scope=scope,query=query(),snapshot=before['snapshot']))==['seed']
     assert set(ids(adapter.export(scope=scope,query=query())))=={'seed','first','second'}
+
+
+def test_combine_moves_and_tag_saves_are_found_by_type_date_and_a_changed_value(log_store):
+    """Combine's moves and each album's tag save reach Log History: a type filter, a date window and a search on
+    a file name or on an old or new tag value each find the entry."""
+    from music_app.services.album_folder_combine import combine_moves_history_entry, combine_tags_history_entry
+
+    _adapter,scope=subject(log_store)
+    config=log_store['config']
+    moved=history.append_log_history(config,combine_moves_history_entry('Tidal Atlas',[
+        ('X:/Hoard/Tidal Atlas (CD 2)/01 - South Reef.flac','X:/Music/Tidal Atlas/2-01 - South Reef.flac')],
+        'X:/Music/Tidal Atlas'),scope=scope)
+    tagged=history.append_log_history(config,combine_tags_history_entry({'title':'Tidal Atlas (CD 2)',
+        'updates':{'X:/Music/Tidal Atlas/2-01 - South Reef.flac':{'album':'Tidal Atlas','disc_number':'2'}},
+        'previous':{'X:/Music/Tidal Atlas/2-01 - South Reef.flac':{'album':'Tidal Atlas (CD 2)','disc_number':1}}}),
+        scope=scope)
+    window={'from_utc':(log_store['now']-timedelta(minutes=5)).isoformat(),
+            'to_utc':(log_store['now']+timedelta(minutes=5)).isoformat()}
+    def found(**fields): return ids(history.load_log_history_snapshot(config,scope=scope,query={**window,**fields}))
+    assert found(event_types=['Combine moved files'])==[moved['id']]
+    assert found(event_types=['Combine wrote tags'])==[tagged['id']]
+    assert found(text='01 - South Reef.flac →')==[moved['id']], 'the old file name, moved'
+    assert found(text='Tidal Atlas (CD 2)" →')==[tagged['id']], 'an old tag value'
+    assert found(text='Disc "1" → "2"')==[tagged['id']], 'a changed value, old to new'
+    assert found(text='Hoard')==[], 'no folder of a path'
+    assert ids(history.load_log_history_snapshot(config,scope=scope,query={
+        'from_utc':(log_store['now']+timedelta(hours=1)).isoformat()}))==[], 'outside the date window'
+
+
+def test_an_entry_folded_into_the_callers_statement_is_listed_with_the_appended_ones(log_store):
+    """An entry a caller writes inside its own statement and transaction (one INSERT, no lookup of its own) takes the
+    next revision, on a library with history and on one without."""
+    adapter,scope=subject(log_store)
+    adapter.append(entry(log_store,'appended'),scope=scope)
+    fresh=history.HistoryScope(library_id=log_store['libraries'][1],account_id=log_store['account'])
+    for target,key in [(scope,'folded'),(fresh,'first')]:
+        params=history_postgres.append_params(entry(log_store,key,30,message='Sheet removed'),scope=target)
+        with log_store['connect']() as connection:
+            connection.execute(f'with {history_postgres.APPEND_CTE} select count(*) from logged',params)
+    assert ids(adapter.export(scope=scope,query=query()))==['folded','appended']
+    assert ids(adapter.export(scope=fresh,query=query(text='Sheet removed')))==['first']
+    with log_store['connect']() as connection:
+        revisions=[row['revision'] for row in connection.execute('select revision from ops.log_history_events where library_id=%s order by revision',(scope.library_id,))]
+        head=connection.execute('select revision from ops.log_history_heads where library_id=%s',(scope.library_id,)).fetchone()['revision']
+    assert revisions==[1,2] and head==2

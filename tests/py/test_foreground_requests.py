@@ -1,3 +1,4 @@
+import ast
 import threading
 import time
 
@@ -216,6 +217,39 @@ def test_a_slow_request_says_how_full_the_thread_pool_was_when_it_arrived(monkey
     assert record.getMessage().endswith(" threadpool_at_arrival={'in_use': 1, 'total': 1, 'waiting': 1}")
 
 
+def test_a_slow_request_says_how_long_it_waited_for_its_database_connections(monkeypatch, caplog):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from starlette.concurrency import run_in_threadpool
+
+    from music_app.services import postgres_connections
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
+
+    @contextmanager
+    def busy_pool():
+        time.sleep(0.03)
+        yield SimpleNamespace()
+
+    def read():
+        for _lease in range(2):
+            with postgres_connections._lease_connection(busy_pool(), pool=SimpleNamespace(min_size=0), connect_state=None,
+                                                        timeout_seconds=None, workload="background", lease_observer=None):
+                time.sleep(0.05)
+
+    async def app(scope, receive, send):
+        await run_in_threadpool(read)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    with caplog.at_level("WARNING", logger=foreground_requests.__name__):
+        _run_middleware_request(app)
+    leases = ast.literal_eval(caplog.text.split(" leases=")[1].split(" cpu_ms=")[0])
+    assert leases["count"] == 2
+    assert 55 <= leases["waited_ms"] < 100, "the waits alone, not the time the connections were held"
+
+
 def test_a_request_answered_within_the_limit_is_not_logged(caplog):
     import logging
 
@@ -236,7 +270,6 @@ def _burn_thread_cpu(seconds):
 
 
 def _slow_request_cpu_ms(monkeypatch, caplog, app):
-    import ast
     import logging
 
     monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", 0.05)

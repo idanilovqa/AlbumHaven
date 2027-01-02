@@ -410,6 +410,62 @@ export class GalleryActions {
     await expect(this.galleryPage.artistInfoPanel).toBeVisible();
   }
 
+  async openFirstArtistHeadingInfoPanel() {
+    await this.galleryPage.firstArtistHeadingInfoTrigger.click();
+    await expect(this.galleryPage.artistInfoPanel).toBeVisible();
+    return String(await this.galleryPage.artistInfoHeading.textContent() || '').trim();
+  }
+
+  async readArtistInfoPlace() {
+    return this.galleryPage.readArtistInfoPlace();
+  }
+
+  // Turns the wheel over the open artist panel's text, as a reader does.
+  async wheelArtistInfoText(deltaY) {
+    await this.galleryPage.artistInfoBody.hover();
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Turns the wheel over the panel's text where the text cannot scroll further, and gives the page the time to
+  // scroll anything else for it; there is no change of the text to wait for.
+  async wheelArtistInfoTextPastItsEnd(deltaY) {
+    if (deltaY) await this.wheelArtistInfoText(deltaY);
+    await this.galleryPage.page.waitForTimeout(300);
+  }
+
+  // Turns the wheel over the open artist panel's heading, a part of the panel that does not scroll.
+  async wheelOverArtistInfoHeading(deltaY) {
+    await this.galleryPage.artistInfoHeading.hover();
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Turns the wheel over the gallery, at a point right of the open artist panel.
+  async wheelOverGalleryBesideArtistInfo(deltaY) {
+    const { panel, window: view } = await this.galleryPage.readArtistInfoPlace();
+    await this.galleryPage.page.mouse.move(Math.round((panel.right + view.width) / 2), Math.round((panel.top + panel.bottom) / 2));
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Runs `movement` with the artist panel open and waits until the panel stands still. Returns the frames painted
+  // meanwhile and where the panel is then; the panel is still open and names the same artist.
+  async watchArtistInfoWhile(movement, heading) {
+    const recording = await this.galleryPage.startArtistInfoFrames();
+    await movement();
+    let last = null;
+    await expect.poll(async () => {
+      const { panel } = await this.galleryPage.readArtistInfoPlace();
+      const still = Boolean(last) && ['left', 'right', 'top', 'bottom'].every((side) => panel[side] === last[side]);
+      last = panel;
+      return still;
+    }, { message: 'the artist panel stands still', timeout: 5000, intervals: [250] }).toBe(true);
+    // parity-check: allow-read-only-measurement-evaluate -- stop the read-only frame recorder and return its samples
+    const frames = await recording.evaluate(current => current.stop());
+    await recording.dispose();
+    await expect(this.galleryPage.artistInfoPanel).toBeVisible();
+    await expect(this.galleryPage.artistInfoHeading).toHaveText(heading);
+    return { frames, place: await this.galleryPage.readArtistInfoPlace() };
+  }
+
   async readArtistInfoSnapshot() {
     const links = await this.galleryPage.artistInfoLinks.all();
     const identities = await this.galleryPage.artistInfoIdentities.count()
@@ -417,9 +473,9 @@ export class GalleryActions {
       : '';
     return {
       heading: String(await this.galleryPage.artistInfoHeading.textContent() || '').trim(),
-      credit: (await this.galleryPage.artistInfoCredit.allTextContents()).map((value) => value.trim()),
+      taggedAsLines: (await this.galleryPage.artistInfoTaggedAsLines.allTextContents()).map((value) => value.trim()),
       countries: (await this.galleryPage.artistInfoCountryPills.allTextContents()).map((value) => value.trim()),
-      genres: (await this.galleryPage.artistInfoGenrePills.allTextContents()).map((value) => value.trim()),
+      genres: (await this.galleryPage.artistInfoGenrePills.allInnerTexts()).map((value) => value.trim()),
       identities,
       identityRows: (await this.galleryPage.artistInfoIdentityRows.allTextContents()).map((value) => value.trim()),
       links: (await Promise.all(links.map(async (link) => (
@@ -1942,6 +1998,81 @@ export class GalleryActions {
       await card.click({ button: 'right' });
       await expect(this.galleryPage.albumCard.contextMenu).toBeVisible({ timeout: 1000 });
     }).toPass({ timeout: 10000 });
+  }
+
+  // Right-clicks the gallery's first album `fromLeft` px inside its left edge. Returns the point, the album's card
+  // key and where the menu opened.
+  async openFirstAlbumContextMenuAt(fromLeft) {
+    const { albumCard, page } = this.galleryPage;
+    const card = albumCard.cards.first();
+    await expect(card).toBeVisible();
+    const box = await card.boundingBox();
+    const point = { x: Math.round(box.x + fromLeft), y: Math.round(box.y + box.height / 2) };
+    const key = await card.getAttribute('data-gallery-card-key');
+    await expect(async () => {
+      await page.mouse.click(point.x, point.y, { button: 'right' });
+      await expect(albumCard.contextMenu).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 10000 });
+    return { point, key, menu: await albumCard.contextMenu.boundingBox() };
+  }
+
+  // Whether the album with this card key is drawn under the point, once the gallery stands still.
+  async albumIsUnderPoint(key, point) {
+    const { albumCard } = this.galleryPage;
+    const card = albumCard.cardByKey(key);
+    let last = null;
+    await expect(async () => {
+      const box = await card.boundingBox();
+      const same = last && box && Math.abs(box.x - last.x) < 0.5 && Math.abs(box.width - last.width) < 0.5;
+      last = box;
+      expect(same, 'the gallery stands still').toBe(true);
+    }).toPass({ timeout: 10000, intervals: [150] });
+    return Boolean(last) && point.x >= last.x && point.x <= last.x + last.width
+      && point.y >= last.y && point.y <= last.y + last.height;
+  }
+
+  // An album's menu from the frame it opens: every list of entries and every size it showed while open, and the
+  // MusicBrainz requests the page sent meanwhile. A menu that is whole at once has one list, one size and no request.
+  async watchAlbumContextMenuOpen(albumName) {
+    const { page } = this.galleryPage;
+    const { contextMenu, contextMenuEntrySelector } = this.galleryPage.albumCard;
+    // The menu's element is made by its first use.
+    await this.openAlbumContextMenu(albumName);
+    await this.dismissAlbumContextMenu();
+    // parity-check: allow-read-only-measurement-evaluate -- records the lists of entries and the sizes the menu shows; listens only
+    const observation = await contextMenu.evaluateHandle((menu, entrySelector) => {
+      const lists = [];
+      const sizes = [];
+      const read = () => {
+        if (menu.hidden || !menu.childElementCount) return;
+        const list = Array.from(menu.querySelectorAll(entrySelector)).map((item) => item.textContent.trim());
+        if (!lists.some((known) => known.join(' | ') === list.join(' | '))) lists.push(list);
+        const box = menu.getBoundingClientRect();
+        const size = `${Math.round(box.width)} x ${Math.round(box.height)}`;
+        if (!sizes.includes(size)) sizes.push(size);
+      };
+      const observer = new MutationObserver(read);
+      observer.observe(menu, { attributes: true, childList: true, subtree: true });
+      return { lists, sizes, read, stop: () => observer.disconnect() };
+    }, contextMenuEntrySelector);
+    const requests = [];
+    const record = (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/api/musicbrainz/lookups/target')) requests.push(`${request.method()} ${pathname}`);
+    };
+    page.on('request', record);
+    await this.openAlbumContextMenu(albumName);
+    // Longer than the request a late entry waited for took.
+    await page.waitForTimeout(1500);
+    page.off('request', record);
+    // parity-check: allow-read-only-measurement-evaluate -- end the read-only MutationObserver capture
+    const shown = await observation.evaluate((menuShown) => {
+      menuShown.read();
+      menuShown.stop();
+      return { entries: menuShown.lists, sizes: menuShown.sizes };
+    });
+    await this.dismissAlbumContextMenu();
+    return { ...shown, requests };
   }
 
   async chooseAlbumContextMenuItem(albumName, label) {

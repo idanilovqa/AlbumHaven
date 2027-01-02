@@ -1,7 +1,7 @@
-"""A moved file keeps its track, album and data; a deleted one stays "Album not found" (real Postgres).
+"""A moved file keeps its track, album and data; a deleted one stays "Files missing" (real Postgres).
 
 A folder or file moved to another path or library root used to read as a deletion plus a new file: the scan
-indexed the new path as new tracks and kept the old album and track as missing, a stray "Album not found" in
+indexed the new path as new tracks and kept the old album and track as missing, a stray "Files missing" in
 Problematic Files. The file's stored identity (volume and file ID) proves the move: the old rows take the new
 path, whether the scan that finds the new path also sees the old one gone or a later one does. A file deleted
 for good still stays listed until the user removes it.
@@ -22,7 +22,7 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 from tests.py.test_missing_album_reachability_postgres import _files, _gallery, _rate, _rating, _reconcile, _scan
 from tests.py.test_problematic_albums import _ready_problematic_index
 
-NOT_FOUND = "Album not found"
+NOT_FOUND = "Files missing"
 ARTIST = "Some Artist"
 _SHEET = """PERFORMER "Some Artist"
 TITLE "{title}"
@@ -78,7 +78,7 @@ def _moved(fixture, entry, folder, *, root):
 
 
 def _not_found(fixture):
-    """The "Album not found" entries of the persisted Problematic Files index, by album name."""
+    """The "Files missing" entries of the persisted Problematic Files index, by album name."""
     page = fixture.problematic.build_problematic_files_page(limit=200)
     assert page["projection_cache_status"] == "indexed"
     return sorted(item["name"] for item in page["items"] if NOT_FOUND in item["problem_reasons"])
@@ -125,7 +125,9 @@ def test_live_a_single_file_the_watcher_sees_moved_keeps_its_track(library, dele
 
     fixture = library
     first = _read(_entry(fixture, "Two Songs/01.flac", album="Two Songs"))
-    second = _read(_entry(fixture, "Two Songs/02.flac", album="Two Songs"))
+    # Its own track number, as the file's tags give it: two folders holding different songs at one position are
+    # two albums (the folder rule, album_separation), so with both at 1 the move would rightly split the album.
+    second = _read({**_entry(fixture, "Two Songs/02.flac", album="Two Songs"), "track_number": 2})
     fixture.seed(first, second)
     fixture.ready_index()
     stored = _files(fixture)
@@ -176,10 +178,12 @@ def test_live_a_file_marked_missing_before_its_new_place_was_scanned_is_found_mo
     assert _not_found(fixture) == []
 
 
-@pytest.mark.parametrize("sheet_before", [True, False], ids=["sheet-moved-along", "sheet-only-at-new-place"])
-def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behind(library, monkeypatch, sheet_before):
-    """The image moves with its sheet, or (as an untagged image indexed as Unknown Album before sheets were read)
-    lands beside a sheet that gives it its album: either way its track carries over and no album stays missing."""
+@pytest.mark.parametrize("before", ["Dub Session", None, "Unknown Album"],
+                         ids=["sheet-moved-along", "sheet-only-at-new-place", "stored-as-unknown-album"])
+def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behind(library, monkeypatch, before):
+    """The image moves with its sheet, or lands beside a sheet that gives it its album: an untagged image is a loose
+    track until then, or still on the Unknown Album an earlier version stored. Its track carries over each time and no
+    album stays missing."""
     from music_app.services import cache, gallery_projection_postgres
     from music_app.services.library_indexing import discover_cue_sources
 
@@ -220,17 +224,28 @@ def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behi
     image = _entry(fixture, "Dub Session/image.flac", album="Dub Session")
     image["duration_seconds"] = 20
     sheet = _SHEET.format(title="Dub Session")
-    if sheet_before:
+    if before == "Dub Session":
         Path(image["path"]).with_name("image.cue").write_text(sheet, encoding="utf-8")
     else:
         image.update(album="Unknown Album", album_artist="Unknown Artist", artist="Unknown Artist")
     image = _read(image)
     fixture.seed(image)
     publish_scan([image])
+    if before == "Unknown Album":
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            assert connection.execute("""
+                with placeholder as (
+                  insert into library.local_albums (library_id, artist_id, album_key, title)
+                  select library_id, id, 'unknown artist::unknown album', 'Unknown Album'
+                  from library.local_artists where artist_key = 'unknown artist'
+                  returning id, library_id
+                )
+                update library.local_tracks tracks set album_id = placeholder.id from placeholder
+                where tracks.library_id = placeholder.library_id""").rowcount == 1
     fixture.ready_index()
     stored = _files(fixture)[image["path"]]
     tracks_before = cue_tracks()
-    assert _albums(fixture) == ["Dub Session" if sheet_before else "Unknown Album"]
+    assert _albums(fixture) == ([before] if before else []) and bool(stored[2]) is bool(before)
 
     # The whole folder moves to the hoard root.
     target = Path(fixture.roots[1]["path"]) / ARTIST / "Dub Session"
@@ -245,7 +260,7 @@ def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behi
     assert image["path"] not in files
     assert files[moved["path"]][:2] == (False, None) and files[moved["path"]][3] == stored[3], "the track carries over"
     assert [row[1:] for row in cue_tracks()] == [("First", "Dub Session"), ("Second", "Dub Session")]
-    if sheet_before:
+    if before == "Dub Session":
         assert cue_tracks() == tracks_before, "the sheet's tracks keep their ids"
     assert _albums(fixture) == ["Dub Session"], "an album the move emptied is retired"
     assert _not_found(fixture) == []
@@ -275,7 +290,7 @@ def test_live_a_deleted_folder_stays_not_found_while_another_file_is_added(libra
 
 
 @pytest.mark.parametrize(
-    ("statistics", "other_albums"), [(False, 2000), (True, 300)], ids=["no-statistics", "analyzed"],
+    ("statistics", "other_albums"), [(False, 2000), (True, 1000)], ids=["no-statistics", "analyzed"],
 )
 def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(
     watcher_repair_inventory, monkeypatch, statistics, other_albums,
@@ -297,8 +312,8 @@ def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(
         for table in tables:  # this disposable database only: no ANALYZE may run behind the test
             connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
     moved = _entry(fixture, "Moved Album/01.flac", album="Moved Album")
-    others = [{**fixture.entry(f"Artist {number:03d}/Album/01.flac", artist=f"Artist {number:03d}", album="Album"),
-               "album_artist": f"Artist {number:03d}"} for number in range(other_albums)]
+    others = [{**fixture.entry(f"Artist {number:04d}/Album/01.flac", artist=f"Artist {number:04d}", album="Album"),
+               "album_artist": f"Artist {number:04d}"} for number in range(other_albums)]
     fixture.seed(moved, *others, startup_baseline=False)
     old_path, new_path = moved["path"], moved["path"].replace("01.flac", "02.flac")
     with isolatedPostgres._connect(fixture.setup_url) as connection:

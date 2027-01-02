@@ -125,6 +125,34 @@ export function normalizeCdpResponseEpoch(responseTime) {
   return value < 1e12 ? value * 1000 : value;
 }
 
+// From the frame samples of several scroll stretches: the rows the gallery measured during them that came out
+// taller than the height it had laid them out with, from its own measurement record. Without one the stretches
+// crossed nothing that could move the card, and a case would pass whatever the gallery did.
+const ROW_MEASUREMENT_EVENTS = new Set(['measure-completed', 'drawn-rows-measured']);
+
+// The rows drawn during the stretches whose real height was not the one the gallery estimated.
+export function nativeScrollMisestimatedRowsMet(stretches) {
+  const startedAt = Math.max(0, ...(stretches[0]?.[0]?.gridEvents || []).map(event => event.sequence));
+  const measurements = new Map();
+  for (const sample of stretches.flat()) {
+    for (const event of sample.gridEvents || []) {
+      if (event.sequence > startedAt && ROW_MEASUREMENT_EVENTS.has(event.type)) measurements.set(event.sequence, event);
+    }
+  }
+  return [...measurements.values()].flatMap(event => (event.rowMeasurements || [])
+    .filter(row => !row.skipped && Math.abs(row.measuredHeight - row.modeledHeight) >= 1)
+    .map(row => ({
+      sectionKey: row.sectionKey,
+      blockIndex: row.blockIndex,
+      estimated: row.modeledHeight,
+      measured: row.measuredHeight,
+    })));
+}
+
+export function nativeScrollTallerRowsMet(stretches) {
+  return nativeScrollMisestimatedRowsMet(stretches).filter(row => row.measured > row.estimated);
+}
+
 export function nativeScrollStepsMatchCommand(signedStepDeltas, maximumForwardStep) {
   const maximum = Number(maximumForwardStep);
   return Array.isArray(signedStepDeltas)
@@ -1199,10 +1227,44 @@ export class GalleryRegressions {
   }
   title(row) { return row.locator('.album-track-table__title'); }
   number(row) { return row.locator('.album-track-table__number'); }
+  duration(row) { return row.locator('[data-cdt-column="duration"]'); }
   play(row) { return row.locator('.album-track-table__play'); }
   async selection() {
     // parity-check: allow-read-only-measurement-evaluate -- observe native user text selection
     return this.page.evaluate(()=>document.getSelection()?.toString() || '');
+  }
+  // Where the first and last characters of ``text`` are drawn inside ``scope``, on the text's middle line.
+  async textSpan(scope, text) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure drawn characters; the detached range selects nothing.
+    return scope.evaluate((element, wanted) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const start = node.data.indexOf(wanted);
+        if (start < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, start); range.setEnd(node, start + 1);
+        const first = range.getBoundingClientRect();
+        range.setStart(node, start + wanted.length - 1); range.setEnd(node, start + wanted.length);
+        const last = range.getBoundingClientRect();
+        return { x0: first.left + 1, x1: last.right - 0.5, y: (first.top + first.bottom) / 2 };
+      }
+      return null;
+    }, text);
+  }
+  // Where the text of a row's title cell ends: its title or its credit line, whichever is drawn further right. The
+  // credit line is a block as wide as the cell, so only the text itself is measured.
+  async titleTextRight(row) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the title's drawn text; the detached range selects nothing.
+    return this.title(row).evaluate((element) => {
+      const range = document.createRange();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let right = element.getBoundingClientRect().left;
+      while (walker.nextNode()) {
+        range.selectNodeContents(walker.currentNode);
+        right = Math.max(right, range.getBoundingClientRect().right);
+      }
+      return right;
+    });
   }
   async center(locator) { const box=await locator.boundingBox(); return box.x+box.width/2; }
 }

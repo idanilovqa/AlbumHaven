@@ -187,13 +187,16 @@ def test_scan_load_fetches_album_metadata_in_same_scoped_read(targeted):
     sql = normalized(persistence._load_file_entries_sql(targeted_albums=targeted))
     if targeted:
         assert "library.local_albums.metadata as album_metadata" in sql
+        # The named albums are this library's, and only this library's songs on them are read.
+        assert "where albums.library_id = ( select bootstrap_library.id from app.bootstrap_owners" in sql
+        assert "tracks.library_id = albums.library_id" in sql
     else:
         # Main's keyed full-rescan pages read album metadata only for albums
         # with an ordered selection, which is all the hydration needs.
         assert ("case when jsonb_typeof(library.local_albums.metadata) = 'object' and "
                 "library.local_albums.metadata ? 'selected_covers' then library.local_albums.metadata end "
                 "as album_metadata") in sql
-    assert "bootstrap_context.library_id = library.local_tracks.library_id" in sql
+        assert "bootstrap_context.library_id = library.local_tracks.library_id" in sql
     assert "library.local_albums.id = library.local_tracks.album_id" in sql
     assert "manual_version" not in sql
 

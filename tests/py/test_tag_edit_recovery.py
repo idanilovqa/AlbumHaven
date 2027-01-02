@@ -895,6 +895,27 @@ def test_a_failed_save_settles_its_prepared_intent_now_not_at_the_next_start(mon
     assert calls == (["intent-1"] if queued else [])
 
 
+def test_recovery_never_writes_the_rating_tag_a_save_journaled_before_ratings_moved_into_the_app():
+    from music_app.services.tag_edit_recovery import _normalized_changes
+
+    changes = _normalized_changes([{"path": "/music/a.mp3", "old_values": {"title": "A", "album_rating": "6"},
+                                    "requested_values": {"title": "B", "album_rating": "8"}}])
+
+    assert [(change["path"], change["old_values"], change["requested_values"]) for change in changes] == [
+        ("/music/a.mp3", {"title": "A"}, {"title": "B"})]
+
+
+def test_recovery_puts_back_the_other_tags_of_a_save_that_also_noted_the_files_rating():
+    from music_app.services.tag_edit_recovery import _normalized_changes
+
+    change, = _normalized_changes([{
+        "path": "/music/a.mp3", "old_values": {"title": "Shown", "album_rating": "6"},
+        "requested_values": {"title": "B", "album_rating": "8"},
+        "held_tags": {"title": ["A"], "albumrating": ["6"]}}])
+
+    assert (change["held_tags"], change["old_values"]) == ({"title": ["A"]}, {"title": "A"})
+
+
 def test_a_save_that_journaled_no_intent_queues_nothing(monkeypatch):
     from music_app.routes import api_wave_a_asgi_routes as routes
     from music_app.services import tag_edit_catch_up

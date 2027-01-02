@@ -153,9 +153,10 @@ for (const width of [900, 901, 1024, 1280]) {
     const geometry = await detail.evaluate((element) => ({ client: element.clientWidth, scroll: element.scrollWidth }));
     expect(geometry.scroll).toBeLessThanOrEqual(geometry.client + 1);
     const panels = page.locator('.appearance-album-page__panel');
-    await expect(panels).toHaveCount(3);
+    // Layout, Library sources, Covers and Transliteration (D2 row 21).
+    await expect(panels).toHaveCount(4);
     const detailBox = await detail.boundingBox();
-    for (let index = 0; index < 3; index += 1) {
+    for (let index = 0; index < 4; index += 1) {
       const [panelBox, controlsBox, previewBox] = await Promise.all([
         panels.nth(index), panels.nth(index).locator('.appearance-album-page__controls'), panels.nth(index).locator('.appearance-album-page__preview'),
       ].map(item => item.boundingBox()));
@@ -298,9 +299,9 @@ test('Album page on a phone stacks each group: switches first, the group live pr
   const geometry = await detail.evaluate(element => ({ client: element.clientWidth, scroll: element.scrollWidth }));
   expect(geometry.scroll).toBeLessThanOrEqual(geometry.client + 1);
   const panels = page.locator('.appearance-album-page__panel');
-  await expect(panels).toHaveCount(3);
+  await expect(panels).toHaveCount(4);
   let previousBottom = -Infinity;
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 4; index += 1) {
     const controls = panels.nth(index).locator('.appearance-album-page__controls');
     const preview = panels.nth(index).locator('.appearance-album-page__preview');
     await expect(preview).toBeVisible();

@@ -25,6 +25,7 @@ export class AlbumCard extends BasePage {
     this.visibleCoverPlaceholders = page.locator(`${this.cardSelector} ${this.coverPlaceholderWithinCardSelector}:visible`);
     this.visibleTitles = page.locator(`${this.cardSelector}:visible ${this.titleButtonSelector}`);
     this.contextMenu = page.locator('#album-card-context-menu');
+    this.contextMenuEntrySelector = 'button';
     this.contextEditTags = this.contextMenu.getByRole('button', {
       name: 'Edit Tags',
       exact: true,
@@ -46,6 +47,10 @@ export class AlbumCard extends BasePage {
 
   get versionPickerClose() {
     return this.versionPickerDialog.locator('#app-form-close');
+  }
+
+  cardByKey(key) {
+    return this.cards.and(this.page.locator(`[data-gallery-card-key=${JSON.stringify(key)}]`)).first();
   }
 
   contextMenuItem(label) {
@@ -251,9 +256,15 @@ export class AlbumCard extends BasePage {
   }
 
   cardsByArtistAndAlbum(artistName, albumName, options = {}) {
+    // A card beside another edition of its album shows the edition after the title ("Name (Deluxe)"): the
+    // album's name is then the title's name part.
+    // One selector list, not two locators joined by or(): inside `has`, a joined pair is quoted once more, and
+    // a name with an apostrophe ("Kill 'Em All") then no longer parses.
+    const title = this.page.locator(
+      `${this.titleButtonSelector}, ${this.titleButtonSelector} .gallery-card__title-name`);
     return this.sectionByArtistHeading(artistName)
       .locator(options.visible ? '.album-card:visible' : '.album-card').filter({
-      has: this.page.locator(this.titleButtonSelector).filter({ hasText: exactNormalizedText(albumName) }),
+      has: title.filter({ hasText: exactNormalizedText(albumName) }),
     });
   }
 

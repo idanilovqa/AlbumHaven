@@ -60,6 +60,7 @@ export class MobilePolishPage extends MobileLayoutPage {
     this.header = page.locator('.app-bar--library');
     this.brand = this.header.locator('.app-bar-brand');
     this.albumContextMenu = page.locator('#album-card-context-menu');
+    this.albumContextMenuItems = this.albumContextMenu.locator('.album-card-context-menu-item');
     this.selectionPreviewRow = page.locator('.selection-preview-example.is-navigation-selected');
     this.alertFamily = page.locator('[data-alert-family="signal"].appearance-alert-family-card');
     this.lightbox = page.locator('#image-lightbox');

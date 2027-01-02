@@ -1479,6 +1479,29 @@ test('scroll anchoring preserves fractional phase for an offscreen modeled relea
   assert.equal(containerEl.style.translate, '0 -0.25px');
 });
 
+test('an anchor out of reach at the gallery end leaves the gallery at its end, never shifted away from it', () => {
+  // A series returned to at its last albums: its rows were still shorter than their estimates, the anchor asked for
+  // more than the scroll range, and the whole gallery stayed shifted by the rest with its last row undrawn.
+  for (const [label, offsetTop, end] of [['past the end', -859.25, 5000], ['before the start', 6000, 0]]) {
+    const { context, scrollEl, containerEl } = createRuntimeContext();
+    const virtualGrid = vm.runInContext('virtualGrid', context);
+    const sectionOccurrenceKey = 'artist:all:Last Albums:0';
+    let scrollTop = 4800;
+    Object.defineProperties(scrollEl, {
+      scrollHeight: { configurable: true, get: () => 5000 + scrollEl.clientHeight },
+      scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = Math.max(0, Math.min(5000, Math.round(value))); } },
+    });
+    context.__albumTitleButtons = [context.createAlbumTitleButton(
+      'last-album', { top: 100, bottom: 500 }, sectionOccurrenceKey, 'Last Album', '2004')];
+
+    virtualGrid.restoreOwnedScrollAnchor({
+      ...virtualGrid.captureScrollAnchor(), offsetTop, albumKey: 'last-album', sectionOccurrenceKey });
+
+    assert.equal(scrollEl.scrollTop, end, label);
+    assert.equal(containerEl.style.translate || '', '', label);
+  }
+});
+
 test('ordinary wheel intent preserves accumulated visual phase', () => {
   const { context, scrollEl, containerEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);
@@ -1504,6 +1527,101 @@ function createSettleClockContext() {
   virtualGrid.scheduleMeasureRows = () => {};
   return { ...runtime, clock, frames, virtualGrid };
 }
+
+// The browser gives the cards their phone size before scripts hear of the narrower window: read then, the card at the
+// gallery's top is another album's.
+test('the place the gallery rested at outlives cards of another size, as the same share of the same card', () => {
+  const { context, scrollEl, virtualGrid } = createSettleClockContext();
+  const occurrence = 'artist:all:Anchor Artist:0';
+  const albums = [{ key: 'noted' }, { key: 'later' }];
+  virtualGrid.sectionByRenderedKey = new Map([[occurrence, { kind: 'artist', group: { albums } }]]);
+  const card = (key, top, bottom) => context.createAlbumTitleButton(key, { top, bottom, height: bottom - top }, occurrence, key, '2001');
+  virtualGrid.anchoredCard = place => context.__albumTitleButtons.find(button => button.albumKey === place?.albumKey) || null;
+  let reads = 0;
+  const capture = virtualGrid.captureScrollAnchor;
+  virtualGrid.captureScrollAnchor = function counted(...given) { reads += 1; return capture.apply(this, given); };
+  const settle = () => context.__scheduledBrowserTimeouts.findLast(timer => timer.delay === 96).callback();
+  const galleryTop = scrollEl.getBoundingClientRect().top;
+
+  scrollEl.scrollTop = 1500;
+  context.__albumTitleButtons = [card('noted', galleryTop - 180, galleryTop + 60), card('later', galleryTop + 80, galleryTop + 320)];
+  virtualGrid.onScroll();
+  assert.equal(virtualGrid.getRestingPlace(), null, 'a scrolling gallery has no place yet');
+  settle();
+  assert.equal(reads, 1, 'one read for one scroll');
+  assert.equal(virtualGrid.getRestingPlace().albumKey, 'noted');
+
+  // Phone-sized cards: "noted" is above the gallery's top, "later" stands there.
+  context.__albumTitleButtons = [card('noted', galleryTop - 300, galleryTop - 200), card('later', galleryTop - 40, galleryTop + 60)];
+  assert.equal(capture.call(virtualGrid).albumKey, 'later');
+  const place = virtualGrid.getRestingPlace();
+  assert.equal(place.albumKey, 'noted');
+  virtualGrid.restoreScrollAnchor(place);
+  // Three quarters of the card were above the top, and are again: 75 of its 100 px.
+  assert.equal(scrollEl.scrollTop, 1500 - 300 + 75);
+
+  // The scroll that restoring caused is the app's own: the place is kept, and not read again.
+  context.__albumTitleButtons = [card('noted', galleryTop - 75, galleryTop + 25), card('later', galleryTop + 65, galleryTop + 165)];
+  const ownScroll = () => {
+    virtualGrid._pendingStabilizationScroll = { generation: virtualGrid._stabilizeGeneration, scrollTop: scrollEl.scrollTop, scrollLeft: Number(scrollEl.scrollLeft || 0) };
+    virtualGrid.onScroll();
+    settle();
+  };
+  reads = 0;
+  ownScroll();
+  assert.equal(virtualGrid.getRestingPlace(), place);
+  assert.equal(reads, 0);
+
+  // The app brings the gallery to another album without a scroll of the user's: that is the place now.
+  scrollEl.scrollTop = 1500;
+  context.__albumTitleButtons = [card('noted', galleryTop - 300, galleryTop - 200), card('later', galleryTop - 40, galleryTop + 60)];
+  ownScroll();
+  assert.equal(virtualGrid.getRestingPlace().albumKey, 'later');
+  assert.equal(reads, 1);
+
+  // An album that has left its section is no place to go back to.
+  albums.pop();
+  assert.equal(virtualGrid.getRestingPlace(), null);
+  albums.push({ key: 'later' });
+  assert.equal(virtualGrid.getRestingPlace().albumKey, 'later');
+
+  // The next scroll makes a place of its own.
+  virtualGrid._pendingStabilizationScroll = null;
+  virtualGrid.onScroll();
+  assert.equal(virtualGrid.getRestingPlace(), null);
+});
+
+test('a gallery the app brings to an artist rests there, and a new view leaves the place behind', () => {
+  const { context, scrollEl, virtualGrid } = createSettleClockContext();
+  const groups = ['First', 'Second', 'Third'].map(artist => ({ artist, albums: Array.from({ length: 30 }, (_, index) => ({ key: `${artist}-${index}`, name: `${artist} ${index}` })) }));
+  virtualGrid.setGroups([], [], groups, { showArtistSectionHeaders: true });
+  assert.equal(virtualGrid.scrollToArtist('Second'), true);
+  assert.ok(scrollEl.scrollTop > 0);
+  assert.equal(virtualGrid.isPendingStabilizationScroll(), false, 'read like a scroll of the user\'s');
+  virtualGrid.captureScrollAnchor = () => ({ albumKey: 'Second-0', offsetTop: 0, sectionOccurrenceKey: virtualGrid.sections[1].renderedKey || [...virtualGrid.sectionByRenderedKey.keys()][1] });
+  virtualGrid.onScroll();
+  context.__scheduledBrowserTimeouts.findLast(timer => timer.delay === 96).callback();
+  assert.equal(virtualGrid.getRestingPlace()?.albumKey, 'Second-0');
+  virtualGrid.setGroups([], [], groups.slice(2), { showArtistSectionHeaders: true });
+  assert.equal(virtualGrid.getRestingPlace(), null);
+});
+
+test('a change between the wide and the phone layout draws the gallery at the place it rested at', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'mobile-navigation.js'), 'utf8');
+  const body = source.match(/const applyLayoutProfileChange = (\(\) => \{[\s\S]*?\r?\n  \});/)[1];
+  for (const place of [{ albumKey: 'noted' }, null]) {
+    const drawn = [];
+    const nothing = () => {};
+    const change = vm.runInNewContext(`(${body})`, {
+      window: {}, state: {}, syncLayout: nothing, syncMobileHome: nothing, restorePlayerAppearance: nothing, updatePlayerUi: nothing,
+      virtualGrid: { recalculate: nothing, getRestingPlace: () => place }, renderArtistGroups: options => drawn.push(options),
+    });
+    change();
+    assert.equal(drawn.length, 1);
+    assert.equal(drawn[0].preserveScroll, true);
+    assert.equal(drawn[0].semanticScrollAnchor, place || undefined);
+  }
+});
 
 test('a settle timer delayed by a blocked main thread settles on the next frame', () => {
   const { context, clock, frames, virtualGrid } = createSettleClockContext();
@@ -1911,6 +2029,20 @@ test('setGroups renders the immediate virtual window from the explicit preserved
     [{ scrollLeft: 11, scrollTop: 9040 }],
     'the synchronous optimistic render must use the interaction-boundary coordinate, not a stale modal-era window',
   );
+});
+
+test('a row whose genres arrive later is measured again: they can give it a genre line', () => {
+  const { context } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const album = { album_artist: 'Example Artist', key: 'example-1', name: 'Example Album', tracks: [] };
+  const keyOf = (...genres) => virtualGrid.getBlockMeasureKey({ kind: 'row', albums: [{ ...album, musicbrainz_genres: genres }] });
+  assert.equal(keyOf(), virtualGrid.getBlockMeasureKey({ kind: 'row', albums: [album] }));
+  assert.equal(keyOf('folk', 'idm'), keyOf('folk', 'house'), 'the same first genre and number');
+  assert.equal(new Set([keyOf(), keyOf('folk'), keyOf('folk', 'idm'), keyOf('idm', 'folk')]).size, 4);
+  album.album_preference = { rating: 9 };
+  const rated = keyOf('folk');
+  album.album_preference = null;
+  assert.notEqual(rated, keyOf('folk'), 'a rating takes part of a phone card\'s genre line');
 });
 
 test('setGroups carries forward unchanged row measurements across optimistic regrouping', () => {
@@ -4648,7 +4780,7 @@ test('switching Cards to No info invalidates mounted card markup without replaci
   const cardsMarkup = containerEl.innerHTML;
   const cardsRenderKey = context.getAlbumCardRenderKey(album, { displayMode: 'cards' });
   assert.match(cardsMarkup, /data-gallery-display="cards"/);
-  assert.match(cardsMarkup, /class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Broadcast<\/span><\/span><span class="gallery-card__year">· 2005<\/span><\/div>/);
+  assert.match(cardsMarkup, /class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>Broadcast<\/span><\/span><span class="gallery-card__year">· 2005<\/span><\/div>/);
   assert.doesNotMatch(cardsMarkup, /class="album-year"/);
 
   context.state.gallery.mainState = context.reduceGalleryMainState(
@@ -5508,6 +5640,9 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
   const enqueueCountBeforeActivation = context.galleryCoverSchedulerEnqueues.length;
   const retainedRoot = {
     querySelectorAll(selector) {
+      // The rendered window also fits its new genre lists and its cards' editions; this root has neither.
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-fit])' || selector.startsWith('.gallery-card__genre ')) return [];
+      if (selector === '.album-card[data-gallery-display="cards"] .gallery-card-info--edition .album-title-button') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return inFlightImage.getAttribute('data-gallery-cover-src') ? [inFlightImage] : [];
     },
@@ -6228,11 +6363,11 @@ test('missing album card renders an accessible bottom-right small alert', () => 
   const coverMarkup = markup.slice(coverStart, coverEnd);
   assert.match(coverMarkup, /class="small-alert small-alert--error"/);
   assert.match(coverMarkup, /class="small-alert__icon"/);
-  assert.match(coverMarkup, /class="small-alert__text">Album not found<\/span>/);
+  assert.match(coverMarkup, /class="small-alert__text">Files missing<\/span>/);
   assert.match(coverMarkup, /class="album-artbox__missing-mark"/);
   assert.doesNotMatch(coverMarkup, /No cover art/);
-  assert.match(markup, /aria-label="Open SMPTe - The Roine Stolt Mixes tracklist\. Album not found"/);
-  assert.match(coverMarkup, /role="status" aria-label="Album not found"/);
+  assert.match(markup, /aria-label="Open SMPTe - The Roine Stolt Mixes tracklist\. Files missing"/);
+  assert.match(coverMarkup, /role="status" aria-label="Files missing"/);
   assert.doesNotMatch(coverMarkup, /role="status" tabindex=/);
 });
 
@@ -6256,7 +6391,7 @@ test('present album without cover art uses the crossed-disc placeholder without 
   assert.match(coverMarkup, /album-artbox__missing-slash/);
   assert.doesNotMatch(coverMarkup, /No cover art/);
   assert.doesNotMatch(coverMarkup, /small-alert/);
-  assert.doesNotMatch(markup, /Album not found/);
+  assert.doesNotMatch(markup, /Files missing/);
 });
 
 test('missing album inventory state invalidates a retained gallery card', () => {
@@ -6514,7 +6649,7 @@ function assertArtistProblemHeader(markup) {
     'the shared alert must follow the existing info action and move only the separator line');
   assert.match(markup, /data-open-musicbrainz-artist-problem="artist-problem-19"/);
   assert.match(markup, /MBID: Multiple matches/);
-  assert.doesNotMatch(markup, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
+  assert.doesNotMatch(markup, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
 }
 
 test('virtual and fallback artist-header paths render the same exact active identity problem', () => {
@@ -6723,6 +6858,8 @@ test('gallery cover activation schedules visible images before overscan images',
 
   virtualGrid.activateGalleryCoverImages({
     querySelectorAll(selector) {
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-fit])' || selector.startsWith('.gallery-card__genre ')) return [];
+      if (selector === '.album-card[data-gallery-display="cards"] .gallery-card-info--edition .album-title-button') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return images;
     },
@@ -6759,7 +6896,7 @@ test('gallery cover activation shows a cover the startup preview decoded and sti
   const preview = image('preview');
   const other = image('other');
 
-  virtualGrid.activateGalleryCoverImages({ querySelectorAll: () => [preview, other] });
+  virtualGrid.activateGalleryCoverImages({ querySelectorAll: (selector) => (selector.startsWith('img') ? [preview, other] : []) });
 
   assert.equal(preview.getAttribute('src'), 'http://127.0.0.1/cover/preview');
   assert.equal(preview.getAttribute('data-gallery-cover-src') || null, null);
@@ -9204,4 +9341,29 @@ test('a resize at the top of the gallery renders its new layout once, and furthe
     'render',
     'stabilize:visible-release',
   ]);
+});
+
+test('gallery cards name an edition only beside another edition of the album, and two editions stay two cards', () => {
+  const { context } = createRuntimeContext();
+  const plain = { key: 'example band::quiet harbour::1994', name: 'Quiet Harbour', album_artist: 'Example Band', year: 1994 };
+  const tagged = { ...plain, key: 'example band::quiet harbour::1994::deluxe edition', edition: 'Deluxe Edition' };
+  const corrected = { ...plain, key: 'example band::quiet harbour (2011 remaster)::1994', name: 'Quiet Harbour (2011 Remaster)',
+    display_title: 'Quiet Harbour', display_edition: '2011 Remaster' };
+  const cards = [plain, tagged, corrected].map((album) => context.albumCardHtml(album));
+  const shown = (html) => html.replace(/<[^>]*>/g, ' ');
+  for (const card of cards) {
+    assert.match(shown(card), /Quiet Harbour/);
+    assert.doesNotMatch(shown(card), /Deluxe|Remaster/);
+  }
+  const identities = cards.map((card) => /data-gallery-card-key="([^"]+)"/.exec(card)[1]);
+  assert.equal(new Set(identities).size, 3, 'each edition keeps a card of its own');
+  // The library holds another edition: the card names its own, dimmed after the title, and its open control says it.
+  for (const displayMode of ['cards', 'list']) {
+    const beside = context.albumCardHtml({ ...corrected, card_edition: '2011 Remaster' }, { displayMode });
+    assert.match(beside, /<span class="gallery-card__title-name">Quiet Harbour<\/span> <span class="gallery-artist-romanized gallery-card__edition">\(2011 Remaster\)<\/span>/);
+    assert.match(beside, /aria-label="Quiet Harbour \(2011 Remaster\)"/);
+  }
+  const named = context.albumCardHtml({ ...corrected, display_title: '', card_edition: '2011 Remaster' });
+  assert.doesNotMatch(named, /gallery-card__edition/, 'a title that still names it says it once');
+  assert.notEqual(context.getAlbumCardRenderKey(corrected), context.getAlbumCardRenderKey({ ...corrected, card_edition: '2011 Remaster' }));
 });

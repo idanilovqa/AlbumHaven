@@ -210,3 +210,13 @@ def test_the_watchers_name_reaches_the_statement(leases, monkeypatch):
         host.build()
     host.targeted_executor.shutdown(wait=False)
     assert _asked_by(leases) == "/* media-write-grant */ /* watcher, up to 1024 keys asked */"
+
+
+def test_a_file_changed_without_its_size_or_time_is_opened_when_it_is_read_again(song):
+    path, _identities = song
+    held, lease = _held(path, (7, 100))
+    held.queue_reconcile = lambda asked: lease.executed.append(("asked", asked))
+    held.read_again(path, by_its_tags=True)
+    [(sql, params), asked] = lease.executed
+    assert "'{scan_cache,file_entry,mtime}', '0'" in sql and params == {"path": path}
+    assert asked == ("asked", path), "once its stored time matches no file"

@@ -692,3 +692,83 @@ def test_live_library_wide_loose_tracks_on_view_data_read_one_keyset_page_at_any
             registry=registry, run=lambda size, name=name: OperationCounts(
                 scanned_rows=results[size][name].scanned_rows, unmeasured_reads=results[size][name].unmeasured_reads),
         )
+
+
+# ---- A MusicBrainz series' gallery (0943) -----------------------------------------------------------------------
+
+# Both series fill two pages of 200 albums (series_tree_projection.PAGE_SIZE).
+SERIES_SMALL, SERIES_LARGE = 400, 1600
+# A page of 200 albums: each with its place, its stored card, its artist and the reader's own overlays.
+SERIES_PAGE_SCANNED_ROWS = 4000
+# Planner choice between two indexes of one small table; never a row per album of the series.
+SERIES_GROWTH = 20
+WHOLE_SERIES = "00000000-0000-4000-8000-00000000a002"
+
+
+def _series_of_every_album(app) -> None:
+    """Every album of the published library in one series, each by a release group of its own."""
+    from datetime import datetime, timezone
+
+    from music_app.services import series_tree_projection
+
+    with isolatedPostgres._connect(app.state.published["setup_url"]) as connection:
+        params = {"series": WHOLE_SERIES, "library": connection.execute(
+            "select id from library.libraries where name = 'Local Library'").fetchone()["id"]}
+        connection.execute("insert into integration.musicbrainz_series (mbid, name, series_type, refreshed_at)"
+                           " values (%(series)s, 'Every Album', 'Release group series', now())", params)
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
+            " select md5(album_key)::uuid, title, (1970 + id %% 40)::text, now()"
+            " from library.local_albums where library_id = %(library)s", params)
+        connection.execute(
+            "insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid, ordering_key)"
+            " select md5(album_key)::uuid, %(series)s, id from library.local_albums where library_id = %(library)s", params)
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " decision_source, matcher_version, observed_at) select library_id, album_key, 'release_group',"
+            " md5(album_key)::uuid, 'automatic', 2, now() from library.local_albums where library_id = %(library)s",
+            params)
+    with isolatedPostgres._connect(app.state.published["runtime_url"]) as connection:
+        while series_tree_projection.backfill_batch(connection, observed_at=datetime.now(timezone.utc)) is not None:
+            pass
+        while series_tree_projection.drain(connection):
+            pass
+    isolatedPostgres.settle_maintenance(app.state.published["setup_url"])
+
+
+def test_live_a_series_opens_by_the_page_at_any_size(published_library, monkeypatch):
+    """A page of a series reads its albums' stored cards, by the published gallery's own scope: no song and no file,
+    and the count without its albums."""
+    from music_app.services import library_browse_postgres as browse
+
+    def no_songs():
+        raise AssertionError("an album of the page was built from its songs")
+
+    def measured(app):
+        _series_of_every_album(app)
+        monkeypatch.setattr(browse, "_series_page_rows_sql", no_songs)
+        view = {"surface": "albums", "series": WHOLE_SERIES}
+        shown = {}
+
+        def check(_app, body):
+            shown.update(_json(body))
+            assert len(shown["artist_groups"][0]["albums"]) == 200
+            assert shown["album_count"] == app.state.published["albums"]
+            assert all(album["track_count_preview"] == 1 for album in shown["artist_groups"][0]["albums"])
+
+        results = {"series, first page": measure(monkeypatch, app, "/view-data", view, check=check)}
+        cursor = shown["gallery_page"]["next_cursor"]
+        results["series, later page"] = measure(
+            monkeypatch, app, "/view-data", {**view, "gallery_cursor": cursor}, check=check)
+        for name, counts in results.items():
+            print(f"{name} at {app.state.published['albums']} albums: scanned_rows={counts.scanned_rows} "
+                  f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
+        return results
+
+    results = {size: measured(published_library(size)) for size in (SERIES_SMALL, SERIES_LARGE)}
+    for name in results[SERIES_SMALL]:
+        budgets, growth = {"scanned_rows": SERIES_PAGE_SCANNED_ROWS}, ("scanned_rows", SERIES_GROWTH)
+        registry = _focused(name, budgets, growth, SERIES_SMALL)
+        registry["interactions"][0]["cardinalities"]["production"] = SERIES_LARGE
+        measure_scale_pair(interaction_id=name, small=SERIES_SMALL, large=SERIES_LARGE, budgets=budgets, growth=growth,
+                           registry=registry, run=lambda size, name=name: results[size][name])

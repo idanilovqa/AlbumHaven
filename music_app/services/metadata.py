@@ -1,18 +1,20 @@
 from __future__ import annotations
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Set as AbstractSet
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+import os
+from typing import TYPE_CHECKING
 import re
+import time
 try:
-    from mutagen import File as MutagenFile
+    from mutagen import File as MutagenFile, MutagenError
 except ImportError:
     MutagenFile = None
 try:
-    from mutagen.id3 import TXXX, Encoding
+    from mutagen.id3 import ID3, TXXX, Encoding
 except ImportError:
-    TXXX = None
-    Encoding = None
+    ID3 = TXXX = Encoding = None
 try:
     from mutagen.easyid3 import EasyID3
 except ImportError:
@@ -26,6 +28,9 @@ from music_app.services.opened_tags import take_opened_tags
 from music_app.services.storage_devices import file_identity
 from music_app.services.artist_credits import track_artist_credit_members
 from music_app.services.music_identity_matching import same_artist_credit_spelling
+
+if TYPE_CHECKING:
+    from music_app.services.cue_program import CueProgram
 
 
 def preload_tag_formats() -> None:
@@ -309,7 +314,65 @@ def _full_tag_aliases(tags: dict[str, object]) -> dict[str, object]:
     return aliases
 
 
+# A codec's name by the first of mutagen's mime types for the file that names one; any other is its extension.
+_CODEC_NAMES = {
+    "audio/mpeg": "MP3",
+    "audio/mp3": "MP3",
+    "audio/flac": "FLAC",
+    "audio/x-wavpack": "WavPack",
+    "audio/x-tta": "TTA",
+    "audio/ape": "APE",
+    "audio/ogg; codecs=opus": "Opus",
+    "audio/dsf": "DSD",
+}
+_AVERAGE_BITRATE_CODECS = frozenset({"WavPack", "TTA", "APE", "Opus"})
+
+
+# Why no audio was found in a file that opened and holds bytes (``audio_read_problem`` of its entry). Tag keys are
+# lower case, so no tag can carry this one.
+_READ_PROBLEM = "AUDIO_READ_PROBLEM"
+# Whose errors are about a tag, met before the audio was looked at. By module: an APE stream's own error is a
+# subclass of its tag's.
+_TAG_ERROR_MODULES = ("mutagen.apev2", "mutagen.id3")
+
+
+# The watcher's pause between the two looks that must agree before it reads a file.
+_SETTLED_AFTER_SECONDS = 0.1
+
+
+def _audio_read_problem(handle, opened: os.stat_result, error: Exception | None) -> dict[str, object] | None:
+    """What a failed read says about the file; None when it says nothing: an empty file, a tag no reader
+    understands before audio nobody looked at, a drive or share that went away during the read, or a file still
+    being written, whose size or time has moved since ``opened`` (its next change has it read again)."""
+    if error is not None:
+        cause: BaseException | None = error
+        while cause is not None:
+            if isinstance(cause, OSError) or any(isinstance(item, OSError) for item in cause.args):
+                return None
+            cause = cause.__cause__ or cause.__context__
+        if not isinstance(error, MutagenError) or type(error).__module__.startswith(_TAG_ERROR_MODULES):
+            return None
+    try:
+        # The drive still answers: a read that failed with it proves nothing.
+        if opened.st_size == 0:
+            return None
+        handle.seek(0)
+        if not handle.read(1):
+            return None
+        # Asked of the open file, after the pause a writer needs to show itself: the entry's reader looks at the
+        # path before the read, and a second look at the path is one more than a scan or the watcher may take.
+        time.sleep(_SETTLED_AFTER_SECONDS)
+        settled = os.fstat(handle.fileno())
+    except (OSError, ValueError):
+        return None
+    if (opened.st_size, opened.st_mtime_ns) != (settled.st_size, settled.st_mtime_ns):
+        return None
+    return {"cause": type(error).__name__ if error is not None else "UnknownFormat"}
+
+
 def read_tags(path: Path) -> dict[str, object]:
+    if path.suffix.casefold() == ".mdf":
+        return _cd_image_tags(path)
     if MutagenFile is None:
         return read_apev2_tags(path)
     from music_app.services.art_free_tag_reader import art_free_view
@@ -321,16 +384,21 @@ def read_tags(path: Path) -> dict[str, object]:
     except OSError:
         handle = None
     view = None
+    opened = None
+    read_problem = None
     try:
         data: dict[str, object] = {}
         if handle is None:
             source = path  # mutagen reports the unreadable file as it always has
         else:
+            opened = os.fstat(handle.fileno())
             view = art_free_view(handle, path)
             if view is None:
                 handle.seek(0)
             source = view if view is not None else handle
         audio_full = MutagenFile(source)
+        if audio_full is None and opened is not None:
+            read_problem = _audio_read_problem(handle, opened, None)
         if audio_full is not None and getattr(audio_full, "tags", None):
             for key, value in audio_full.tags.items():
                 data[str(key).lower()] = value
@@ -340,30 +408,54 @@ def read_tags(path: Path) -> dict[str, object]:
         if info and getattr(info, "length", None):
             data["duration_seconds"] = int(info.length)
         if info:
-            mime = next(iter(getattr(audio_full, "mime", ()) or ()), "")
-            data["codec"] = {
-                "audio/mpeg": "MP3",
-                "audio/mp3": "MP3",
-                "audio/flac": "FLAC",
-                "audio/x-wavpack": "WavPack",
-                "audio/x-tta": "TTA",
-            }.get(mime, path.suffix.lstrip(".").upper() or None)
+            data["codec"] = next(
+                (_CODEC_NAMES[mime] for mime in getattr(audio_full, "mime", ()) or () if mime in _CODEC_NAMES),
+                path.suffix.lstrip(".").upper() or None)
             data["bitrate"] = getattr(info, "bitrate", None)
-            if mime in ("audio/x-wavpack", "audio/x-tta") and info.length:
+            if data["codec"] in _AVERAGE_BITRATE_CODECS and info.length:
                 # Mutagen reads no bitrate for these; theirs is the file's average.
                 data["bitrate"] = round(path.stat().st_size * 8 / info.length)
             data["sample_rate"] = getattr(info, "sample_rate", None)
             data["bit_depth"] = getattr(info, "bits_per_sample", None)
+        if data.get("duration_seconds") == 0 and opened is not None:
+            # Under a second of sound: stored as length 0, which the Edits Queue lists as a broken file too.
+            read_problem = _audio_read_problem(handle, opened, None)
+            if read_problem is not None:
+                read_problem["cause"] = "UnderOneSecond"
         for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
-        return data
-    except Exception:
-        return _apev2_tags(handle, path)
+    except Exception as error:
+        data = _apev2_tags(handle, path)
+        if opened is not None:
+            read_problem = _audio_read_problem(handle, opened, error)
     finally:
         if view is not None:
             view.close()  # non-owning: the handle stays open until the line below
         if handle is not None:
             handle.close()
+    if "duration_seconds" not in data and path.suffix.casefold() == ".wv":
+        data.update(_wavpack_stream(path))
+    if read_problem is not None and not data.get("duration_seconds"):
+        data[_READ_PROBLEM] = {**read_problem, "tags_read": bool(data)}
+    return data
+
+
+def audio_read_problem_of(path: Path) -> dict[str, object] | None:
+    """Why no audio can be read from a file, as a scan records it; None when there is nothing to say. Raises
+    ``OSError`` when the file cannot be reached, before or after the read."""
+    with path.open("rb") as handle:
+        handle.read(1)
+    problem = read_tags(path).get(_READ_PROBLEM)
+    path.stat()
+    return problem
+
+
+def _wavpack_stream(path: Path) -> dict[str, object]:
+    """The duration and codec of a WavPack file mutagen gave no length (its stream inside a disc image)."""
+    from music_app.services.playback_own_lossless import wavpack_length_seconds
+
+    length = wavpack_length_seconds(path)
+    return {"duration_seconds": int(length), "codec": "WavPack"} if length else {}
 
 
 def _apev2_tags(handle, path: Path) -> dict[str, object]:
@@ -668,7 +760,6 @@ EASY_TAG_NAMES = {
     "year": "date",
     "track_number": "tracknumber",
     "edition": "albumedition",
-    "album_rating": "albumrating",
     "disc_subtitle": "discsubtitle",
     "album_type": "musicbrainz_albumtype",
     "label": "organization",
@@ -680,11 +771,13 @@ EASY_TAG_NAMES = {
     "disc_number": "discnumber",
     "total_discs": "discnumber",
 }
+# The Edit Tags window shows a rating the file holds; no save writes one.
+_READABLE_TAG_NAMES = {**EASY_TAG_NAMES, "album_rating": "albumrating"}
 
 
 def editable_tag_value(tags: Mapping[str, object], field: str) -> str:
     """One field as Edit Tags compares it: the first value, and of a disc tag only the field's own part."""
-    values = tags.get(EASY_TAG_NAMES[field], [])
+    values = tags.get(_READABLE_TAG_NAMES[field], [])
     text = str(values[0]).strip() if values else ""
     if field not in ("disc_number", "total_discs"):
         return text
@@ -700,12 +793,26 @@ def requested_disc_number(existing: str, repairs: Mapping[str, str]) -> str:
     return f"{disc}/{total}" if total else disc
 
 
-def open_tag_file(path: Path, *, easy: bool):
-    """The file's tags as Edit Tags writes them: mutagen's, or its APEv2 tag under the same easy names."""
-    from music_app.services.apev2_tag_file import ApeTagFile, is_apev2_tagged
+def name_m4a_edition() -> None:
+    """Give an M4A's "Album Edition" the easy name an MP3's has. Called before a file is opened with easy names, not
+    on import: the format modules load with the first file or the start-up warm-up (preload_tag_formats)."""
+    from mutagen.easymp4 import EasyMP4Tags
 
+    EasyMP4Tags.RegisterFreeformKey("albumedition", "Album Edition")
+
+
+def open_tag_file(path: Path, *, easy: bool):
+    """The file's tags as Edit Tags writes them: mutagen's, its APEv2 tag under the same easy names, or a DSF
+    file's ID3 chunk under them."""
+    from music_app.services.apev2_tag_file import ApeTagFile, is_apev2_tagged
+    from music_app.services.dsf_tag_file import DSF, EasyDsf
+
+    if easy:
+        name_m4a_edition()
     audio = MutagenFile(path, easy=easy)
-    return ApeTagFile(path) if is_apev2_tagged(audio) else audio
+    if is_apev2_tagged(audio):
+        return ApeTagFile(path)
+    return EasyDsf(audio) if easy and isinstance(audio, DSF) else audio
 
 
 def open_written_tags(path: Path, as_written: Callable[[object], bool]):
@@ -730,11 +837,14 @@ class TagVerificationError(RuntimeError):
 
 
 def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[bool, list[str]]:
+    # Ratings live only in the app (edit_tags_album_rating): no save, repair or retry writes a rating tag.
+    if "album_rating" in (repairs or {}):
+        raise ValueError("A rating is never written into a file; it is kept in the app.")
     if MutagenFile is None or not repairs:
         return False, []
 
     with file_write_step("open_tags"):
-        audio = take_opened_tags(path)
+        audio, found = take_opened_tags(path)
         if audio is None:
             audio = open_tag_file(path, easy=True)
     if audio is None:
@@ -795,7 +905,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     if standard_fields_changed:
         try:
             with file_write_step("save"):
-                clear_read_only_flag(path)
+                clear_read_only_flag(path, found)
                 audio.save()
         except Exception as exc:
             raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
@@ -844,7 +954,8 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                         tags = getattr(audio_full, "tags", None)
                 exception_changed = False
                 if tags is not None:
-                    if TXXX is not None and tags.__class__.__module__.startswith("mutagen.id3"):
+                    # Any ID3 tag (an MP3's, or the one a DSF or WAV file holds in a chunk) takes a TXXX frame.
+                    if TXXX is not None and isinstance(tags, ID3):
                         existing = tags.getall("TXXX:AlbumHavenException") if hasattr(tags, "getall") else []
                         existing_value = ""
                         if existing:
@@ -890,7 +1001,7 @@ def read_editable_tag_values(path: Path, fields: set[str]) -> dict[str, str]:
     if MutagenFile is None:
         raise RuntimeError("Mutagen is required to read editable tags.")
     requested_fields = {str(field) for field in fields}
-    unsupported = requested_fields.difference(EASY_TAG_NAMES)
+    unsupported = requested_fields.difference(_READABLE_TAG_NAMES)
     if unsupported:
         raise ValueError(
             "Unsupported editable physical fields: " + ", ".join(sorted(unsupported))
@@ -950,12 +1061,39 @@ def known_cue_sheets(sheets_by_folder: Mapping[str, tuple[Path, ...]]) -> Iterat
         _KNOWN_CUE_SHEETS.reset(token)
 
 
-def cue_album_tags(path: Path) -> dict[str, list[str]]:
-    """Album tags a CUE sheet in the same folder gives the audio file it plays.
+def folder_image(sheet_folder: Path, file_refs: tuple[str, ...], audio_extensions: AbstractSet[str]) -> Path | None:
+    """The folder's only audio file, when a one-file CUE sheet's FILE line names no file in its folder; else None."""
+    if len(file_refs) != 1 or (sheet_folder / Path(file_refs[0].replace("\\", "/")).name).is_file():
+        return None
+    try:
+        found = [item for item in sheet_folder.iterdir()
+                 if item.suffix.casefold() in audio_extensions and item.is_file()]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
 
-    Image rips (one FLAC/APE/WAV per disc) usually carry the artist, album, date and genre only
-    in the .cue, not in the audio file. Returns {} when no CUE sheet here names this file.
-    """
+
+def sheet_image(sheet_folder: Path, program: "CueProgram", audio_extensions: AbstractSet[str]) -> Path | None:
+    """The audio file a one-file CUE sheet plays when its FILE line names no file in its folder (the image was
+    renamed after the sheet was written): the folder's only audio file, when the sheet can be that file's
+    (``cue_sheet_fit``, by the file's own tags). A CUE sheet always wins over its image, so such a sheet still gives
+    the image its tracks; with no audio file or several, or beside another album's file, it plays nothing."""
+    from music_app.services.cue_sheet_fit import sheet_fits
+
+    image = folder_image(sheet_folder, program.files, audio_extensions)
+    if image is None:
+        return None
+    tags = read_tags(image)
+    names = [first_tag(tags, ["album", "talb"]), first_tag(tags, _ARTIST_TAG_KEYS), first_tag(tags, ["artist", "tpe1"])]
+    return image if sheet_fits(program, image, tagged_names=names, seconds=safe_int(tags.get("duration_seconds"))) else None
+
+
+def external_sheet_playing(path: Path):
+    """The external CUE sheet in ``path``'s folder that plays it, with its parsed program, or None: the one place
+    that decides "this sheet belongs to this image". A sheet plays the file its FILE line names, or the folder's
+    one audio file when that line names no file there and the sheet fits it (``sheet_image``). Sheets are read in
+    name order, at most ``_CUE_SHEETS_PER_FOLDER`` of them and each within ``_CUE_SHEET_BYTE_LIMIT``."""
+    from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
     from music_app.services.cue_program import decode_cue_text, parse_cue_program
 
     listed = (_KNOWN_CUE_SHEETS.get() or {}).get(str(path.parent))
@@ -967,7 +1105,7 @@ def cue_album_tags(path: Path) -> dict[str, list[str]]:
             key=lambda item: item.name.casefold(),
         )[:_CUE_SHEETS_PER_FOLDER]
     except OSError:
-        return {}
+        return None
     for sheet in sheets:
         try:
             if sheet.stat().st_size > _CUE_SHEET_BYTE_LIMIT:
@@ -975,29 +1113,40 @@ def cue_album_tags(path: Path) -> dict[str, list[str]]:
             program = parse_cue_program(decode_cue_text(sheet.read_bytes()), source_name=sheet.name)
         except OSError:
             continue
-        plays_file = any(
+        if any(
             Path(str(reference).replace("\\", "/")).name.casefold() == path.name.casefold()
             for reference in program.files
-        )
-        if not plays_file:
-            continue
-        remarks = {
-            str(item[1]).casefold(): " ".join(str(part) for part in item[2:]).strip()
-            for item in program.provenance
-            if len(item) >= 3 and item[0] == "REM"
-        }
-        tags: dict[str, list[str]] = {}
-        if program.album_title:
-            tags["album"] = [program.album_title]
-        if program.performer:
-            tags["albumartist"] = [program.performer]
-            tags["artist"] = [program.performer]
-        if remarks.get("date"):
-            tags["date"] = [remarks["date"]]
-        if remarks.get("genre"):
-            tags["genre"] = [remarks["genre"]]
-        return tags
-    return {}
+        ) or sheet_image(sheet.parent, program, {*LIBRARY_AUDIO_EXTENSIONS, path.suffix.casefold()}) == path:
+            return sheet, program
+    return None
+
+
+def cue_album_tags(path: Path) -> dict[str, list[str]]:
+    """Album tags a CUE sheet in the same folder gives the audio file it plays.
+
+    Image rips (one FLAC/APE/WAV per disc) usually carry the artist, album, date and genre only
+    in the .cue, not in the audio file. Returns {} when no CUE sheet here plays this file (``external_sheet_playing``).
+    """
+    found = external_sheet_playing(path)
+    if found is None:
+        return {}
+    _sheet, program = found
+    remarks = {
+        str(item[1]).casefold(): " ".join(str(part) for part in item[2:]).strip()
+        for item in program.provenance
+        if len(item) >= 3 and item[0] == "REM"
+    }
+    tags: dict[str, list[str]] = {}
+    if program.album_title:
+        tags["album"] = [program.album_title]
+    if program.performer:
+        tags["albumartist"] = [program.performer]
+        tags["artist"] = [program.performer]
+    if remarks.get("date"):
+        tags["date"] = [remarks["date"]]
+    if remarks.get("genre"):
+        tags["genre"] = [remarks["genre"]]
+    return tags
 
 
 # The entry fields a CUE sheet can give an image file (`_with_cue_album_tags`).
@@ -1019,6 +1168,53 @@ def with_cue_album_fields(stored: dict[str, object], fresh: Mapping[str, object]
     return {**stored, **{field: fresh.get(field) for field in _CUE_ALBUM_ENTRY_FIELDS}}
 
 
+# An image's album is the album the folder's tagged audio names (the copy the image is of); these few files
+# are read for it, in name order.
+_IMAGE_FOLDER_TAG_PROBES = 3
+_IMAGE_FOLDER_TAGS = (("album", ["album", "talb"]), ("albumartist", _ARTIST_TAG_KEYS),
+                      ("artist", ["artist", "tpe1"]), ("date", ["date", "tdrc", "year", "tyer"]),
+                      ("genre", ["genre", "tcon"]))
+
+
+def _image_folder_tags(image: Path) -> dict[str, list[str]]:
+    """A CD image's album tags (an image holds none): the album, artists, date and genre of the first tagged
+    audio file in its folder, else the folder's name as the album and its parent's as the artist."""
+    from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
+
+    try:
+        siblings = sorted((item for item in image.parent.iterdir()
+                           if item.suffix.casefold() in LIBRARY_AUDIO_EXTENSIONS
+                           and item.suffix.casefold() != ".mdf" and item.is_file()),
+                          key=lambda item: item.name.casefold())
+    except OSError:
+        siblings = []
+    for sibling in siblings[:_IMAGE_FOLDER_TAG_PROBES]:
+        tags = read_tags(sibling)
+        if first_tag(tags, ["album", "talb"]):
+            return {name: [value] for name, keys in _IMAGE_FOLDER_TAGS if (value := first_tag(tags, keys))}
+    return {"album": [image.parent.name], "albumartist": [image.parent.parent.name],
+            "artist": [image.parent.parent.name]}
+
+
+def _cd_image_tags(path: Path) -> dict[str, object]:
+    """An Alcohol 120% image's tags (``cd_image``): its folder's album tags, its audio tracks as a cuesheet, its
+    length and CD-DA properties and its MusicBrainz disc ID; or why it cannot be read."""
+    from music_app.services import cd_image
+
+    tags: dict[str, object] = dict(_image_folder_tags(path))
+    try:
+        image = cd_image.read_cd_image(path)
+    except cd_image.CdImageError as error:
+        return {**tags, "cd_image_problem": str(error)}
+    sheet = cd_image.cue_sheet(image, file_name=path.name, album=first_tag(tags, ["album"]) or path.stem,
+                               performer=first_tag(tags, ["albumartist", "artist"]) or "")
+    return {**tags, "cuesheet": [sheet], "musicbrainz_disc_id": cd_image.musicbrainz_disc_id(image),
+            # Whole seconds, as every file's length; its sectors are its exact CUE frames (1/75 s each).
+            "duration_seconds": image.audio_sectors // cd_image.SECTORS_PER_SECOND,
+            "cd_image_frames": image.audio_sectors, "codec": "CD-DA",
+            "sample_rate": cd_image.CD_SAMPLE_RATE, "bit_depth": 16, "bitrate": cd_image.CD_SAMPLE_RATE * 32}
+
+
 def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, object]:
     """Fill the album, artist, date and genre an image file lacks from its CUE sheet.
 
@@ -1031,6 +1227,9 @@ def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, objec
         if not first_tag(filled, [key]):
             filled[key] = value
     return filled
+
+
+CD_IMAGE_FIELDS = ("musicbrainz_disc_id", "cd_image_frames", "cd_image_problem")
 
 
 def _read_metadata_for_file(path: Path) -> dict[str, object]:
@@ -1066,7 +1265,10 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     duration_seconds = safe_int(tags.get("duration_seconds"))
     year = extract_year(tags)
     release_date = extract_release_date(tags)
-    edition = first_tag(tags, ["edition", "album edition", "albumedition", "version"]) or first_custom_tag(tags, ["edition", "album edition", "albumedition"])
+    # The field Edit Tags writes first: another program's EDITION or VERSION never hides it.
+    written_edition = ["album edition", "albumedition", "com.apple.itunes:album edition"]
+    edition = (first_tag(tags, written_edition) or first_custom_tag(tags, written_edition)
+               or first_tag(tags, ["edition", "version"]) or first_custom_tag(tags, ["edition"]))
     album_type = first_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"]) or first_custom_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"])
     embedded_cue = first_custom_tag(tags, ["cuesheet", "cue sheet"])
     album_rating = extract_album_rating(tags)
@@ -1099,5 +1301,8 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         "sample_rate": tags.get("sample_rate"),
         "bit_depth": tags.get("bit_depth"),
         "text_corrections": text_corrections,
+        "audio_read_problem": tags.get(_READ_PROBLEM),
         "embedded_cue": embedded_cue,
+        # A CD image's (``_cd_image_tags``): absent for every other file.
+        **{key: tags[key] for key in CD_IMAGE_FIELDS if key in tags},
     }

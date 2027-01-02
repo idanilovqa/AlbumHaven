@@ -40,7 +40,7 @@ def _remove_owned_folder_counts(connection, owned_root: Path) -> int:
 def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
     owned_root = Path(owned_root).resolve()
     if (
-        owned_root.name not in {"watcher-reconciliation", "watcher-artist-collation-curly", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage", "disc-part-folder-duplicates", "problematic-files-missing-album", "watcher-problematic-live", "watcher-rule-gone", "auto-apply-first-cover", "problematic-files-owner-defects", "cue-structure-boundary", "missing-track-playback", "watcher-cover-shuffle", "watcher-full-size-art", "watcher-saved-covers", "watcher-release-save", "cue-sheet-without-album", "lossless-formats-playback", "lossy-formats-playback", "watcher-viewer-arrows", "watcher-viewer-steps"}
+        owned_root.name not in {"watcher-reconciliation", "watcher-artist-collation-curly", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage", "disc-part-folder-duplicates", "problematic-files-missing-album", "watcher-problematic-live", "watcher-rule-gone", "auto-apply-first-cover", "problematic-files-owner-defects", "cue-structure-boundary", "missing-track-playback", "watcher-cover-shuffle", "watcher-full-size-art", "watcher-saved-covers", "watcher-release-save", "cue-sheet-without-album", "lossless-formats-playback", "lossy-formats-playback", "watcher-viewer-arrows", "watcher-viewer-steps", "damaged-audio-files", "files-missing", "problematic-gone-entry", "loose-entry-supposed-artist"}
         or owned_root.parent.name != "cases"
     ):
         raise ValueError("Watcher cleanup requires its exact owned directory.")

@@ -79,6 +79,10 @@ _STEPS = (
     "remote_cover_row_written",
     "status_background_read", "status_background_warning_logged", "status_catch_up_read",
     "status_watcher_health_read", "status_history_revision_read",
+    # The Edits Queue's opening read (one took 15.6 s on 1 s of processor time, and nothing said in which part).
+    "edits_queue_started", "edits_queue_settings_read", "edits_queue_searched", "edits_queue_loose_tracks_counted",
+    "edits_queue_albums_counted", "edits_queue_review_page_read",
+    "edits_queue_applied_page_read",
     "handler_finished",
 )
 
@@ -88,6 +92,13 @@ def mark_request_step(step: str) -> None:
     steps = _request_steps.get()
     if steps is not None:
         steps[step] = perf_counter()
+
+
+def note_lease_wait(waited_ms: float) -> None:
+    """Notes how long the current request waited for one database connection; nothing outside a request."""
+    steps = _request_steps.get()
+    if steps is not None:
+        steps["lease_waits"].append(waited_ms)
 
 
 def current_request():
@@ -124,9 +135,13 @@ def _log_slow_request(scope, steps: dict, status: int) -> None:
     process_started, loop_started = steps["cpu_at_arrival"]
     cpu = {"process": round((process_time() - process_started) * 1000),
            "event_loop_thread": round((thread_time() - loop_started) * 1000)}
+    # Its database connections: how many it took and how long it waited for them in all. The rest of a step that used
+    # little processor time went to the statements themselves.
+    leases = {"count": len(steps["lease_waits"]), "waited_ms": round(sum(steps["lease_waits"]))}
     # The thread pool's part is counts only.
-    _LOGGER.warning("Slow request %s status=%s total_ms=%s steps_ms=%s cpu_ms=%s threadpool_at_arrival=%s",
-                    request_route(scope), status, round(total * 1000), durations, cpu, steps["threadpool_at_arrival"])
+    _LOGGER.warning("Slow request %s status=%s total_ms=%s steps_ms=%s leases=%s cpu_ms=%s threadpool_at_arrival=%s",
+                    request_route(scope), status, round(total * 1000), durations, leases, cpu,
+                    steps["threadpool_at_arrival"])
 
 
 def _threadpool_counts() -> dict[str, int]:
@@ -329,6 +344,22 @@ def wait_between_requests(stop=None) -> None:
     wait_until_idle(BACKGROUND_WAIT_SECONDS, stop=stop)
 
 
+# How often a waiting one-time pass looks whether the library scan it waits for has ended.
+SCAN_POLL_SECONDS = 1.0
+
+
+def wait_for_requests_and_scan(stop, scan_running) -> None:
+    """Hold a one-time pass until no request is in flight and no library scan is starting or running. The request that
+    starts a scan marks it before it is answered: a pass that waited for requests alone was let go by that very
+    answer and worked beside the scan's start."""
+    while not stop.is_set():
+        while scan_running() and not stop.wait(SCAN_POLL_SECONDS):
+            pass
+        wait_between_requests(stop)
+        if not scan_running():
+            return
+
+
 class RequestOrStop:
     """A cancellation flag for one background read: set once `stop` is, or once a request is in flight before
     the read `settle`s. The read cancels itself and runs again after the request (11-30)."""
@@ -361,7 +392,7 @@ class ForegroundRequestMiddleware:
             return
         # The response start is sent on this same thread, the event loop's, so its thread clock is read there again.
         steps = {"arrived": perf_counter(), "scope": scope, "threadpool_at_arrival": _threadpool_counts(),
-                 "cpu_at_arrival": (process_time(), thread_time())}
+                 "cpu_at_arrival": (process_time(), thread_time()), "lease_waits": []}
         _started()
         counted = True
         handling = _handling_request.set(True)

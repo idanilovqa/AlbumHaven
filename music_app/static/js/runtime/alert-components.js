@@ -37,7 +37,12 @@ function buildSmallAlertHtml(config = {}) {
   const interactive = config.interactive === true;
   // A tone recolors the edge for a domain meaning while preserving the shared alert behavior.
   const tone = ['hoard', 'new_arrivals'].includes(String(config.tone || '')) ? String(config.tone) : '';
-  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${config.presentation === 'badge' ? ' small-alert--badge' : ''}`;
+  // presentation: 'badge' is the framed icon marker; 'glyph' is that badge without its frame (D2 rows 38/39).
+  const presentationClass = { badge: ' small-alert--badge', glyph: ' small-alert--badge small-alert--glyph' }[config.presentation] || '';
+  // hoverOpens: a glyph that, where a pointer hovers, grows its frame and name under it. 'start': its host anchors it
+  // at its end, so the name comes before the glyph and the glyph keeps its place; 'end': the name follows the glyph.
+  const hoverOpensClass = { end: ' small-alert--hover-opens', start: ' small-alert--hover-opens small-alert--opens-to-start' }[config.hoverOpens] || '';
+  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${presentationClass}${hoverOpensClass}`;
   const classes = `small-alert small-alert--${severity}${toneClass}${className ? ` ${escapeAlertHtml(className)}` : ''}`;
   const attributes = buildSmallAlertAttributes(config.attributes);
   const iconHtml = String(config.iconHtml || '') || buildAlertIconHtml(severity);
@@ -76,6 +81,8 @@ function buildAlertLabelHtml(config = {}) {
   const classes = [
     'alert-label',
     `alert-label--${severity}`,
+    // wrap: a label holding a value (a suggested tag) wraps within its cell; a label's own text never does.
+    config.wrap ? 'alert-label--wrap' : '',
     className,
     interactive && pressed ? 'is-active' : '',
   ].filter(Boolean).join(' ');
@@ -86,12 +93,21 @@ function buildAlertLabelHtml(config = {}) {
   return `<button class="${escapeAlertHtml(classes)}" data-alert-label="${severity}" type="button"${attributes} aria-pressed="${pressed ? 'true' : 'false'}"${disabled ? ' aria-disabled="true" disabled' : ''}>${escapeAlertHtml(message)}</button>`;
 }
 
-// Optional determinate progress below the actions: `{ value: 0-100, label }`.
+// An edit on one center line: the old value muted, an arrow, then the new value as an AlertLabel.
+function buildAlertLabelChangeHtml(config = {}) {
+  return `<span class="alert-label-change"><span class="alert-label-change__from">${escapeAlertHtml(config.from)}</span>`
+    + '<span class="alert-label-change__arrow" aria-hidden="true">→</span>'
+    + `${buildAlertLabelHtml({ severity: config.severity || 'info', message: config.to,
+      attributes: { title: String(config.to ?? '').trim() } })}</span>`;
+}
+
+// Optional determinate progress below the actions: `{ value: 0-100, label, labelAtEnd }`; a compact alert with
+// `labelAtEnd` holds the label at its right edge, the title staying at the left.
 function buildAlertProgressHtml(progress) {
   if (!progress) return '';
   const value = Math.max(0, Math.min(100, Math.round(Number(progress.value) || 0)));
   const label = escapeAlertHtml(String(progress.label || ''));
-  return `<label class="on-page-alert__progress">${label}<progress max="100" value="${value}" aria-label="${label}"></progress></label>`;
+  return `<label class="on-page-alert__progress${progress.labelAtEnd ? ' on-page-alert__progress--label-end' : ''}">${label}<progress max="100" value="${value}" aria-label="${label}"></progress></label>`;
 }
 
 function buildOnPageAlertHtml(config = {}) {
@@ -101,13 +117,19 @@ function buildOnPageAlertHtml(config = {}) {
   const className = [
     config.actionsPlacement === 'inline' ? 'on-page-alert--inline-actions' : '',
     config.flat === true ? 'on-page-alert--flat' : '',
+    // dialog: among a dialog's fields, at their text size (alert-components.css).
+    config.dialog === true ? 'on-page-alert--dialog' : '',
     String(config.className || '').trim(),
   ]
     .filter(Boolean).join(' ');
   const actionsHtml = String(config.actionsHtml || '');
+  // Trusted markup shown under the message, such as a list of the lines it summarises.
+  const detailsHtml = String(config.detailsHtml || '');
   const role = config.role === 'status' ? 'status' : 'alert';
   const messageId = config.messageId ? ` id="${escapeAlertHtml(String(config.messageId))}"` : '';
-  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
+  // An empty message line only stays when another element names it by id (it is filled in later).
+  const messageHtml = message || messageId ? `<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>` : '';
+  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}${messageHtml}${detailsHtml}${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
 }
 
 // StatusBadge: short, non-interactive state text. Consumers choose only its label and variant;
@@ -116,14 +138,18 @@ function buildOnPageAlertHtml(config = {}) {
 function buildStatusBadgeHtml(config = {}) {
   const variant = config.variant || 'neutral';
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
-  return `<span class="ui-status-badge ui-status-badge--${variant}">${escapeAlertHtml(config.label)}</span>`;
+  // small: beside small buttons; compact: sized for a table row's text line.
+  if (config.size !== undefined && config.size !== 'small' && config.size !== 'compact') throw new TypeError('Unknown StatusBadge size.');
+  const size = config.size ? ` ui-status-badge--${config.size}` : '';
+  const title = String(config.title || '').trim();
+  return `<span class="ui-status-badge ui-status-badge--${variant}${size}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
 }
 
 if (typeof window !== 'undefined') {
-  window.AlertComponent = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
+  window.AlertComponent = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildAlertLabelChangeHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
 }
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
+  module.exports = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildAlertLabelChangeHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
 }
 
 function toggleSmallAlertBadge(event) {
@@ -132,6 +158,8 @@ function toggleSmallAlertBadge(event) {
   document.querySelectorAll('.small-alert--badge.is-expanded').forEach((node) => { if (node !== badge) node.classList.remove('is-expanded'); });
   if (!badge || badge.closest('[data-badges-fixed]')) return;
   if (event.type === 'keydown') event.preventDefault();
+  // Where a pointer hovers, such a glyph opens under the pointer or with focus (alert-components.css), not by a press.
+  if (badge.classList.contains('small-alert--hover-opens') && window.matchMedia?.('(hover: hover)').matches) return;
   badge.classList.toggle('is-expanded');
 }
 
@@ -164,10 +192,10 @@ function prepareSmallAlertOverlay(event) {
   alert.classList.toggle('small-alert--overlay-up', alert.getBoundingClientRect().top + height > smallAlertRoomBottom(alert));
 }
 
-// The bottom of the nearest ancestor that clips the alert, or of the window.
+// Where the nearest ancestor that clips the alert cuts it, inside that ancestor's border, or the window's bottom.
 function smallAlertRoomBottom(alert) {
   for (let node = alert.parentElement; node && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== 'visible') return node.getBoundingClientRect().bottom;
+    if (getComputedStyle(node).overflowY !== 'visible') return node.getBoundingClientRect().top + node.clientTop + node.clientHeight;
   }
   return window.innerHeight;
 }

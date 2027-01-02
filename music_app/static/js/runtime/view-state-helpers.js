@@ -108,6 +108,27 @@ function appendPlaylistStateParams(params, view, resolvedSurface) {
   }
 }
 
+// The Series view (MusicBrainz Delivery 2, S6) belongs to unsearched, artist-less browsing.
+function resolveViewSeries(view = {}) {
+  return view.query || view.selected_artist ? '' : String(view.selected_series || '').trim();
+}
+
+// Where the loaded albums of the series on screen end, once it has loaded more than its first page: read again in
+// place (an edit, a scan, the way back from an album's page), nothing on screen goes away.
+function resolveLoadedSeriesEnd(series) {
+  const shown = (typeof state === 'undefined' ? null : state?.view) || {};
+  const page = shown.gallery_page;
+  const loaded = (shown.artist_groups || []).reduce((total, group) => total + (group.albums || []).length, 0);
+  return page?.end_cursor && resolveViewSeries(shown) === series && loaded > Number(page.page_size || 0) ? page.end_cursor : '';
+}
+
+// Whether the gallery shown is All artists: the albums surface with no search, artist or series of its own. The
+// Artists tree marks its All artists row only then, never as a default for another tree's view.
+function isAllArtistsViewShown(view = {}) {
+  return resolveViewSurface(view) === 'albums' && !resolveViewSeries(view)
+    && Boolean(view.all_artists_active || (!String(view.query || '').trim() && !String(view.selected_artist || '').trim()));
+}
+
 function buildUrl(view) {
   const params = new URLSearchParams();
   const resolvedSurface = resolveViewSurface(view);
@@ -121,6 +142,7 @@ function buildUrl(view) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
+  if (resolveViewSeries(view)) params.set('series', resolveViewSeries(view));
   if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
@@ -181,6 +203,7 @@ function buildApiUrl(view, options = {}) {
   if (view.selected_artist) params.set('artist', view.selected_artist);
   else if (view.query && view.search_kept_artist) params.set('keep_artist', view.search_kept_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
+  if (resolveViewSeries(view)) params.set('series', resolveViewSeries(view));
   const galleryScope = requestedSources ? 'all' : view.gallery_scope;
   if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
@@ -194,6 +217,14 @@ function buildApiUrl(view, options = {}) {
   (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
+  // A series is never tiered, anchored or filtered like artists; its pages follow its own order. A return to
+  // one of its albums asks for every album up to that one; the series on screen, for all it has loaded.
+  if (resolvedSurface === 'albums' && resolveViewSeries(view)) {
+    const loadedTo = resolveLoadedSeriesEnd(resolveViewSeries(view));
+    if (options.seriesThroughAlbum) params.set('gallery_through_album', String(options.seriesThroughAlbum));
+    else if (loadedTo) params.set('gallery_through', loadedTo);
+    return `/view-data?${params.toString()}`;
+  }
   (view.related_filter_artists || []).forEach((artist) => {
     if (artist) params.append('related_artist', artist);
   });
@@ -238,6 +269,7 @@ function parseUrlStateFromUrl(url, baseOrigin) {
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
+    selected_series: u.searchParams.get('series') || '',
     all_artists_active: ['1', 'true', 'yes', 'on'].includes((u.searchParams.get('all_artists') || '').toLowerCase()),
     gallery_scope: u.searchParams.get('gallery_scope') || 'all',
     gallery_display_mode: normalizeGalleryDisplayMode(u.searchParams.get('gallery_display')),

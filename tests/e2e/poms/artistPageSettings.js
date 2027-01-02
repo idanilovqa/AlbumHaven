@@ -26,6 +26,7 @@ export class ArtistPageSettings extends BasePage {
     this.libraryViewsEdge = page.getByRole('button', { name: 'Show library views', exact: true });
     this.allLooseTracksTreeItem = page.locator('#sidebar-list [data-open-loose-tracks]');
     this.nonAlbumTracksTitle = page.locator('#non-album-modal-title');
+    this.clearNonAlbumSelectionButton = page.locator('[data-clear-non-album-track-selection="1"]');
     this.selectedNonAlbumTrackRows = page.locator('#non-album-modal .album-track-table__row--selected');
     this.nonAlbumTracksModal = page.locator(this.nonAlbumTracksModalSelector);
     this.nonAlbumTracksSubtitle = page.locator('#non-album-modal-subtitle');
@@ -92,6 +93,12 @@ export class ArtistPageSettings extends BasePage {
 
   get nonAlbumTrackRowSelector() {
     return '#non-album-modal [data-track-row-path]';
+  }
+
+  nonAlbumTrackRowByTitle(title) {
+    return this.nonAlbumTrackRows.filter({
+      has: this.page.locator('.album-track-table__title').filter({ hasText: exactNormalizedText(title) }),
+    });
   }
 
   get nonAlbumTrackTitleSelector() {

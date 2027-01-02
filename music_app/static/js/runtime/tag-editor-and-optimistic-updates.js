@@ -165,11 +165,10 @@ const CUE_SHEET_FIELDS = ['album', 'album_artist', 'year', 'genre'];
 function applyCueSheetEditsToGallery(tagEditor, updates) {
   const album = tagEditor?.album;
   const sheet = Object.assign({}, ...Object.values(updates).map(fields => Object.fromEntries(
-    CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
+    [...CUE_SHEET_FIELDS, 'album_rating'].filter(field => Object.prototype.hasOwnProperty.call(fields, field))
       .map(field => [field, fields[field]]),
   )));
-  const rating = typedCueAlbumRating(updates);
-  if (!album || !(Object.keys(sheet).length || rating)) return false;
+  if (!album || !Object.keys(sheet).length) return false;
   // The save helpers know a track by its path; a CUE track is known by its CUE reference instead.
   const referenced = new Set();
   const source = { ...album, tracks: (album.tracks || []).map((track) => {
@@ -181,10 +180,6 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   const tagEditMutationClaim = claimTagEditViewMutation(album, Object.keys(albumUpdates), albumUpdates);
   const optimistic = buildOptimisticUpdatedAlbumsFromEdits(source, albumUpdates).map(updated => ({
     ...updated,
-    ...(rating ? {
-      album_rating: Number(rating.album_rating),
-      album_preference: { ...updated.album_preference, rating: Number(rating.album_rating) || null },
-    } : {}),
     tracks: (updated.tracks || []).map((track) => {
       if (!referenced.has(track?.path)) return track;
       const { path: _reference, ...cueTrack } = track;
@@ -203,13 +198,8 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   updateOpenTrackModalAfterTagEdit(source, reconciled, { tagEditMutationClaim });
   renderView({ preserveScroll: true, preserveAbsoluteScroll: true, preserveMountedGalleryChildren: true });
   tagEditor.album = optimistic[0];
+  delete tagEditor.musicbrainzRelease; // Read again from the saved album.
   return true;
-}
-
-// The Album Rating typed for a CUE album, as { album_rating }: the album's and the listener's own, on no track.
-function typedCueAlbumRating(updates) {
-  const typed = Object.values(updates).filter(fields => Object.hasOwn(fields, 'album_rating')).at(-1);
-  return typed ? { album_rating: typed.album_rating } : null;
 }
 
 async function applyCueMetadataDrafts() {
@@ -220,10 +210,12 @@ async function applyCueMetadataDrafts() {
     tagEditor.tracks || [],
     tagEditor.values || {},
   );
+  // The Album Rating is the album's and the listener's own: sent once, beside the sheet's fields.
+  const ratings = Object.values(updates).filter(fields => Object.hasOwn(fields, 'album_rating'));
+  const rating = ratings.at(-1)?.album_rating;
   const sheetUpdates = Object.entries(updates)
     .map(([identity, { album_rating: _rating, ...fields }]) => [identity, fields]);
   const changed = sheetUpdates.filter(([, fields]) => Object.keys(fields).length);
-  // The rating is sent once, beside the first track's fields.
   const corrections = (changed.length ? changed : sheetUpdates.slice(0, 1)).map(([identity, fields], index) => {
     const track = tagEditor.tracks.find(item => cueEditorTrackIdentity(item) === identity);
     return {
@@ -231,7 +223,7 @@ async function applyCueMetadataDrafts() {
       base_revision_sha256: track?.cue_structure?.base_revision_sha256
         || tagEditor.cueBaseRevision,
       fields,
-      ...(index === 0 ? typedCueAlbumRating(updates) : {}),
+      ...(ratings.length && index === 0 ? { album_rating: rating } : {}),
     };
   });
   if (!corrections.length) return false;
@@ -520,6 +512,73 @@ function scheduleTagEditorRenderAfterPaint(tagEditor, els) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(render));
 }
 
+// Files that left the album since it was opened are skipped and left
+// untouched; the save says so in amber, with the files it did write.
+function buildMovedFilesAlertMessage(savedCount, movedFiles) {
+  const count = Math.max(0, Number(savedCount) || 0);
+  return `Saved ${count} ${count === 1 ? 'file' : 'files'}. These files are no longer in this album and were not changed: `
+    + `${[...movedFiles].sort().join(', ')}. Reopen the album to edit them.`;
+}
+
+function buildTagEditCompletionAlert(tagEditAlert, data) {
+  const warnings = (Array.isArray(data?.warnings) ? data.warnings : [])
+    .map((warning) => String(warning || '').trim())
+    .filter(Boolean);
+  const moved = String(tagEditAlert?.movedMessage || '').trim();
+  const hasWarning = Boolean(moved) || warnings.length > 0;
+  return {
+    message: [moved || String(tagEditAlert?.completionMessage || '').trim(), ...warnings].filter(Boolean).join(' '),
+    severity: hasWarning ? 'warning' : 'success',
+    title: hasWarning ? 'Tags saved with warning' : 'Tags updated',
+  };
+}
+
+// Another writer may change the album an open editor shows: a CUE sheet written for its one file makes that file
+// the sheet's songs. The editor's tracks then name what the album no longer holds, so it says so, offers Reload,
+// and keeps Apply off until then.
+const TAG_EDITOR_ALBUM_CHANGED_MESSAGE = 'This album changed while it was open. Reload to see its songs.';
+
+function tagEditorTrackIdentities(tracks) {
+  return tracks.map(getTagEditorTrackIdentity).sort().join('\n');
+}
+
+// After a library change: one read of the open editor's album, compared by its tracks' identities. A change that
+// comes while that read is under way is checked once it ends.
+async function checkOpenTagEditorAlbumAfterLibraryChange() {
+  const tagEditor = state.tagEditor;
+  const els = getTagEditorElements();
+  if (!tagEditor?.album || !els.overlay || els.overlay.hidden || tagEditor.changedAlbum) return;
+  if (tagEditor.changeCheck) { tagEditor.changeCheck = 'again'; return; }
+  const albumKey = String(getAlbumRequestKey(tagEditor.album) || '').trim();
+  if (!albumKey) return;
+  tagEditor.changeCheck = 'once';
+  let current = null;
+  try {
+    current = await loadTrackModalAlbumDetails(albumKey, {
+      albumId: tagEditor.album.album_id || tagEditor.album.id,
+      canonicalRefresh: true,
+    });
+  } catch (error) {
+    current = null;  // An album that cannot be read proves no change; the next library change asks again.
+  }
+  const again = tagEditor.changeCheck === 'again';
+  tagEditor.changeCheck = '';
+  if (state.tagEditor !== tagEditor || els.overlay.hidden) return;
+  const shown = current ? orderAlbumTracks(getTagEditorTracks(current, tagEditor.tracksMode)) : null;
+  if (shown && tagEditorTrackIdentities(shown) !== tagEditorTrackIdentities(tagEditor.tracks)) {
+    tagEditor.changedAlbum = current;
+    if (typeof renderTagEditor === 'function') renderTagEditor({ preserveTrackList: true });
+  } else if (again) {
+    await checkOpenTagEditorAlbumAfterLibraryChange();
+  }
+}
+
+function reloadChangedTagEditorAlbum() {
+  const tagEditor = state.tagEditor;
+  if (!tagEditor?.changedAlbum) return;
+  openTagEditor(tagEditor.changedAlbum, { tracksMode: tagEditor.tracksMode, originCardKey: tagEditor.originCardKey });
+}
+
 function openTagEditor(album, options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !album) return;
@@ -558,6 +617,8 @@ function openTagEditor(album, options = {}) {
   const tagEditor = {
     album,
     tracks,
+    tracksMode,
+    originCardKey: options.originCardKey,
     selectedPaths: [getTagEditorTrackIdentity(tracks[0])].filter(Boolean),
     anchorPath: getTagEditorTrackIdentity(tracks[0]),
     dragSelecting: false,
@@ -689,16 +750,20 @@ function closeTagEditor() {
   }
 }
 
+// The editor's own checks before any confirm: a custom Collection needs its name.
+function tagEditorReadyToSave() {
+  if (state.tagEditor?.changedAlbum) return false;  // The editor says so itself, with Reload.
+  if (typeof syncTagEditorCollectionFields === 'function' && !syncTagEditorCollectionFields()) {
+    showRepairAlert('Custom Collection name is required.', 'error');
+    return false;
+  }
+  return true;
+}
+
 function openTagEditConfirmModal() {
   const els = getTagEditConfirmElements();
   if (!els.overlay) return;
-  if (
-    typeof syncTagEditorCollectionFields === 'function'
-    && !syncTagEditorCollectionFields()
-  ) {
-    showRepairAlert('Custom Collection name is required.', 'error');
-    return;
-  }
+  if (!tagEditorReadyToSave()) return;
   const album = state.tagEditor.album;
   const updates = buildChangedTagEditorUpdates(
     album,
@@ -708,6 +773,7 @@ function openTagEditConfirmModal() {
   if (els.nonAlbumWarning) {
     els.nonAlbumWarning.hidden = !nonAlbumRarityWarningFingerprint(album, updates);
   }
+  if (typeof syncTagEditConfirmMusicBrainz === 'function') syncTagEditConfirmMusicBrainz(updates);
   const galleryScroll = document.getElementById('albums-scroll');
   state.tagEditor.originGalleryScrollPosition = galleryScroll
     && Number.isFinite(Number(galleryScroll.scrollTop))
@@ -1060,7 +1126,7 @@ function scheduleTagEditSaveTaskWatch(taskId, options) {
 function buildTagEditAlertCopy(album, editedTrackCount) {
   const trackCount = Math.max(1, Number(editedTrackCount) || 0);
   const trackLabel = trackCount === 1 ? 'track' : 'tracks';
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return {
     savingMessage: `Updating ${trackCount} ${trackLabel} in “${albumName}”.`,
     completionMessage: `Saved changes to ${trackCount} ${trackLabel} in “${albumName}”.`,
@@ -1077,7 +1143,7 @@ function nameTracksInAlert(tracks) {
 }
 
 function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${nameTracksInAlert(unsavedTracks)}.`;
 }
 
@@ -1088,7 +1154,8 @@ function buildUnfinishedTracksAlertMessage(tracks) {
     : `Tags were not saved. The app could not finish writing ${tracks.length} files: ${nameTracksInAlert(tracks)}. Check that they still play.`;
 }
 
-async function confirmManualTagEdit() {
+// musicbrainzChoice: the E5 answer, 'continue' or 'unlink', when the confirm asked (rows 7-8).
+async function confirmManualTagEdit(musicbrainzChoice = '') {
   const tagEditorDraft = state.tagEditor;
   const album = tagEditorDraft.album;
   const updates = buildChangedTagEditorUpdates(album, state.tagEditor.tracks || [], state.tagEditor.values || {});
@@ -1200,6 +1267,8 @@ async function confirmManualTagEdit() {
   let failedSaveKeptNewTags = false;
   let failedUnfinishedTracks = [];
   let failedRefusalText = '';
+  // A save that joins albums rated differently asks which rating to keep; Cancel saves nothing.
+  let ratingChoiceCancelled = false;
   // No server verdict (connection lost, server restarted): the save may have landed.
   let saveOutcomeUnknown = false;
   // Owner (2026-11-17): the save's own id lets the server recognise it if it is sent again.
@@ -1211,16 +1280,21 @@ async function confirmManualTagEdit() {
     updates,
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     ...(problematicMutationOriginKey ? { problematic_files_origin: true } : {}),
+    ...(musicbrainzChoice ? { musicbrainz_choice: musicbrainzChoice } : {}),
   };
   if (typeof rememberLocallyEditedAlbum === 'function') {
     [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);
   }
-  // The save is sent before the optimistic Gallery is drawn, so the server starts on it at once.
-  const responsePromise = fetch('/utilities/edit-tags', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestPayload),
-  }).catch((error) => {
+  // The save is sent before the optimistic Gallery is drawn, so the server starts on it at once. A choice of
+  // rating goes with the save from then on, so a save resent from the Edit Queue keeps it.
+  const responsePromise = sendWithRatingChoice((extra) => {
+    if (extra.rating_choice) requestPayload.rating_choice = extra.rating_choice;
+    return fetch('/utilities/edit-tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestPayload),
+    });
+  }, { album, multiple: true }).catch((error) => {
     saveOutcomeUnknown = true;
     throw error;
   });
@@ -1233,8 +1307,12 @@ async function confirmManualTagEdit() {
   );
   saveFolds?.follow();
   try {
-    const response = await responsePromise;
-    const data = await response.json().catch(() => ({}));
+    const answered = await responsePromise;
+    if (!answered) {
+      ratingChoiceCancelled = true;
+      throw new Error('The rating to keep was not chosen, so the tags were not saved.');
+    }
+    const { response, payload: data } = answered;
     if (!response.ok || !data.ok) {
       saveFolds?.fail();
       saveOutcomeUnknown = typeof data.ok !== 'boolean';
@@ -1246,6 +1324,8 @@ async function confirmManualTagEdit() {
       ) {
         failedSaveTaskError = String(data.error || '').trim();
       }
+      // Every edited file left this album since it was opened: nothing was changed; say which.
+      if (data.error_code === 'tag_edit_files_moved') failedSaveTaskError = String(data.error || '').trim();
       if (data.log_entry) {
         failedLogHistoryEntryId = String(data.log_entry.id || '');
         try {
@@ -1262,6 +1342,8 @@ async function confirmManualTagEdit() {
       if (['tracks_not_in_library', 'file_replaced'].includes(data.code)) failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
+    const movedFiles = (Array.isArray(data.moved_files) ? data.moved_files : []).map(String).filter(Boolean);
+    if (movedFiles.length) tagEditAlert.movedMessage = buildMovedFilesAlertMessage(editedPaths.length - movedFiles.length, movedFiles);
     const updatedAlbums = Array.isArray(data.updated_albums)
       ? data.updated_albums
       : [data.updated_album].filter(Boolean);
@@ -1397,6 +1479,7 @@ async function confirmManualTagEdit() {
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
       tagEditAlert: completionAlert,
+      musicBrainzUnlinked: !responseIsTerminal && musicbrainzChoice === 'unlink',
       coverLookupOptimisticSplit,
     };
     if (
@@ -1437,11 +1520,10 @@ async function confirmManualTagEdit() {
       applyRepairResultToProblematicFiles(album, data.updated_problematic_album);
     }
     if (responseIsTerminal && !terminalResponseNeedsCanonicalRefresh) {
-      const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
-        .map((warning) => String(warning || '').trim())
-        .filter(Boolean);
-      const hasCompletionWarning = completionWarnings.length > 0;
       if (completionAlert.unsaved) {
+        const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
+          .map((warning) => String(warning || '').trim())
+          .filter(Boolean);
         showRepairAlert(
           [completionAlert.unsaved.message, ...completionWarnings].join(' '),
           'warning',
@@ -1449,18 +1531,14 @@ async function confirmManualTagEdit() {
           completionAlert.unsaved.options,
         );
       } else {
-        showRepairAlert(
-          [tagEditAlert.completionMessage, ...completionWarnings].join(' '),
-          hasCompletionWarning ? 'warning' : 'success',
-          8000,
-          {
-            title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
-          },
-        );
+        const completion = buildTagEditCompletionAlert(tagEditAlert, data);
+        showRepairAlert(completion.message, completion.severity, 8000, { title: completion.title });
       }
       // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
       if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
     }
+    // Unlinking the album started its MusicBrainz look up; a save still at work says so once it completes.
+    if (responseIsTerminal && musicbrainzChoice === 'unlink') announceMusicBrainzLookup('album');
     if (responseIsTerminal) {
       pendingProblematicEntry.accept();
       pendingProblematicEntry.settle();
@@ -1544,7 +1622,7 @@ async function confirmManualTagEdit() {
       updateOpenTrackModalAfterTagEdit(album, restoredAlbums);
       renderView(renderOptions);
     }
-    showRepairAlert(
+    if (!ratingChoiceCancelled) showRepairAlert(
       failedUnfinishedTracks.length ? buildUnfinishedTracksAlertMessage(failedUnfinishedTracks) : failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
@@ -1722,7 +1800,8 @@ function buildVariantLabel(album, baseName, isFirst) {
     .replace(/^\{(.*)\}$/, '$1')
     .trim();
 
-  const editionText = String(album.edition || '').trim();
+  // The edition a corrected title lost comes before the tag, as wherever else the edition is shown.
+  const editionText = String(album.display_edition || album.edition || '').trim();
 
   if (editionText) {
     if (instrumental && !/instrumental/i.test(editionText)) {
@@ -2140,9 +2219,14 @@ async function revertProblemIgnore(item) {
 function renderTrackModalTabs(els) {
   if (!els.tabs) return;
   const releases = state.modalReleases || [];
-  if (releases.length <= 1) {
+  // An album's edition is named by its tab, never by a label in the header, so one edition alone has its tab too.
+  // An album without an edition and without another version has none.
+  const shownEdition = release => (typeof albumShownEdition === 'function' ? albumShownEdition(release) : '');
+  const alone = releases.length === 1 && shownEdition(releases[0]);
+  if (releases.length <= 1 && !alone) {
     els.tabs.hidden = true;
     els.tabs.innerHTML = '';
+    if (typeof carryHoverLabelOver === 'function') carryHoverLabelOver(() => null);
     hideVersionContextMenu();
     return;
   }
@@ -2152,16 +2236,37 @@ function renderTrackModalTabs(els) {
     id: 'album-edition-tabs',
     label: 'Album editions',
     selectedKey: String(state.modalReleaseIndex),
-    tabs: releases.map((release, index) => ({ key: String(index), label: release.tabLabel })),
+    // A tab made before the album's details came names the edition they brought.
+    tabs: releases.map((release, index) => ({ key: String(index),
+      label: shownEdition(release) ? extractVariantLabel(release, release.name || 'Album', index === 0) : release.tabLabel })),
   });
   const tablist = els.tabs.querySelector('.in-page-tabs');
   tablist?.querySelectorAll('[data-in-page-tab]').forEach((button, index) => {
     button.dataset.trackTabIndex = String(index);
     // Every version after the original can be separated into its own release.
     if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
+    // A name its tab cuts is shown whole by the app's label: on hover or keyboard focus, and on a phone by a long
+    // hold, except on a tab whose long hold already opens the version menu.
+    button.dataset.hoverLabel = '';
+    if (!button.dataset.versionContextKey) button.dataset.hoverLabelHold = '';
   });
   mountInPageTabs(tablist);
-  if (restoreTabFocus) tablist?.querySelector('[aria-selected="true"]')?.focus();
+  // A redraw makes the tabs anew. A label shown for a tab, and a finger held on one, stay with the tab that names the
+  // same edition in the same place; with any other they go.
+  if (typeof carryHoverLabelOver === 'function') {
+    carryHoverLabelOver((old) => {
+      const next = tablist?.querySelector(`[data-track-tab-index="${old.dataset?.trackTabIndex}"]`);
+      return next && next.textContent === old.textContent ? next : null;
+    });
+  }
+  const selected = tablist?.querySelector('[aria-selected="true"]');
+  if (releases.length > 1 && selected && tablist.scrollWidth > tablist.clientWidth) {
+    // A row too long for its width scrolls sideways; the selected tab is brought into its middle, and a tab wider
+    // than the row to its start.
+    const [tab, row] = [selected.getBoundingClientRect(), tablist.getBoundingClientRect()];
+    if (tab.left < row.left || tab.right > row.right) tablist.scrollLeft += tab.left - row.left - Math.max(0, (row.width - tab.width) / 2);
+  }
+  if (restoreTabFocus) selected?.focus();
 }
 
 // Version releases reuse the shared album context menu; "Separate release" records a version rule.
@@ -2349,7 +2454,7 @@ function canConfirmMissingAlbumRemoval(album) {
 }
 
 function buildMissingAlbumRemovalConfirmation(album) {
-  const albumName = String(album?.name || 'this album').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || 'this album').trim() || 'this album';
   return {
     title: 'Remove album?',
     message: `Remove “${albumName}” from Album Haven? Its local files are already missing. This removes the album and its Album Haven data. It does not delete files from disk.`,
@@ -2475,23 +2580,6 @@ function getMissingAlbumRescanResult(albumKey) {
 
 function clearMissingAlbumRescanResult() {
   missingAlbumRescanResult = null;
-}
-
-async function keepMissingAlbum(album) {
-  const albumKey = getTrackModalAlbumRequestKey(album) || String(album?.key || '').trim();
-  if (typeof closeTrackModal === 'function') closeTrackModal();
-  if (!albumKey) return false;
-  try {
-    const response = await fetch(`/api/library/albums/${encodeURIComponent(albumKey)}/keep-missing`, {
-      method: 'POST',
-      headers: { Accept: 'application/json' },
-    });
-    if (!response.ok) throw new Error('Unable to keep this album.');
-    return true;
-  } catch (error) {
-    if (typeof showToast === 'function') showToast(error?.message || 'Unable to keep this album.', 'error', 3600);
-    return false;
-  }
 }
 
 async function rescanMissingAlbum(album, button) {
@@ -2682,17 +2770,25 @@ function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
 }
 
+const renderedTrackModalHeaderHtml = new WeakMap();
+
 // The Album Details header in the chosen layout. The loading state renders it too, so the dialog takes
 // that layout at once instead of after the details arrive (INT-040).
-function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
+function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
   return buildAlbumDetailsHeaderHtml({
     layout: String(document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar').trim().toLowerCase(),
     artist: albumDisplayArtist(album),
-    album: album.display_name || album.name || 'Album',
-    year: album.display_year || album.year || '',
-    releaseType: album.release_type || 'ALBUM',
+    artistCredit: albumDetailsArtistCredit(album),
+    artistRomanized: albumDetailsRomanizedArtist(album),
+    artistAlternatives: album.musicbrainz_release?.artist_alternative_names,
+    album: album.display_title || album.display_name || album.name || 'Album',
+    alternativeTitles: album.musicbrainz_release?.alternative_titles,
+    year: albumShownYear(album),
+    releaseType: albumDetailsReleaseType(album),
+    genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
-    tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
+    // The edition is named by its tab (renderTrackModalTabs).
+    tags: [missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
   });
@@ -2834,9 +2930,21 @@ function renderTrackModalRelease(album) {
   );
   const coverSourceBeneathHtml = coverSourceBadgeBeneath
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
+  let writtenHeaderHtml = '';
   if (!coverOnly && els.header) {
-    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing }));
-    els = getTrackModalElements();
+    const headerHtml = buildTrackModalHeaderHtml(album, { missing: albumMissing });
+    // The summary render and the hydrated details usually build the same header;
+    // rewriting it replaced Close and the header actions under the pointer
+    // (a close click then waited ~500 ms for the new button). Other owners edit
+    // the header in place (closing clears the title), so the live DOM must
+    // still be exactly what this render wrote.
+    const rendered = renderedTrackModalHeaderHtml.get(els.header);
+    if (typeof restoreAlbumDetailsTitle === 'function') restoreAlbumDetailsTitle(els.header.querySelector?.('.album-details-header__primary'));
+    if (rendered?.built !== headerHtml || !isHtmlAroundMetadataPillList(els.header, rendered.around)) {
+      replaceHtmlKeepingOpenMetadataPillList(els.header, headerHtml, writeAlbumDetailsHeader);
+      writtenHeaderHtml = headerHtml;
+      els = getTrackModalElements();
+    }
   }
   if (!coverOnly && els.folder) {
     els.folder.dataset.album = '';
@@ -2846,6 +2954,13 @@ function renderTrackModalRelease(album) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = resolvedAlbumKey;
   }
+  // Recorded with the keys just set on its buttons, which are part of what this render wrote.
+  if (writtenHeaderHtml) {
+    renderedTrackModalHeaderHtml.set(els.header, {
+      built: writtenHeaderHtml, around: htmlAroundMetadataPillList(els.header),
+    });
+  }
+  if (!coverOnly && typeof watchAlbumDetailsTitle === 'function') watchAlbumDetailsTitle(els.header);
   if (!coverOnly && els.missingWarning) {
     const rescanResult = getMissingAlbumRescanResult(resolvedAlbumKey);
     let missingWarningHtml = '';
@@ -2941,8 +3056,8 @@ function renderTrackModalRelease(album) {
       : ' data-lightbox-gallery="visible"';
     const frontCoverHtml = renderAlbumArtbox({
       state: 'ready',
-      label: `Album cover for ${album.name}`,
-      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
+      label: `Album cover for ${album.display_title || album.name}`,
+      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.display_title || album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
@@ -2994,11 +3109,16 @@ function renderTrackModalRelease(album) {
           else mountedCoverImage.removeAttribute('data-cover-ref');
           if (remoteCoverUrlRaw) mountedCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
           else mountedCoverImage.removeAttribute('data-remote-cover-url');
-          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.name || '')}`);
+          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.display_title || album?.name || '')}`);
         }
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
         modalCoverImage = mountedCoverImage;
+        // The loading view's picture, decoded before the details came, still takes the sharp tier here.
+        if (mountedCoverImage.getAttribute('data-loading-view-cover') === '1') {
+          mountedCoverImage.removeAttribute('data-loading-view-cover');
+          if (coverImageIsDecoded(mountedCoverImage)) handleTrackModalCoverImageLoad(mountedCoverImage);
+        }
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
@@ -3047,8 +3167,8 @@ function renderTrackModalRelease(album) {
     const emptyCoverHtml = renderAlbumArtbox({
       state: activeSelectedCover ? 'missing' : 'empty',
       label: activeSelectedCover
-        ? `Selected cover ${selectedCoverIndex + 1} for ${album.name || 'Album'} is unavailable`
-        : `${album.name || 'Album'} has no cover art`,
+        ? `Selected cover ${selectedCoverIndex + 1} for ${album.display_title || album.name || 'Album'} is unavailable`
+        : `${album.display_title || album.name || 'Album'} has no cover art`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
@@ -3093,7 +3213,7 @@ function renderTrackModalRelease(album) {
   const tracks = Array.isArray(activeDuplicateSource?.tracks)
     ? activeDuplicateSource.tracks
     : (Array.isArray(album.tracks) ? album.tracks : []);
-  const grouped = groupAlbumTracks(tracks);
+  const grouped = groupAlbumTracks(tracks, album);
   const bonusGroups = grouped.groups.filter((group) => group.isBonus);
   const mainGroups = grouped.groups.filter((group) => !group.isBonus);
   const mainSeconds = mainGroups.reduce((sum, group) => sum + group.tracks.reduce((inner, track) => inner + (Number(track.duration_seconds) || 0), 0), 0);
@@ -3106,9 +3226,7 @@ function renderTrackModalRelease(album) {
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
       els.duplicateWarning.hidden = false;
       // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
-      els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
-        severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-      });
+      els.duplicateWarning.innerHTML = buildDuplicateCopyAlertsHtml(duplicateSources);
       els.duplicateTabs.hidden = false;
       els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
         activeIndex: duplicateSourceIndex,
@@ -3123,10 +3241,8 @@ function renderTrackModalRelease(album) {
     }
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
-  const duplicateReview = !albumMissing && duplicateSources.length < 2 && album.duplicate_copy_review?.length > 1
-    ? buildDuplicateCopyReviewHtml(album, 'album-duplicate-review')
-    : '';
-  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength) + duplicateReview;
+  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files.
+  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (!albumMissing && typeof requestSearchHighlights === 'function') {
     refreshAlbumTrackSearchHighlights(els.list, tracks, album);
@@ -3195,8 +3311,11 @@ function isBonusDiscTrack(track) {
 }
 
 
-function groupAlbumTracks(tracks) {
+function groupAlbumTracks(tracks, album = null) {
   const safeTracks = orderAlbumTracks(tracks);
+  // The matched MusicBrainz release decides where the main album ends; without it the
+  // disc labels and tags are the local guess.
+  const lastMainDisc = Number(album?.musicbrainz_release?.last_main_disc_number) || 0;
 
   const explicitDiscs = Array.from(new Set(
     safeTracks
@@ -3281,7 +3400,9 @@ function groupAlbumTracks(tracks) {
       discNumber: groups.get(key).discNumber,
       discLabel: groups.get(key).discLabel,
       discSubtitle: groups.get(key).discSubtitle,
-      isBonus: Boolean(groups.get(key).isBonus),
+      isBonus: lastMainDisc
+        ? (groups.get(key).discNumber || 1) > lastMainDisc
+        : Boolean(groups.get(key).isBonus),
       tracks: groups.get(key).tracks,
     })),
   };
@@ -3297,13 +3418,15 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
   list.albumTrackSearchHighlightRender = render;
   if (!query) return;
   const rows = Array.isArray(album?.track_rows) ? album.track_rows : [];
-  const texts = [...(tracks || []), ...rows].flatMap((track) => [track?.title, track?.secondary_artist]);
+  // Every text a row can show: the tag title and credit line, and a correction shown in their place.
+  const texts = [...(tracks || []), ...rows].flatMap((track) => [
+    track?.title, track?.secondary_artist, track?.display_title, track?.display_artist]);
   void requestSearchHighlights(texts).then((answered) => {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
       const title = row.querySelector('.album-track-table__title');
-      const titleText = title?.firstChild;
-      if (!titleText || titleText.nodeType !== Node.TEXT_NODE) return;
+      const titleText = albumTrackTitleText(title);
+      if (!titleText) return;
       // Album Details marks the matching track, not the letters in its title (owner 2026-11-21).
       const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
       if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;
@@ -3313,8 +3436,160 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
   }).catch(() => {});
 }
 
+// Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
+// (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set that is another
+// release (release_set) follows the album's songs under that release's heading, one heading per release; a set
+// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
+// a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
+// The sets after the album's songs are numbered on from that disc's last number (continuedNumber), their tags kept.
+// The bonus songs of a joined album (joined_bonus) stand in their edition's order (joined_position), whatever
+// numbers their own files carry: on a bonus disc they are numbered by it.
+function placeLeftoverSets(groups, trackRowByPath, inOrder) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
+  const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
+  const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
+  const joinedPosition = (track) => Number(rowOf(track)?.joined_position) || 0;
+  const tracks = groups.flatMap((group) => group.tracks);
+  if (!tracks.some(moved)) return groups;
+  let placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !moved(track)) }))
+    .filter((group) => group.tracks.length);
+  const editionDiscs = new Map();
+  tracks.filter((track) => !isLocalExtra(track) && editionDisc(track)).forEach((track) => {
+    const number = editionDisc(track);
+    if (!editionDiscs.has(number)) {
+      editionDiscs.set(number, { discNumber: number, discLabel: `CD${number}`, isBonus: true, tracks: [],
+        discSubtitle: String(rowOf(track).edition_disc.title || '').trim() });
+    }
+    editionDiscs.get(number).tracks.push(track);
+  });
+  editionDiscs.forEach((disc) => {
+    disc.isJoinedBonus = disc.tracks.every((track) => Boolean(rowOf(track).joined_bonus));
+    if (!disc.tracks.every(joinedPosition)) return;
+    disc.tracks = disc.tracks.sort((left, right) => joinedPosition(left) - joinedPosition(right))
+      .map((track) => ({ ...track, continuedNumber: joinedPosition(track) }));
+  });
+  [...editionDiscs.values()].sort((left, right) => left.discNumber - right.discNumber).forEach((disc) => {
+    const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
+    placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
+  });
+  // Before a joined bonus disc shown as CD 2, the album's songs without a disc number are CD 1.
+  const [first] = placed;
+  if (first && !first.discLabel && !first.discNumber && !placed.some((group) => group.discNumber === 1)
+    && placed.some((group) => group.isJoinedBonus && group.discNumber === 2)) {
+    placed = [{ ...first, discLabel: 'CD1' }, ...placed.slice(1)];
+  }
+  // Release sets first, each release's songs together in its first song's place; LOCAL EXTRAS last.
+  const headingRank = new Map();
+  const extras = tracks.filter(isLocalExtra).map((track, index) => {
+    const row = rowOf(track);
+    const heading = row.local_extra ? '' : String(row.section || '');
+    if (!headingRank.has(heading)) headingRank.set(heading, row.local_extra ? Infinity : index);
+    return { track, rank: headingRank.get(heading), index };
+  }).sort((left, right) => left.rank - right.rank || joinedPosition(left.track) - joinedPosition(right.track)
+    || left.index - right.index).map((item) => item.track);
+  if (!extras.length) return placed;
+  const last = placed.length ? placed[placed.length - 1] : { ...groups[0], tracks: [] };
+  const from = Math.max(0, ...last.tracks.map((track, index) => Number(getAlbumTrackDisplayNumber(track, index)) || 0));
+  const numbered = extras.map((track, index) => ({ ...track, continuedNumber: from + index + 1 }));
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...numbered] }];
+}
+
+// The tracks found nowhere (local_extra) that come before their disc's last song of the matched release, at a track
+// number no other file of the disc has (a place of the album's own numbering, not another folder's songs beside it):
+// shown in their place, labelled "Local only", not under LOCAL EXTRAS.
+function inOrderLocalOnly(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const apart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
+  return new Set(groups.flatMap((group) => {
+    const last = group.tracks.findLastIndex((track) => !apart(track));
+    const number = (track) => Number(track.track_number) || 0;
+    const files = new Map();
+    group.tracks.forEach((track) => files.set(number(track), (files.get(number(track)) || 0) + 1));
+    return group.tracks.filter((track, index) => index < last && rowOf(track)?.local_extra && number(track) > 0
+      && files.get(number(track)) === 1);
+  }));
+}
+
+// A broken file proposed for deletion (display_local_only, from the Edits Queue's waiting row) closes the album under
+// "LOCAL ONLY" until it is removed; the album's other songs are headed with its name, unless they have a heading.
+const LOCAL_ONLY_SECTION = 'LOCAL ONLY';
+function placeLocalOnly(groups) {
+  const localOnly = groups.flatMap((group) => group.tracks.filter((track) => track.display_local_only));
+  if (!localOnly.length) return groups;
+  const placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !track.display_local_only) }))
+    .filter((group) => group.tracks.length);
+  if (!placed.length) return [{ ...groups[0], tracks: localOnly }];
+  const last = placed[placed.length - 1];
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...localOnly] }];
+}
+
+// The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
+// name, never a sub-section. A disc whose songs sit on one release CD takes that CD's name
+// (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
+function nameReleaseDiscs(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const releaseDisc = (track) => Number(rowOf(track)?.release_disc) || 0;
+  const discName = (track) => String(rowOf(track)?.disc_name || '').trim();
+  // A song set placed apart (placeLeftoverSets) has no release CD and never decides one.
+  const placedApart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
+  return groups.flatMap((found) => {
+    const own = found.tracks.filter((track) => !placedApart(track));
+    // A disc is named by its own songs' tags, not by those of a disc placed apart from it.
+    const group = own.length && own.length < found.tracks.length ? { ...found,
+      discSubtitle: own.map((track) => String(track.disc_subtitle || '').trim()).find(Boolean) || '' } : found;
+    const discs = [...new Set(own.map(releaseDisc))].sort((left, right) => left - right);
+    if (!own.length || discs.includes(0) || (discs.length > 1 && groups.length > 1)) return [group];
+    if (discs.length === 1) return [{ ...group, discSubtitle: group.discSubtitle || discName(own[0]) }];
+    const apart = group.tracks.filter(placedApart);
+    return discs.map((number, index) => {
+      const tracks = own.filter((track) => releaseDisc(track) === number);
+      return { ...group, tracks: index ? tracks : [...tracks, ...apart], discNumber: number, discLabel: `CD${number}`,
+        discSubtitle: discName(tracks[0]) };
+    });
+  });
+}
+
+// A track at the place a MusicBrainz correction shows it (the matched edition's order, a renumbered extra), as
+// the server sends it beside the unchanged tags; the tags change when the Edits Queue writes them.
+function shownAlbumTrackPlace(track) {
+  const number = getPositiveAlbumTrackSortNumber(track?.display_track_number);
+  const disc = getPositiveAlbumTrackSortNumber(track?.display_disc_number);
+  if (number === null && disc === null) return track;
+  return { ...track, ...(number === null ? {} : { track_number: number }), ...(disc === null ? {} : { disc_number: disc }) };
+}
+
+// Another copy of the album lists its own files, which the album's rows do not name. Each such file takes the row
+// of the album's own song at its place with its title (the same song in another file), so a copy shows what the
+// album shows for it: a cover's original band, guests, a corrected title. One pass over the album's songs and one
+// over the copy's; a file whose song the album lacks stays without a row. Returns the corrected title of each such
+// file, by its path: that one the album's song carries itself, not its row. The album's own files are listed again
+// in their copy's tab, from the copy's list, which carries no corrected title: each takes its own by its path.
+function addCopyTrackRows(trackRowByPath, tracks, album) {
+  const pathOf = (track) => String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
+  const correctedTitles = new Map();
+  for (const own of Array.isArray(album?.tracks) ? album.tracks : []) {
+    if (own?.display_title && pathOf(own)) correctedTitles.set(pathOf(own), own.display_title);
+  }
+  if (!trackRowByPath.size || tracks.every((track) => trackRowByPath.has(pathOf(track)))) return correctedTitles;
+  const songOf = (track) => [getPositiveAlbumTrackSortNumber(track?.disc_number) || 1,
+    getPositiveAlbumTrackSortNumber(track?.track_number) || 0, String(track?.title || '').trim().toLocaleLowerCase()].join('\u0000');
+  const rowBySong = new Map();
+  for (const own of Array.isArray(album?.tracks) ? album.tracks : []) {
+    const row = trackRowByPath.get(pathOf(own));
+    if (row && !rowBySong.has(songOf(own))) rowBySong.set(songOf(own), [row, own.display_title]);
+  }
+  for (const track of tracks) {
+    const path = pathOf(track);
+    const [row, correctedTitle] = (path && !trackRowByPath.has(path) && rowBySong.get(songOf(track))) || [];
+    if (row) trackRowByPath.set(path, row);
+    if (row && correctedTitle) correctedTitles.set(path, correctedTitle);
+  }
+  return correctedTitles;
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
-  const grouped = groupAlbumTracks(tracks);
+  const grouped = groupAlbumTracks((Array.isArray(tracks) ? tracks : []).map(shownAlbumTrackPlace), album);
   const playback = getPlayerPlaybackSnapshot();
   const currentTrackPath = String(state.player.current?.path || '');
   const trackRows = Array.isArray(album?.track_rows) ? album.track_rows : [];
@@ -3326,11 +3601,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       })
       .filter(Boolean)
   );
+  const copyCorrectedTitles = addCopyTrackRows(trackRowByPath, Array.isArray(tracks) ? tracks : [], album);
 
   const query = String(state.view?.query || '').trim().toLocaleLowerCase();
-  const sectionTitleByFirstTrack = new Map((Array.isArray(album?.track_sections) ? album.track_sections : [])
-    .map((section) => [String(section?.first_track_path || '').trim(), String(section?.title || '').trim()])
-    .filter(([path, title]) => path && title));
   const albumPreference = album?.album_preference || {};
   // The literal search's own matcher marks rows; without it, the typed query matches title or shown artist.
   const rowMatchesSearch = typeof searchMatchesTrackRow === 'function'
@@ -3340,7 +3613,12 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const componentGroups = grouped.groups.map((group) => {
+  const localOnly = inOrderLocalOnly(grouped.groups, trackRowByPath);
+  const discGroups = placeLocalOnly(
+    placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath, localOnly));
+  const albumSection = discGroups.some((group) => group.tracks.some((track) => track.display_local_only))
+    ? String(album?.display_title || album?.name || '').trim() : '';
+  const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
       discLabel = `CD ${group.discNumber}`;
@@ -3363,14 +3641,24 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const currentTimeDisplay = isCurrentTrack
         ? `${formatLoopTime(playback.currentTime || 0)} / ${duration || formatTrackDuration(playback.duration) || '0:00'}`
         : duration;
-      const trackValue = getAlbumTrackDisplayNumber(track, index);
+      const trackValue = track.continuedNumber || getAlbumTrackDisplayNumber(track, index);
       const trackRow = trackRowByPath.get(trackPath) || null;
-      const displayTitle = String(trackRow?.title || track.title || '').trim();
+      // An applied MusicBrainz data correction (S4) shows in place of the tag; the tag stays.
+      const displayTitle = String(track.display_title || copyCorrectedTitles.get(trackPath) || trackRow?.title
+        || track.title || '').trim();
+      // The shown title's Latin form (S7): a corrected title has its own; the tag's shows beside the tag title alone.
+      const latinForm = displayTitle === String(trackRow?.title || '').trim()
+        ? { text: trackRow?.title_transliteration, language: trackRow?.title_transliteration_language }
+        : { text: track.display_title_transliteration, language: track.display_title_transliteration_language };
       // Owner (2026-11-29, TRACK-ARTIST-FEATURED): a track without the server's row (an edited credit not yet read
       // back) still shows its own artist when that artist is not the album's.
-      const secondaryArtist = trackRow
+      const taggedSecondary = trackRow
         ? String(trackRow.secondary_artist || '').trim()
         : fallbackTrackSecondaryArtist(track, album);
+      // The server's row already holds a corrected artist's line and its names; only a track without that row
+      // shows the corrected artist itself.
+      const secondaryArtist = !trackRow && taggedSecondary && track.display_artist
+        ? String(track.display_artist) : taggedSecondary;
       return {
         path: trackPath,
         ...(cueSegmentRef ? { cueSegmentRef } : {}),
@@ -3389,6 +3677,25 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         originalDuration: duration,
         trackNumber: trackValue,
         secondaryArtist,
+        // The line's names, each linked to its gallery, while the line is the server's (not a corrected artist).
+        secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
+        // Not when Settings excludes its language (D2 row 21).
+        titleTransliteration: typeof latinFormShown !== 'function' || latinFormShown(latinForm.language)
+          ? String(latinForm.text || '').trim() : '',
+        titleTransliterationLanguage: String(latinForm.language || ''),
+        // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
+        titleTranslation: displayTitle === String(trackRow?.title || '').trim()
+          ? String(trackRow?.title_translation || '').trim() : '',
+        // The matched release's sub-section heading (S8); never a tag.
+        section: track.display_local_only ? LOCAL_ONLY_SECTION
+          : localOnly.has(track) ? '' : String(trackRow?.section || '').trim() || albumSection,
+        localOnly: localOnly.has(track),
+        // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
+        editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
+        // A set on the album's Discogs release (EXTRA - Discogs): that release's id.
+        editionDiscogsReleaseId: String(trackRow?.edition_discogs_release_id || ''),
+        // A covered track's original band, "(Ironvale cover)" after the title; never a tag.
+        coverOfArtist: String(trackRow?.cover_of_artist || '').trim(),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),
@@ -3397,7 +3704,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
-        sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
     const discSeconds = componentTracks.reduce((seconds, track) => (
@@ -3409,6 +3715,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       discSubtitle: group.discSubtitle,
       discMatchesSearch,
       isBonus: Boolean(group.isBonus),
+      isJoinedBonus: Boolean(group.isJoinedBonus),
       lengthDisplay: discSeconds > 0 ? (formatTrackDuration(discSeconds) || formatAlbumDuration(discSeconds)) : '',
       discRating: discRatingByKey.get(getTrackDiscRatingKey(group.tracks[0])) ?? null,
       tracks: componentTracks,
@@ -3422,7 +3729,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
     && componentGroups.some((group) => !group.isBonus);
   // A later disc with its own name (e.g. Kultivator CD 2 "Waiting Paths") gets its own length.
-  const hasNamedLaterDisc = componentGroups.some((group, index) => index > 0 && Boolean(group.discSubtitle));
+  // A joined bonus disc always has a name, and closes with the main album's, its own and the total length instead.
+  const hasNamedLaterDisc = componentGroups.some((group, index) => (
+    index > 0 && Boolean(group.discSubtitle) && !group.isJoinedBonus));
   const durationForGroups = (isBonus) => componentGroups
     .filter((group) => group.isBonus === isBonus)
     .reduce((total, group) => total + group.tracks.reduce((seconds, track) => (
@@ -3432,7 +3741,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
 
-    multiDisc: grouped.multiDisc,
+    multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),
     mainLength: hasMainAndBonusDiscs && durationForGroups(false) > 0 ? (formatTrackDuration(durationForGroups(false)) || formatAlbumDuration(durationForGroups(false))) : '',
@@ -3484,17 +3793,23 @@ function getAlbumPlaybackContext(album) {
 }
 
 function buildQueueTracksForAlbum(album, startingTrackPath = '') {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  const grouped = groupAlbumTracks(tracks);
+  // Played in the order Album Details shows (shownAlbumTrackPlace).
+  const tracks = (Array.isArray(album?.tracks) ? album.tracks : []).map(shownAlbumTrackPlace);
+  const grouped = groupAlbumTracks(tracks, album);
   const matchingGroup = grouped.groups.find((group) => (
     Array.isArray(group.tracks) && group.tracks.some((track) => String(
       track.path || track.cue_segment_ref || track.cueSegmentRef || '',
     ) === String(startingTrackPath || ''))
   ));
-  const fallbackGroup = grouped.groups.find((group) => Array.isArray(group.tracks) && group.tracks.length);
-  const queueTracks = Array.isArray((matchingGroup || fallbackGroup)?.tracks)
-    ? (matchingGroup || fallbackGroup).tracks.map((track) => buildPlayerTrackPayload(track, album)).filter(Boolean)
-    : [];
+  const startingGroup = matchingGroup || grouped.groups.find((group) => Array.isArray(group.tracks) && group.tracks.length);
+  // A main CD plays on through the album's other main CDs in disc order; a bonus disc plays alone.
+  const queueGroups = startingGroup && !startingGroup.isBonus
+    ? grouped.groups.filter((group) => !group.isBonus)
+    : [startingGroup].filter(Boolean);
+  const queueTracks = queueGroups
+    .flatMap((group) => (Array.isArray(group.tracks) ? group.tracks : []))
+    .map((track) => buildPlayerTrackPayload(track, album))
+    .filter(Boolean);
   const currentIndex = queueTracks.findIndex((track) => String(track.path || '') === String(startingTrackPath || ''));
   return {
     tracks: queueTracks,

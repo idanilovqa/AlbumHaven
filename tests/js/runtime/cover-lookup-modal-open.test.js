@@ -3148,3 +3148,34 @@ test('the split chooser lists releases in the gallery order: artist, then year, 
 
   assert.deepEqual([...listed], ['Аквариум 2005 Ремиксы', 'ДДТ 2000 Ремиксы', 'ДДТ 2000 Ремиксы2', 'ДДТ 2001 Ремиксы']);
 });
+
+test('the shared current-release chooser lists the albums with its own text and resolves to the chosen one', async () => {
+  const releases = [
+    { album_id: 31, key: 'a::one', name: 'One', album_artist: 'A', year: 2001, track_count: 1 },
+    { album_id: 32, key: 'a::two', name: 'Two', album_artist: 'A', year: 2001, track_count: 2 },
+  ];
+  const dialogs = [];
+  const context = { window: {}, state: { coverLookup: { tasks: [], modal: {} } }, console, URLSearchParams,
+    document: { body: { classList: { add: () => {} } }, getElementById: () => null } };
+  context.NavigationTree = {
+    renderItem: (item) => `<button ${Object.keys(item.attributes)[0]}="${Object.values(item.attributes)[0]}">${item.label}</button>`,
+    setItemSelected: () => {},
+  };
+  context.window.NavigationTree = context.NavigationTree;
+  context.buildUtilityAlbumArtbox = () => '';
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return '32'; };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+
+  const chosen = await context.chooseCurrentAlbumRelease(releases, {
+    title: 'Album regrouped', message: 'Pick one.', submitLabel: 'Open album', ariaLabel: 'Current releases',
+  });
+
+  assert.equal(chosen.album_id, 32);
+  assert.equal(dialogs[0].title, 'Album regrouped');
+  assert.equal(dialogs[0].submitLabel, 'Open album');
+  assert.equal(dialogs[0].submitEnabled, false);
+  assert.match(dialogs[0].contentHtml, /^<p class="confirm-modal-text">Pick one\.<\/p><nav class="navigation-tree navigation-tree--choice" aria-label="Current releases"><button data-album-release-choice="31">One<\/button><button data-album-release-choice="32">Two<\/button><\/nav>$/);
+  context.showAppFormDialog = async () => null;
+  assert.equal(await context.chooseCurrentAlbumRelease(releases, { title: 't', message: 'm' }), null);
+});

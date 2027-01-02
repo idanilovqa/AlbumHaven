@@ -8,6 +8,7 @@ decision 2026-12-10).
 from __future__ import annotations
 
 _A = "py:routes/api_wave_a_asgi_routes.py#"
+_C = "py:routes/musicbrainz_corrections_asgi.py#"
 _D = "py:routes/api_wave_d_asgi_routes.py#"
 _R = "py:routes/api_read_asgi_routes.py#"
 
@@ -53,6 +54,54 @@ _PROOFS = {
     ),
     _D + "utilities_fetch_cover": ((20, 14000), {"filesystem_enumerations": 0, "stat_calls": 4, "open_calls": 0, "media_parses": 0}, "stat_calls"),
     _D + "utilities_fetch_covers_unsuccessful": ((20, 160000), {"candidate_rows": 0, "builder_calls": 1}, "candidate_rows"),
+    _C + "clear_applied": (
+        (10, 15000),
+        {"pool_leases": 1, "sql_statements": 10, "candidate_rows": 12},
+        "candidate_rows",
+    ),
+    _C + "decide_rows": (
+        (10, 15000),
+        {"pool_leases": 1, "sql_statements": 10, "candidate_rows": 12},
+        "candidate_rows",
+    ),
+    _C + "get_edits_queue": (
+        (10, 15000),
+        {"pool_leases": 3, "sql_statements": 6, "candidate_rows": 600},
+        "candidate_rows",
+    ),
+    # The filter's menu: whether the states are complete, and the totals by state and kind.
+    _C + "get_edits_queue_filter": (
+        (10, 15000),
+        {"pool_leases": 2, "sql_statements": 2, "candidate_rows": 0},
+        "candidate_rows",
+    ),
+    # One page of the Flat view: the next and the moved albums and the next loose tracks (51 each at most, a track's
+    # changes at most four), and the kept albums' rows by key.
+    _C + "get_edits_queue_flat_page": (
+        (60, 15000),
+        {"pool_leases": 1, "sql_statements": 4, "candidate_rows": 357},
+        "candidate_rows",
+    ),
+    _C + "get_edits_queue_page": (
+        (10, 15000),
+        {"pool_leases": 1, "sql_statements": 2, "candidate_rows": 60},
+        "candidate_rows",
+    ),
+    _C + "list_correction_albums": (
+        (10, 15000),
+        {"pool_leases": 1, "sql_statements": 3, "candidate_rows": 102},
+        "candidate_rows",
+    ),
+    _A + "utilities_combine_album_folders": (
+        (20, 1000),
+        {"pool_leases": 3, "sql_statements": 11, "transactions": 5, "filesystem_enumerations": 4, "stat_calls": 59, "path_resolves": 7, "open_calls": 3, "builder_calls": 0},
+        "stat_calls",
+    ),
+    _C + "undo_written_cue": (
+        (20, 14000),
+        {"pool_leases": 3, "sql_statements": 4, "filesystem_enumerations": 0, "stat_calls": 2, "path_resolves": 3, "open_calls": 1, "media_parses": 0},
+        "stat_calls",
+    ),
 }
 
 

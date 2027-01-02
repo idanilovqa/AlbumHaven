@@ -212,7 +212,7 @@ test('Problems readers include both album and file reasons while excluding propo
   }
   const Pom = loadPom('utilityProblematicFilesTab.js', 'UtilityProblematicFilesTab', {
     BasePage: class {},
-    UtilityMainBody: class { constructor(page) { this.detail = page; } },
+    UtilityMainBody: class { constructor(page) { this.detail = page; this.detailCover = page; } },
     UtilitySearchSection: class {},
     UtilitySidebarSection: class {},
   });

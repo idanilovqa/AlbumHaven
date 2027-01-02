@@ -196,7 +196,8 @@ def test_each_reader_seeks_for_itself_so_their_order_does_not_matter(tmp_path):
 @pytest.mark.parametrize("failure", ["unparseable", "mutagen-raises"])
 def test_a_file_mutagen_cannot_read_gives_todays_answer_and_closes_its_handle_once(tmp_path, monkeypatch, failure):
     """6.5: a file mutagen cannot parse still gives what it gave before (no mutagen tags; the APE tags, if
-    any), and a mutagen error falls back the same way; either way the one handle is closed exactly once."""
+    any), and a mutagen error falls back the same way; either way the one handle is closed exactly once. Where
+    mutagen itself finds no audio, the answer also says why; another program's error says nothing of the file."""
     path = tmp_path / "broken.mp3"
     path.write_bytes(b"not audio at all" + _ape_item_and_footer())
     tracked = _OneHandleOpen()
@@ -207,6 +208,8 @@ def test_a_file_mutagen_cannot_read_gives_todays_answer_and_closes_its_handle_on
 
         monkeypatch.setattr(metadata, "MutagenFile", raising)
 
-    assert metadata.read_tags(path) == {"title": "Hello"}
+    problem = {} if failure == "mutagen-raises" else {
+        "AUDIO_READ_PROBLEM": {"cause": "HeaderNotFoundError", "tags_read": True}}
+    assert metadata.read_tags(path) == {"title": "Hello", **problem}
     assert len(tracked.handles) == 1
     assert type(tracked.handles[0]).closes == 1 and tracked.handles[0].closed

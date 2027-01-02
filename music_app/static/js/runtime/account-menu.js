@@ -19,8 +19,9 @@ function attachAccountMenu(component, options = {}) {
     if (restoreFocus) trigger.focus();
   };
   const position = () => {
-    if (typeof options?.position === 'function') options.position(trigger, menu);
-    if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger);
+    const place = typeof options?.position === 'function' ? () => options.position(trigger, menu) : undefined;
+    if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger, { place });
+    else place?.();
   };
   const open = (last = false, focusItem = true) => {
     if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, () => close(false));
@@ -31,9 +32,6 @@ function attachAccountMenu(component, options = {}) {
     if (focusItem) (last ? items[items.length - 1] : items[0])?.focus({ preventScroll: true });
     options?.onOpen?.(menu);
   };
-  on(globalThis, 'resize', () => {
-    if (!menu.hidden) position();
-  });
   const reject = (event) => {
     event.preventDefault();
     event.stopImmediatePropagation();

@@ -7164,7 +7164,7 @@ def test_asgi_second_artbox_accepts_only_new_album_art(app, monkeypatch):
         def __init__(self, _config):
             pass
 
-        def build_album_detail_payload_by_id(self, album_id):
+        def album_cover_by_id(self, album_id):
             assert album_id == 41
             return {"cover_path": str(cover.resolve()), "remote_cover_url": "https://img.example/front.jpg"}
 
@@ -7240,7 +7240,7 @@ def test_asgi_second_artbox_saves_up_to_three_ordered_covers(app, monkeypatch):
     monkeypatch.setattr(asgi_routes, "_resolved_snapshot_album_context", lambda *_args: (None, 41, None))
     monkeypatch.setattr(
         browse_module, "PostgresLibraryBrowseRepository",
-        lambda _config: SimpleNamespace(build_album_detail_payload_by_id=lambda _album_id: {"cover_path": ""}),
+        lambda _config: SimpleNamespace(album_cover_by_id=lambda _album_id: {"cover_path": ""}),
     )
     monkeypatch.setattr(
         asgi_routes, "AlbumCoverCandidateSnapshotRepository",
@@ -7348,7 +7348,7 @@ def test_asgi_second_artbox_refuses_a_picture_visually_the_same_as_the_first_art
         def __init__(self, _config):
             pass
 
-        def build_album_detail_payload_by_id(self, album_id):
+        def album_cover_by_id(self, album_id):
             return {"cover_path": front if first_artbox == "cover" else None}
 
     class FakeArtworks:
@@ -7400,7 +7400,7 @@ def test_asgi_second_artbox_answers_readably_when_the_database_fails(app, monkey
     monkeypatch.setattr(asgi_routes, "_resolved_snapshot_album_context", lambda *_args: (None, 41, None))
     monkeypatch.setattr(
         browse_module, "PostgresLibraryBrowseRepository",
-        lambda _config: SimpleNamespace(build_album_detail_payload_by_id=lambda _album_id: {"cover_path": ""}),
+        lambda _config: SimpleNamespace(album_cover_by_id=lambda _album_id: {"cover_path": ""}),
     )
     monkeypatch.setattr(
         asgi_routes, "AlbumCoverCandidateSnapshotRepository",

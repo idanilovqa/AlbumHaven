@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
+from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.recent_albums import PostgresRecentAlbums
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
 from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
@@ -87,4 +88,5 @@ async def recent_albums(request: Request) -> JSONResponse:
     )).as_payload()
     for album in albums:
         album["allowed_actions"] = actions
-    return JSONResponse({"albums": albums}, headers=_NO_STORE)
+    payload = await run_in_threadpool(attach_artist_labels, _policy_config(request), {"albums": albums})
+    return JSONResponse(payload, headers=_NO_STORE)

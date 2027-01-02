@@ -315,10 +315,10 @@ test('one Apply saves the titles and the rating of a CUE album, a cleared rating
 test('a rating the server refuses is never shown as saved', async () => {
   const { context, editor, posted, shown } = rateCueAlbum({
     typed: { 'cue:1': { title: 'New One', album_rating: '11' }, 'cue:2': { title: 'New Two' } },
-    answer: () => ({ ok: false, error: 'Invalid CUE metadata correction.' }),
+    answer: () => ({ ok: false, error: 'Album Rating must be a whole number from 1 to 10, or empty.' }),
   });
 
-  await assert.rejects(context.applyCueMetadataDrafts(), /Invalid CUE metadata correction/);
+  await assert.rejects(context.applyCueMetadataDrafts(), /Album Rating must be a whole number/);
 
   assert.equal(posted.length, 1, 'nothing after the refused rating is sent');
   assert.deepEqual(shown, []);

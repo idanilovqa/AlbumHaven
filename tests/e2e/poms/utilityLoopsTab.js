@@ -86,7 +86,9 @@ export class UtilityLoopsTab extends BasePage {
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.loopTree = new UtilityLoopTree(page, testInfo);
     this.loopEntryCard = new UtilityLoopEntryCard(page, testInfo);
-    this.neutralKeyboardTarget = page.locator('body');
+    // Open Settings holds the focus on its own part, so the page's body cannot hold it: the place that claims no
+    // saved loop is that part.
+    this.neutralKeyboardTarget = page.locator('#utility-modal [data-window-focus]');
     this.emptyState = page.locator('#utility-problematic-detail .utility-empty-state').first();
     this.headerArtbox = page.locator('.utility-loop-detail-header .album-artbox');
     this.headerArtworkTrigger = page.locator('.utility-loop-detail-header .utility-artbox-trigger');

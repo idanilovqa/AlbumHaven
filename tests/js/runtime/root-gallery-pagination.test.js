@@ -773,3 +773,53 @@ test('a failed artist tree read is asked for again, one request at a time', asyn
   assert.equal(f.state.ui.rootArtistTreeDeferred, false);
   assert.equal(f.state.view.artists_sidebar.length, 2);
 });
+
+const SERIES_ID = '520f6fcd-251d-46cd-83a9-0bc725d42333';
+const seriesAlbums = (first, count) => Array.from({ length: count }, (_, i) => ({ key: `s${first + i}` }));
+function seriesFixture() {
+  const f = fixture();
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../../music_app/static/js/runtime/view-state-helpers.js'), 'utf8'), f.context);
+  f.context.buildApiUrl = () => `/view-data?surface=albums&series=${SERIES_ID}`;
+  Object.assign(f.state.view, {
+    selected_series: SERIES_ID, artist_count: 1, album_count: 120, artists_sidebar: [],
+    artist_groups: [{ artist: 'Long Meadow', albums: seriesAlbums(0, 50) }],
+    gallery_page: { revision: SERIES_ID, has_previous: false, previous_cursor: null, has_more: true, next_cursor: 'c50', end_cursor: 'c50', page_size: 50 },
+  });
+  return f;
+}
+
+test('a series loads its next page into its one group; the full count stays', async () => {
+  const f = seriesFixture();
+  const request = f.context.loadNextRootGalleryPage();
+  const asked = new URL(f.pending[0].url, 'http://localhost').searchParams;
+  assert.deepEqual([asked.get('series'), asked.get('gallery_cursor')], [SERIES_ID, 'c50']);
+  f.pending[0].resolve({
+    artist_groups: [{ artist: 'Long Meadow', albums: seriesAlbums(50, 50) }], album_count: 120,
+    gallery_page: { revision: SERIES_ID, has_previous: false, previous_cursor: null, has_more: true, next_cursor: 'c100', end_cursor: 'c100', page_size: 50 },
+  });
+  assert.equal(await request, true);
+  assert.equal(f.state.view.artist_groups.length, 1);
+  assert.deepEqual(Array.from(f.state.view.artist_groups[0].albums, album => album.key), seriesAlbums(0, 100).map(album => album.key));
+  assert.equal(f.state.view.album_count, 120);
+  assert.deepEqual([f.state.view.gallery_page.next_cursor, f.state.view.gallery_page.end_cursor], ['c100', 'c100']);
+});
+
+test('a series that changed is read again as far as it was loaded, and pages on from its new state', async () => {
+  const f = seriesFixture();
+  f.context.fetch = (url, options) => new Promise(resolve => f.pending.push({ url, options, resolve }));
+  f.context.renderView = options => f.renders.push(options);
+  f.context.buildApiUrl = () => `/view-data?surface=albums&series=${SERIES_ID}&gallery_through=c100`;
+  f.state.view.artist_groups = [{ artist: 'Long Meadow', albums: seriesAlbums(0, 100) }];
+  const request = f.context.loadNextRootGalleryPage();
+  f.pending[0].resolve({ status: 409, ok: false, json: async () => ({ restart_required: true }) });
+  await new Promise(resolve => setImmediate(resolve));
+  const asked = new URL(f.pending[1].url, 'http://localhost').searchParams;
+  assert.deepEqual([asked.get('series'), asked.get('gallery_through'), asked.has('gallery_cursor')], [SERIES_ID, 'c100', false]);
+  f.pending[1].resolve({ status: 200, ok: true, json: async () => ({
+    artist_groups: [{ artist: 'Long Meadow', albums: seriesAlbums(1, 99) }], album_count: 119,
+    gallery_page: { revision: 'changed', has_previous: false, previous_cursor: null, has_more: true, next_cursor: 'n99', end_cursor: 'n99', page_size: 50 },
+  }) });
+  assert.equal(await request, true);
+  assert.deepEqual(Array.from(f.state.view.artist_groups[0].albums, album => album.key), seriesAlbums(1, 99).map(album => album.key));
+  assert.deepEqual([f.state.view.album_count, f.state.view.gallery_page.revision, f.state.view.gallery_page.next_cursor], [119, 'changed', 'n99']);
+});

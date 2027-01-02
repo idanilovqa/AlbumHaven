@@ -169,7 +169,7 @@ async function mountApp(page, width) {
 async function openProblemFilter(page, { selected }) {
   await page.evaluate(({ selected }) => {
     document.getElementById('utility-modal').hidden = false;
-    window.getProblemReasonTypes = () => ['Album not found', 'Encoding problem', 'Missing cover art', 'Missing year'];
+    window.getProblemReasonTypes = () => ['Files missing', 'Encoding problem', 'Missing cover art', 'Missing year'];
     Object.assign(state.utility, { problematicFilesComplete: true, selectedProblemFilters: selected, problemDropdownOpen: true });
     renderProblemFilterControls({
       problemFilterButton: document.getElementById('utility-problem-filter-button'),
@@ -181,7 +181,7 @@ async function openProblemFilter(page, { selected }) {
 // Log History reuses the same field button as its "Period" anchor
 // (utility-renderers-and-actions.js) and opens the shared anchored app form.
 async function openLogHistoryPeriod(page) {
-  await openProblemFilter(page, { selected: ['Album not found'] });
+  await openProblemFilter(page, { selected: ['Files missing'] });
   await page.evaluate(() => {
     const button = document.getElementById('utility-problem-filter-button');
     const menu = document.getElementById('utility-problem-filter-menu');
@@ -227,7 +227,7 @@ const dropdowns = [
     anchor: '#gallery-sources-button', surface: '#gallery-sources-menu' },
   { name: 'PF filter', flush: ['right'], open: page => openProblemFilter(page, { selected: [] }),
     anchor: '#utility-problem-filter-button', surface: '#utility-problem-filter-menu' },
-  { name: 'PF filter with a selection', flush: ['right'], open: page => openProblemFilter(page, { selected: ['Album not found'] }),
+  { name: 'PF filter with a selection', flush: ['right'], open: page => openProblemFilter(page, { selected: ['Files missing'] }),
     anchor: '#utility-problem-filter-button', surface: '#utility-problem-filter-menu' },
   { name: 'Appearance sections', flush: ['right'], open: openAppearanceSections,
     anchor: '.mobile-settings-section-control', surface: '#mobile-settings-subsection-menu' },
@@ -294,7 +294,7 @@ for (const width of [1440, 390]) {
       });
     };
     const render = state => page.evaluate(({ open, selected }) => {
-      window.getProblemReasonTypes = () => ['Album not found', 'Encoding problem', 'Missing cover art', 'Missing year'];
+      window.getProblemReasonTypes = () => ['Files missing', 'Encoding problem', 'Missing cover art', 'Missing year'];
       Object.assign(window.state.utility, { problematicFilesComplete: true, selectedProblemFilters: selected, problemDropdownOpen: open });
       renderProblemFilterControls({
         problemFilterButton: document.getElementById('utility-problem-filter-button'),
@@ -303,8 +303,8 @@ for (const width of [1440, 390]) {
     }, state);
     await render({ open: false, selected: [] });
     const closed = await box();
-    for (const state of [{ open: true, selected: [] }, { open: true, selected: ['Album not found'] },
-      { open: false, selected: ['Album not found'] }]) {
+    for (const state of [{ open: true, selected: [] }, { open: true, selected: ['Files missing'] },
+      { open: false, selected: ['Files missing'] }]) {
       await render(state);
       expect(await box(), `icon position with ${JSON.stringify(state)}`).toEqual(closed);
     }
@@ -327,6 +327,30 @@ for (const width of [1440, 375]) {
     });
   }
 }
+
+test('the open Settings tab keeps the colour of the line under the tabs while it is hovered and focused', async ({ page }) => {
+  await mountApp(page, 1440);
+  // A hover/interaction colour unlike the selected accent.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--appearance-interaction-outline', '#34ca78');
+    document.getElementById('utility-modal').hidden = false;
+  });
+  const tab = page.locator('#utility-modal .utility-tab.is-active');
+  const colours = () => tab.evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map(animation => animation.finished));
+    const style = getComputedStyle(node);
+    return { ring: style.backgroundImage, cap: style.getPropertyValue('--trigger-anchor-cap') };
+  });
+  await page.mouse.move(700, 800);
+  const resting = await colours();
+  await tab.hover();
+  expect(await colours()).toEqual(resting);
+  // Focused from the keyboard, the pointer still on it.
+  await page.keyboard.press('Tab');
+  await tab.focus();
+  expect(await tab.evaluate(node => node.matches(':focus-visible:hover'))).toBe(true);
+  expect(await colours()).toEqual(resting);
+});
 
 // The pointer is still on the trigger after the click that opens its panel: hover
 // (and focus) must not recolour the open ring or loosen any of its joins.

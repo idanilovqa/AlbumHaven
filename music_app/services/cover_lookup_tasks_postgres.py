@@ -13,6 +13,7 @@ from typing import Any
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 from music_app.services.album_identity_lineage_postgres import album_path_ownership_sql
 from music_app.services.edit_tag_timings import persistence_lap
+from music_app.services.empty_local_album_retirement import WAITS_FOR_SONGS_SQL
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
@@ -71,7 +72,7 @@ class CoverLookupTasksPostgresAdapter:
             return None
         with self._connect_to_database() as connection:
             _ensure_bootstrap_context(connection)
-            row = connection.execute(_load_notification_sql(), (normalized_id,)).fetchone()
+            row = connection.execute(_load_notification_sql(shown_only=True), (normalized_id,)).fetchone()
         task = _task_from_row(row) if row is not None else {}
         return task if str(task.get("id") or "").strip() else None
 
@@ -836,7 +837,19 @@ def _load_notifications_sql() -> str:
     ).replace("%s::text[]", f"array[{', '.join(repr(item) for item in _SOURCE_FAMILIES)}]::text[]")
 
 
-def _load_notification_sql() -> str:
+# A finished card whose album is kept, empty, for songs renamed onto another album: it waits with that album.
+_CARD_WAITS_SQL = f"""(ops.cover_lookup_tasks.status not in ('pending', 'running') and exists (
+          select 1 from library.local_albums as album
+          where album.library_id = ops.cover_lookup_tasks.library_id
+            and album.album_key = coalesce(
+                  nullif(ops.cover_lookup_tasks.metadata #>> '{{source_payload,album_payload,key}}', ''),
+                  ops.cover_lookup_tasks.album_key)
+            and not exists (select 1 from library.local_tracks as held where held.album_id = album.id)
+            and {WAITS_FOR_SONGS_SQL}))"""
+
+
+def _load_notification_sql(*, shown_only: bool = False) -> str:
+    """One card by its id. ``shown_only``: as a person opens it, so not one that waits with its empty album."""
     return (
         _bootstrap_context_sql()
         + """
@@ -855,13 +868,14 @@ def _load_notification_sql() -> str:
           on bootstrap_context.library_id = ops.cover_lookup_tasks.library_id
         where ops.cover_lookup_tasks.metadata ->> 'source_family' = any(%s::text[])
           and ops.cover_lookup_tasks.task_key = %s
+          __SHOWN__
         limit 1;
     """
     ).replace(
         "%s::text[]",
         f"array[{', '.join(repr(item) for item in _SOURCE_FAMILIES)}]::text[]",
         1,
-    )
+    ).replace("__SHOWN__", f"and not {_CARD_WAITS_SQL}" if shown_only else "")
 
 
 def _load_reusable_notification_sql(*, windows_paths: bool, include_active: bool = False) -> str:
@@ -1350,6 +1364,15 @@ def _current_notification_album_joins_sql() -> str:
             )
           offset 0
         ) as direct_album(album_id, cover_path, metadata, has_active_tracks)
+        -- An album kept, empty, for songs renamed onto another album's name: its card waits with it and is no
+        -- card of the album that holds the songs now, so their paths are not looked for.
+        left join lateral (
+          select {WAITS_FOR_SONGS_SQL} as waits
+          -- The album's row is read above: only its library and key are asked of it here.
+          from (select ops.cover_lookup_tasks.library_id,
+                       coalesce(current_album_by_id.album_key, current_album_by_key.album_key) as album_key) as album
+          where direct_album.album_id is not null
+        ) as kept_row on not direct_album.has_active_tracks
         left join lateral (
           select array(
             select distinct jsonb_array_elements_text(
@@ -1362,7 +1385,7 @@ def _current_notification_album_joins_sql() -> str:
             task_document.source_payload -> 'track_paths',
             '[]'::jsonb
           )) as saved_paths(value)
-        ) as requested_paths on not direct_album.has_active_tracks
+        ) as requested_paths on not direct_album.has_active_tracks and kept_row.waits is not true
         left join lateral (
           select min(ownership.album_id) as album_id,
                  count(*) as owner_count,
@@ -1372,7 +1395,7 @@ def _current_notification_album_joins_sql() -> str:
           from (
             {album_path_ownership_sql('ops.cover_lookup_tasks.library_id', 'requested_paths.paths')}
           ) as ownership
-        ) as path_owners on not direct_album.has_active_tracks
+        ) as path_owners on not direct_album.has_active_tracks and kept_row.waits is not true
         left join library.local_albums as path_album
           on path_owners.complete and path_owners.owner_count = 1
          and path_album.id = path_owners.album_id

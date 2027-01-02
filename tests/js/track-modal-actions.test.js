@@ -93,11 +93,12 @@ test('interactive summary returns one coherent ready snapshot for the expected a
   assert.equal(reads, snapshots.length);
 });
 
-test('TrackModalActions exposes the changed-album journey instead of a split chooser', async () => {
+test('TrackModalActions exposes the regrouped-album chooser journey instead of the changed-album notice', async () => {
   const { TrackModalActions } = await import('../e2e/actions/trackModalActions.js');
 
-  assert.equal(typeof TrackModalActions.prototype.watchForChangedAlbumNotice, 'function');
-  assert.equal(typeof TrackModalActions.prototype.waitForChangedAlbumNotice, 'function');
+  assert.equal(typeof TrackModalActions.prototype.chooseRegroupedAlbum, 'function');
+  assert.equal(TrackModalActions.prototype.watchForChangedAlbumNotice, undefined);
+  assert.equal(TrackModalActions.prototype.waitForChangedAlbumNotice, undefined);
   assert.equal(TrackModalActions.prototype.waitForIdentitySplitChoices, undefined);
   assert.equal(TrackModalActions.prototype.chooseCurrentRelease, undefined);
 });
@@ -705,6 +706,7 @@ test('TrackModal constructs the shared AlbumTrackTable in the real modal scope',
       locator: selector => locator(`${description} ${selector}`),
       getByRole: role => locator(`${description} role:${role}`),
       nth: index => locator(`${description} nth:${index}`),
+      and: other => locator(`${description} and ${other.description}`),
     };
   }
   const modal = new TrackModal(locator('page'));

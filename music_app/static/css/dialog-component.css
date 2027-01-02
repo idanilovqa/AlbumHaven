@@ -1,4 +1,7 @@
 /* Shared Dialog primitive (confirm and app-form dialogs). Consumers own only their stacking order. */
+/* A big window holds the focus itself when it opens: that is no control, so nothing shows it.
+   Found by marks of its own: a rule that asks for role or tabindex restyles every list row that is given one. */
+:root :is([data-window-focus], [data-window-dialog]):is(:focus, :focus-visible) { outline: none; }
 .confirm-modal {
   position: fixed;
   inset: 0;
@@ -28,13 +31,16 @@
   color: var(--muted, var(--appearance-muted));
   line-height: 1.45;
 }
+/* The labels never break, so a row too long for the dialog (three actions on a phone) goes on to a second line. */
 .confirm-modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 18px;
 }
-#app-form-modal.app-form-reading .confirm-modal-dialog { width: min(1000px, calc(100vw - 32px)); }
+/* The wide size: a reading form, and a form whose content needs the room (options.width 'wide'). */
+#app-form-modal:is(.app-form-reading, .app-form-wide) .confirm-modal-dialog { width: min(1000px, calc(100vw - 32px)); }
 #app-form-modal.app-form-reading [hidden] { display: none !important; }
 .app-form-anchored { background: transparent; pointer-events: none; }
 .app-form-anchored .confirm-modal-dialog { pointer-events: auto; }
@@ -46,3 +52,12 @@
 #app-form-modal .app-form-header { display: flex; align-items: flex-start; gap: 10px; flex: 0 0 auto; }
 #app-form-modal .app-form-header > .confirm-modal-title { flex: 1 1 auto; min-width: 0; }
 #app-form-modal .app-form-close { flex: 0 0 auto; margin: -6px -6px 0 0; }
+/* Phone sheet (showAppFormDialog's phoneSheet): on a phone the form is a bottom sheet that slides up, as the
+   Artist info and Cover Look Up sheets do; the motion is the shared bottom-sheet keyframes (mobile-layout.css). */
+#app-form-modal.app-form-sheet { align-items: flex-end; padding: 0; animation: bottom-sheet-backdrop-enter 320ms ease-out; }
+#app-form-modal.app-form-sheet .confirm-modal-dialog { position: fixed; bottom: 0; left: 0; right: 0; width: 100%; max-width: none; max-height: 88dvh; padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); border-radius: 18px 18px 0 0; animation: bottom-sheet-enter 320ms cubic-bezier(.22, .9, .3, 1); }
+#app-form-modal.app-form-sheet.is-sheet-closing .confirm-modal-dialog { animation: bottom-sheet-exit 260ms cubic-bezier(.5, 0, .75, .2) forwards; }
+#app-form-modal.app-form-sheet.is-sheet-closing { animation: bottom-sheet-backdrop-exit 260ms ease-in forwards; }
+@media (prefers-reduced-motion: reduce) {
+  #app-form-modal.app-form-sheet, #app-form-modal.app-form-sheet .confirm-modal-dialog { animation: none; }
+}

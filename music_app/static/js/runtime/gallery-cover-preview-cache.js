@@ -341,7 +341,23 @@ class GalleryCoverPreviewCache {
     return this.latestRequestedProductionUrls.get(this.baseCacheKey(productionUrl)) === productionUrl;
   }
 
+  // Album Details shows this picture: its full-size viewer opens on the same address, so it stays valid until then.
+  shownInAlbumDetails(objectUrl) {
+    return globalThis.document?.querySelector?.('#track-modal-cover .track-modal-cover-visual img')
+      ?.getAttribute('src') === objectUrl;
+  }
+
+  // The dropped pictures nothing uses any more: at most the few an image was still loading or Album Details showed.
+  revokeUnusedRetiredObjectUrls() {
+    this.retiredObjectUrls.forEach((objectUrl) => {
+      if (this.objectUrlConsumerCounts.has(objectUrl) || this.shownInAlbumDetails(objectUrl)) return;
+      this.retiredObjectUrls.delete(objectUrl);
+      this.urlApi?.revokeObjectURL?.(objectUrl);
+    });
+  }
+
   rememberObjectUrl(productionUrl, objectUrl) {
+    this.revokeUnusedRetiredObjectUrls();
     const previous = this.activeObjectUrls.get(productionUrl);
     if (previous && previous !== objectUrl) this.retireObjectUrl(previous);
     this.activeObjectUrls.delete(productionUrl);
@@ -356,11 +372,8 @@ class GalleryCoverPreviewCache {
   }
 
   retireObjectUrl(objectUrl) {
-    if (this.objectUrlConsumerCounts.has(objectUrl)) {
-      this.retiredObjectUrls.add(objectUrl);
-      return;
-    }
-    this.urlApi?.revokeObjectURL?.(objectUrl);
+    this.retiredObjectUrls.add(objectUrl);
+    this.revokeUnusedRetiredObjectUrls();
   }
 
   retainImageObjectUrl(image, objectUrl) {
@@ -382,8 +395,7 @@ class GalleryCoverPreviewCache {
       return;
     }
     this.objectUrlConsumerCounts.delete(objectUrl);
-    if (!this.retiredObjectUrls.delete(objectUrl)) return;
-    this.urlApi?.revokeObjectURL?.(objectUrl);
+    this.revokeUnusedRetiredObjectUrls();
   }
 
   syncActiveDiagnostics() {

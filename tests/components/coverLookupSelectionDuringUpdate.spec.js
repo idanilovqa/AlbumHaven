@@ -149,6 +149,30 @@ test('a re-render keeps a decoded preview and replaces deferred or failed ones',
 // FTC-COVERS-017 and FTC-COVERS-036: when a search starts or finishes, its progress block appears or disappears
 // ahead of the provider groups, and a later provider's group can be inserted between them. The cards already
 // shown must stay the same nodes, not be rebuilt in another gallery.
+test('a re-render that takes away the focused control leaves the focus on the window\'s own part; a kept card keeps it', async ({ page }) => {
+  await loadCoverLookupGallery(page);
+  const card = (key) => `<div class="cover-lookup-art-card-shell"><div class="cover-lookup-art-card" tabindex="0"
+    data-cover-lookup-item-key="${key}"><span class="cover-lookup-art-meta">${key}</span></div></div>`;
+  const result = await page.evaluate(({ both, one }) => {
+    const body = document.getElementById('cover-lookup-modal-body');
+    body.tabIndex = -1;
+    const focused = () => (document.activeElement === body ? 'the window part'
+      : document.activeElement?.getAttribute?.('data-cover-lookup-item-key') || document.activeElement?.tagName);
+    replaceCoverLookupModalMarkup(body, both);
+    body.querySelector('[data-cover-lookup-item-key="kept"]').focus();
+    replaceCoverLookupModalMarkup(body, `${both}<p>more</p>`);
+    const kept = focused();
+    body.querySelector('[data-cover-lookup-item-key="gone"]').focus();
+    const before = focused();
+    replaceCoverLookupModalMarkup(body, one);
+    const after = focused();
+    document.activeElement.blur();
+    replaceCoverLookupModalMarkup(body, both);
+    return { kept, before, after, focusElsewhereIsLeftAlone: focused() };
+  }, { both: card('kept') + card('gone'), one: card('kept') });
+  expect(result).toEqual({ kept: 'kept', before: 'gone', after: 'the window part', focusElsewhereIsLeftAlone: 'BODY' });
+});
+
 test('a progress block or a new provider group ahead of the shown cards keeps their nodes', async ({ page }) => {
   await loadCoverLookupGallery(page);
   const result = await page.evaluate(() => {

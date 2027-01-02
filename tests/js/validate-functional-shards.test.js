@@ -36,10 +36,10 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 169],
+  ['gallery-search-visual', 176],
   ['cover-providers', 76],
-  ['metadata-mutations', 64],
-  ['playback-utilities', 123],
+  ['metadata-mutations', 127],
+  ['playback-utilities', 149],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -64,12 +64,12 @@ function writesReport(writes = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
 }
 
-// What functional-golden-image.py backfills reports: both one-time backfills complete, the seeded tracks
+// What functional-golden-image.py backfills reports: every one-time backfill complete, the seeded tracks
 // without a file as the fixture marks them.
 function backfillsReport(state = {}) {
   const report = {
     golden_image: 'backfills', complete: true, file_identity: 'completed', folder_file_counts: true,
-    missing_track_files: 0, ...state,
+    empty_album_retirement: true, missing_track_files: 0, ...state,
   };
   return { status: 0, signal: null, stdout: `${JSON.stringify(report)}\n` };
 }
@@ -643,8 +643,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 62;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 64);
+  const invocationCount = 125;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 127);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -883,7 +883,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 64);
+  assert.equal(waveByCase.size, 127);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1013,7 +1013,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 81);
+  assert.equal(sharedReaderNames.length, 82);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [
@@ -1160,6 +1160,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tags and lengths, and both formats play',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
       'FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library',
+      'FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them',
+      "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folders name, marked as supposed, and Unknown Artist where they name none",
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
@@ -1283,13 +1285,23 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   const validator = loadValidator();
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
-  const sourceShard = planLanes()[0];
-  const readOnlyCases = sourceShard.invocations
+  // The readers of the started image, by the runner's own rule (startsSettled): a first-start case and a case
+  // with a fixture of its own read another image, whichever lane a plan puts first.
+  const firstStartCases = validator.loadFirstStartCases();
+  const startsOnStartedImage = (lane, invocation, ownedCase) => validator.executionWavesForShard(
+    { ...lane, invocations: [{ config: invocation.config, project: invocation.project, workers: 1, cases: [ownedCase] }] },
+    matrix, new Set(),
+  ).flatMap((wave) => wave.invocations).every((planned) => validator.startsSettled(planned, firstStartCases));
+  const startedReaders = (lane) => lane.invocations
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
-    .filter(({ ownedCase }) => {
+    .filter(({ invocation, ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
-      return row.setupScope === 'suite' && row.stateMode === 'read-only';
-    })
+      // One with an app process of its own never shares an invocation.
+      return row.setupScope === 'suite' && row.stateMode === 'read-only' && !row.appProcessScope
+        && startsOnStartedImage(lane, invocation, ownedCase);
+    });
+  const sourceShard = planLanes().find((lane) => startedReaders(lane).length > 1);
+  const readOnlyCases = startedReaders(sourceShard)
     // Two readers that share one invocation: the same config, project and app environment.
     .filter(({ invocation, ownedCase }, _, readers) => (
       invocation === readers[0].invocation
@@ -1528,6 +1540,7 @@ validatorTest('a settled start that leaves a backfill unfinished or marks a trac
     { complete: false, file_identity: 'running' },
     { complete: false, file_identity: null },
     { complete: false, folder_file_counts: false },
+    { complete: false, empty_album_retirement: false },
     { missing_track_files: 6083 },
   ]) {
     const { result, calls, output } = runImageVariantShard(validator, {

@@ -1,4 +1,5 @@
 import { assertCompactProblematicSummary } from '../helpers/problematicPayloadEvidence.js';
+import { seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 import { setProblematicCompleteListHeld } from '../helpers/coverLookupProviderHelpers.js';
@@ -36,6 +37,8 @@ const READY_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-fo
 const BOUNDED_RESPONSE_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.boundedResponseMs'));
 const READY_TARGET_MS = READY_BUDGET.targetMaximum;
 const READY_GRACE_MS = READY_BUDGET.graceMs;
+// The Edits Queue is usable (its kinds and their first changes on screen) within its own target, cold and warm.
+const EDITS_QUEUE_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.editsQueueUsableMs'));
 const SUMMARY_PATHNAME = '/utilities/problematic-files';
 const DETAIL_PATHNAME = '/utilities/problematic-files/detail';
 const PROBLEMATIC_PATHS = Object.freeze({ summaryPathname: SUMMARY_PATHNAME, detailPathname: DETAIL_PATHNAME });
@@ -49,7 +52,15 @@ const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
   'problematic-files-focused.cachedReenterMs',
 ));
 // Album-level problems have no track to name; every other type names its tracks and their values (BUGFIX-30).
-const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);
+const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Files missing']);
+const CORRECTION_PAGES_PATHNAME = '/api/musicbrainz/corrections/albums';
+const DATA_CORRECTION_LABEL = 'Data Correction Needed';
+// A full library's measured scale under compare rules version 12: about 14,500 albums hold stored MusicBrainz
+// data corrections, about 3,900 of them waiting for review (the albums the label lists), in about 91,000 rows.
+const CORRECTION_ALBUMS = 14500;
+// The synthetic albums waiting for review; each listed fixture album may wait too.
+const WAITING_SYNTHETIC_ALBUMS = 3870;
+const LISTED_FIXTURE_ALBUMS = 300;
 
 test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
   // The fixture library has no missing album, so the Missing Albums step owns one.
@@ -179,7 +190,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         return (payload.items || []).flatMap((item) => item.problem_reasons || []);
       };
       const ownedMissingAlbumCount = async () => (await ownedAlbumReasons())
-        .filter((reason) => reason === 'Album not found').length;
+        .filter((reason) => reason === 'Files missing').length;
       // The watcher must persist the album before its folder is removed.
       await expect.poll(async () => {
         const identity = await queryPersistedAlbumIdentity({
@@ -191,7 +202,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         timeout: 90000,
         intervals: [500, 1000, 2000],
       }).toEqual([2]);
-      // Two more albums of the same artist, so the Album not found list has rows below the first (PERF-MISSING-ALBUMS).
+      // Two more albums of the same artist, so the Files missing list has rows below the first (PERF-MISSING-ALBUMS).
       for (const suffix of ['B', 'C']) {
         await missingAlbumFixture.createSiblingAlbum({
           album: `PF Missing Album ${token} ${suffix}`, year: 2003, trackTitles: [`PF Missing ${suffix}`],
@@ -202,26 +213,26 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       }
       // What the list asked for and was answered from here on, for a failure to explain itself.
       const listing = utilityProblematicFilesActions.startListingObservation(`PF Missing Album ${token}`);
-      // Main Library albums: only New Arrivals removes an untouched deleted album by itself
-      // (owner rule 2026-11-08, corrected 2026-11-18), so these stay listed as "Album not found".
+      // Main Library albums: only New Arrivals removes an untouched deleted album by itself,
+      // so these stay listed as "Files missing".
       missingAlbumFixture.deleteArtistFolder();
       await expect.poll(async () => ownedAlbumReasons(), {
-        message: 'The server must report the removed owned album as Album not found.',
+        message: 'The server must report the removed owned album as Files missing.',
         timeout: 120000,
         intervals: [500, 1000, 2000],
-      }).toContain('Album not found');
+      }).toContain('Files missing');
       await expect.poll(ownedMissingAlbumCount, {
-        message: 'The server must report all three removed owned albums as Album not found.',
+        message: 'The server must report all three removed owned albums as Files missing.',
         timeout: 120000,
         intervals: [500, 1000, 2000],
       }).toBe(3);
       await expect.poll(async () => utilityProblematicFilesActions.readProblemFilterValues(), {
-        message: 'The removed owned album must be listed as Album not found.',
+        message: 'The removed owned album must be listed as Files missing.',
         timeout: 120000,
         intervals: [500, 1000, 2000],
-      }).toContain('Album not found');
+      }).toContain('Files missing');
       const startedAt = startClock();
-      await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
+      await utilityProblematicFilesActions.applySingleProblemFilter('Files missing');
       try {
         await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
       } catch (error) {
@@ -234,7 +245,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
       await stopClock();
-      expect(missingDetail.problemReasons).toContain('Album not found');
+      expect(missingDetail.problemReasons).toContain('Files missing');
 
       const activeBefore = await utilityProblematicFilesActions.readActiveListItem();
       expect(activeBefore.key).toBe(missingSelection.key);
@@ -252,9 +263,9 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       // PERF-MISSING-ALBUMS (owner, 11-11): the second row clicked stays selected and listed through a refresh
       // of the open list, never jumping to the first. MISSING-ALBUM-REMOVE-RIGHTMOST: Remove from library last.
       const secondMissing = await utilityProblematicFilesActions.selectListItemByIndex(1);
-      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Album not found');
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Files missing');
       const missingActions = await utilityProblematicFilesActions.readMissingAlbumActions();
-      expect(missingActions.map((action) => action.label)).toEqual(['Re-scan', 'Keep as missing', 'Remove from library']);
+      expect(missingActions.map((action) => action.label)).toEqual(['Remove from library']);
       expect(Math.max(...missingActions.map((action) => action.right))).toBe(missingActions.at(-1).right);
       const frames = await startProblematicFrameRecorder(utilityProblematicFilesActions.utilityProblematicFilesTab);
       const refreshed = page.waitForResponse((response) => {
@@ -271,7 +282,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const refreshFrames = await frames.finish();
       expect(framesWhere(refreshFrames, (frame) => frame.activeKey !== secondMissing.key
         || !frame.keys.includes(secondMissing.key)), 'the clicked row stays selected and listed').toEqual([]);
-      await utilityProblematicFilesActions.clearProblemFilter('Album not found');
+      await utilityProblematicFilesActions.clearProblemFilter('Files missing');
     });
 
     await problematicFilesFocusedLocalReport.recordTimingCheckpoint({
@@ -792,5 +803,187 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     problematicFilesSearchLocalReport.recordTerminalTimingOutcome(REENTER_BUDGET.metricId, 'cachedReenterMs', slowestReenter);
     problematicFilesSearchLocalReport.recordContractCompletion();
     for (const [label, outcome] of timings) expectTimingBudgetOutcome(expect, outcome, `Problematic Files ${label}`);
+  });
+
+
+  // MusicBrainz Delivery 2, S4: the same readiness budget with about 10,800 stored data
+  // corrections. The first open after seeding is "cold" for the corrections (stored counts are
+  // read on every request, never cached); the reload that follows is warm.
+  // Only listed albums carry the label in the list response; correction-only albums arrive in
+  // pages when the filter is chosen.
+  test('Problematic Files and the Edits Queue stay ready with 64,000 stored MusicBrainz data corrections', async ({
+    galleryActions,
+    page,
+    problematicFilesFocusedLocalReport,
+    settingsModalAppBarActions,
+    stepLogger,
+    utilityEditsQueueActions,
+    utilityProblematicFilesActions,
+    utilityTabBarActions,
+  }) => {
+    expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
+    const seeded = await stepLogger.step('Store a full library\'s synthetic data corrections in the isolated database', async () => (
+      seedMusicBrainzCorrections({
+        listedAlbums: LISTED_FIXTURE_ALBUMS, syntheticAlbums: CORRECTION_ALBUMS - LISTED_FIXTURE_ALBUMS,
+      })
+    ));
+    expect(seeded.albums, 'about 3,900 albums wait for review').toBeGreaterThanOrEqual(WAITING_SYNTHETIC_ALBUMS);
+    expect(seeded.albums).toBeLessThanOrEqual(WAITING_SYNTHETIC_ALBUMS + LISTED_FIXTURE_ALBUMS);
+    expect(seeded.fixtureAlbums, 'listed fixture albums wait for review too').toBeGreaterThan(0);
+    expect(seeded.correctedAlbums, 'about 14,500 albums hold corrections').toBeGreaterThan(14000);
+    expect(seeded.appliedAlbums, 'about 11,000 albums have applied rows').toBeGreaterThan(11000);
+    expect(seeded.rows, 'about 91,000 stored rows, as in a full library').toBeGreaterThan(88000);
+    expect(seeded.waitingRows, 'about 16,000 rows wait for review').toBeGreaterThan(15500);
+
+    const open = async (label) => {
+      await galleryActions.goto('/');
+      await utilityProblematicFilesActions.waitForIndexReady();
+      return stepLogger.step(label, async () => measureProblematicFilesSettingsOpenWithNetworkEvidence(
+        page, settingsModalAppBarActions, utilityProblematicFilesActions,
+        { timeout: 120000, summaryPathname: SUMMARY_PATHNAME, detailPathname: DETAIL_PATHNAME },
+      ));
+    };
+    const cold = await open('Open Problematic Files cold, with stored corrections');
+    // The list now opens on its first page (main's paged Problematic Files); that response carries the counts.
+    const complete = await cold.summaryResponse.json();
+    const completeBytes = (await cold.summaryResponse.body()).length;
+    assertCompactProblematicSummary(complete);
+    // The owner's first page counts the albums waiting for review, as stored.
+    expect(complete.musicbrainz_correction_album_count).toBe(seeded.albums);
+    expect(complete.items.some((item) => item.entity_kind === 'musicbrainz_correction'),
+      'correction-only albums never travel in the list response').toBe(false);
+    expect(complete.items.some((item) => (item.problem_reasons || []).includes(DATA_CORRECTION_LABEL)),
+      'listed albums carry the label').toBe(true);
+    await utilityProblematicFilesActions.expectCoreLayoutVisible({ requirePopulated: true });
+    const coldOutcome = evaluateTimingBudget(cold.readyMs, READY_BUDGET);
+
+    const warm = await open('Reload and open Problematic Files warm');
+    const warmOutcome = evaluateTimingBudget(warm.readyMs, READY_BUDGET);
+
+    const pageRequests = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === CORRECTION_PAGES_PATHNAME) pageRequests.push(request.url());
+    });
+    const filterMs = await stepLogger.step('Choose Data Correction Needed until page 1 is visible', async () => {
+      const startedAt = startClock();
+      await utilityProblematicFilesActions.applySingleProblemFilter(DATA_CORRECTION_LABEL);
+      await utilityProblematicFilesActions.waitForMusicBrainzCorrectionRows();
+      const elapsedMs = performance.now() - startedAt;
+      await stopClock();
+      return elapsedMs;
+    });
+    const filterOutcome = evaluateTimingBudget(filterMs, READY_BUDGET);
+
+    // Settings → Edits Queue → Data Correction: one read brings the kinds with each open kind's first page.
+    // Each MusicBrainz request's server time is kept as evidence for where the time goes.
+    const editsQueueRequests = [];
+    page.on('requestfinished', (request) => {
+      const { pathname, search } = new URL(request.url());
+      if (!pathname.startsWith('/api/musicbrainz/')) return;
+      const timing = request.timing();
+      editsQueueRequests.push(`${pathname}${search} ${Math.round(timing.responseEnd - timing.requestStart)} ms`);
+    });
+    const openEditsQueue = async (label) => stepLogger.step(label, async () => {
+      const startedAt = startClock();
+      await utilityTabBarActions.openTab('edits-queue');
+      await utilityEditsQueueActions.waitForUsable('case');
+      const elapsedMs = performance.now() - startedAt;
+      await stopClock();
+      return elapsedMs;
+    });
+    const editsQueueMs = await openEditsQueue('Open the Edits Queue cold until its kinds and first changes are on screen');
+    const editsQueueOutcome = evaluateTimingBudget(editsQueueMs, EDITS_QUEUE_BUDGET);
+    const editsQueueReads = editsQueueRequests.filter((line) => line.startsWith('/api/musicbrainz/corrections/edits?'));
+    expect(editsQueueReads, 'the queue opens in one read').toHaveLength(1);
+    const filled = await stepLogger.step('Every open kind lists its first changes filled in, only near the screen mounted', async () => (
+      utilityEditsQueueActions.expectOpenKindsFilledIn({ maxMounted: 200 })
+    ));
+    await utilityTabBarActions.openTab('problematic-files');
+    const editsQueueWarmMs = await openEditsQueue('Open the Edits Queue again, warm, until its first changes are on screen');
+    const editsQueueWarmOutcome = evaluateTimingBudget(editsQueueWarmMs, EDITS_QUEUE_BUDGET);
+    await utilityEditsQueueActions.expectOpenKindsFilledIn({ maxMounted: 200 });
+    expect(pageRequests.map((url) => new URL(url).searchParams.get('offset')), 'page 1 only').toEqual(['0']);
+    expect(await utilityProblematicFilesActions.readErrorToastCount()).toBe(0);
+    // The controls line stays at the top of the long list as it scrolls (after the timings).
+    await stepLogger.step('Scroll the Edits Queue: its controls stay at the top, usable, with no row under them', async () => (
+      utilityEditsQueueActions.expectControlsPinnedWhileScrolling()
+    ));
+    // Loading a kind's next page or opening a kind below never moves the row the user is looking at.
+    await stepLogger.step('Scroll into the first kind: its next page and a kind below opening never move the row on screen', async () => (
+      utilityEditsQueueActions.expectPlaceKeptWhileLoadingAndExpanding('case')
+    ));
+    await stepLogger.step('On a phone the Edits Queue page keeps its controls at the top the same way', async () => {
+      const desktop = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      try {
+        await galleryActions.goto('/?mobile_page=utilities&utility_tab=edits-queue');
+        await utilityEditsQueueActions.openKindFirstPage('case');
+        await utilityEditsQueueActions.expectControlsPinnedWhileScrolling();
+      } finally {
+        await page.setViewportSize(desktop);
+      }
+    });
+
+    const metrics = {
+      correctionAlbums: seeded.albums,
+      labelledFixtureAlbums: seeded.fixtureAlbums,
+      coldReadyMs: cold.readyMs,
+      warmReadyMs: warm.readyMs,
+      filterPageOneVisibleMs: filterMs,
+      editsQueueUsableColdMs: editsQueueMs,
+      editsQueueUsableWarmMs: editsQueueWarmMs,
+      editsQueueOpenKinds: filled.kinds,
+      editsQueueMountedRows: filled.mounted,
+      editsQueueRequests,
+      editsQueueTargetMs: EDITS_QUEUE_BUDGET.targetMaximum,
+      editsQueueHardCeilingMs: EDITS_QUEUE_BUDGET.hardCeiling,
+      storedCorrectionRows: seeded.rows,
+      completeResponseBytes: completeBytes,
+      completeResponseItems: complete.items.length,
+      correctionPageRequests: pageRequests.length,
+      readyTargetMs: READY_TARGET_MS,
+      readyGraceMs: READY_GRACE_MS,
+      readyHardCeilingMs: READY_TARGET_MS + READY_GRACE_MS,
+    };
+    for (const [key, label, timingMs] of [
+      ['problematic-files-corrections-cold', 'Problematic Files ready, cold, with 10,800 corrections', cold.readyMs],
+      ['problematic-files-corrections-warm', 'Problematic Files ready, warm, with 10,800 corrections', warm.readyMs],
+      ['problematic-files-corrections-filter', 'Data Correction Needed page 1 visible', filterMs],
+      ['edits-queue-corrections-usable-cold', 'Edits Queue usable, cold: kinds and first changes on screen', editsQueueMs],
+      ['edits-queue-corrections-usable-warm', 'Edits Queue usable, warm: kinds and first changes on screen', editsQueueWarmMs],
+    ]) {
+      await problematicFilesFocusedLocalReport.recordTimingCheckpoint({ key, label, timingMs, details: metrics });
+    }
+    problematicFilesFocusedLocalReport.recordTextCheckpoint({
+      key: 'edits-queue-corrections-requests',
+      label: `Edits Queue: ${filled.mounted} rows mounted across ${filled.kinds} open kinds; MusicBrainz requests`,
+      valueText: editsQueueRequests.join('; '),
+    });
+    problematicFilesFocusedLocalReport.recordTextCheckpoint({
+      key: 'problematic-files-corrections-response-size',
+      label: 'Complete Problematic Files response with corrections stored',
+      valueText: `${completeBytes} bytes, ${complete.items.length} rows`,
+    });
+    problematicFilesFocusedLocalReport.setMetricsPayload({
+      ...metrics,
+      benchmarkValidation: {
+        selectedContract: READY_BUDGET.contractName,
+        functionalChecksComplete: true,
+        nonTimingChecksComplete: true,
+        expectedMetricIds: [READY_BUDGET.metricId, EDITS_QUEUE_BUDGET.metricId],
+        results: [[READY_BUDGET, 'readyMs', cold.readyMs, coldOutcome], [EDITS_QUEUE_BUDGET, 'editsQueueUsableMs', editsQueueMs, editsQueueOutcome]]
+          .map(([budget, key, actual, outcome]) => ({
+            key, metricId: budget.metricId, contractName: budget.contractName, units: 'ms',
+            actual, targetMaximum: budget.targetMaximum, graceMs: budget.graceMs,
+            hardCeiling: budget.hardCeiling, allowedMaximum: budget.hardCeiling,
+            performanceStatus: outcome.status, passed: outcome.passed,
+          })),
+      },
+    });
+    expectTimingBudgetOutcome(expect, coldOutcome, 'Problematic Files readiness, cold, with corrections');
+    expectTimingBudgetOutcome(expect, warmOutcome, 'Problematic Files readiness, warm, with corrections');
+    expectTimingBudgetOutcome(expect, filterOutcome, 'Data Correction Needed page 1 visible');
+    expectTimingBudgetOutcome(expect, editsQueueOutcome, 'Edits Queue usable, cold');
+    expectTimingBudgetOutcome(expect, editsQueueWarmOutcome, 'Edits Queue usable, warm');
   });
 });

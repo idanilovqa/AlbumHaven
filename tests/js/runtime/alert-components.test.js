@@ -26,13 +26,13 @@ function loadAlertComponents() {
 
 test('SmallAlert exposes a near-circular compact error that expands to Album not found', () => {
   const context = loadAlertComponents();
-  const html = context.buildSmallAlertHtml({ severity: 'error', message: 'Album not found' });
+  const html = context.buildSmallAlertHtml({ severity: 'error', message: 'Files missing' });
 
   assert.match(html, /class="small-alert small-alert--error"/);
   assert.doesNotMatch(html, /tabindex=/);
   assert.match(html, /role="status"/);
   assert.match(html, /small-alert__icon/);
-  assert.match(html, /small-alert__text">Album not found</);
+  assert.match(html, /small-alert__text">Files missing</);
 });
 
 test('an interactive SmallAlert is the regular compact alert as a button for its exact problem', () => {
@@ -115,7 +115,7 @@ test('OnPageAlert supports semantic variants and shared action slots', () => {
     severity: 'warning',
     title: 'Album details unavailable',
     message: 'Cannot find <album>.',
-    actionsHtml: '<button class="ui-button">Keep as missing</button>',
+    actionsHtml: '<button class="ui-button">Remove from library</button>',
   });
 
   assert.match(html, /class="on-page-alert on-page-alert--warning"/);
@@ -123,7 +123,7 @@ test('OnPageAlert supports semantic variants and shared action slots', () => {
   assert.match(html, /Album details unavailable/);
   assert.match(html, /Cannot find &lt;album&gt;\./);
   assert.match(html, /on-page-alert__actions/);
-  assert.match(html, /Keep as missing/);
+  assert.match(html, /Remove from library/);
 });
 
 test('AlertLabel renders static and interactive semantic problem pills', () => {
@@ -257,7 +257,7 @@ test('a SmallAlert badge shows its name when tapped and hides it on the next tap
     const classes = new Set(['small-alert--badge']);
     return {
       closest: (selector) => (fixed && selector === '[data-badges-fixed]' ? {} : null),
-      classList: { toggle: (name) => (classes.has(name) ? classes.delete(name) : classes.add(name)), remove: (name) => classes.delete(name), has: (name) => classes.has(name) },
+      classList: { toggle: (name) => (classes.has(name) ? classes.delete(name) : classes.add(name)), remove: (name) => classes.delete(name), has: (name) => classes.has(name), contains: (name) => classes.has(name) },
     };
   };
   const hoard = makeBadge();
@@ -277,6 +277,18 @@ test('a SmallAlert badge shows its name when tapped and hides it on the next tap
   assert.equal(fixed.classList.has('is-expanded'), false);
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'alert-components.css'), 'utf8');
   assert.match(css, /\.small-alert--badge\.is-expanded \.small-alert__text \{ display: inline;/);
+});
+
+test('a glyph SmallAlert is the badge without its frame: its glyph alone, smaller, readable over a cover', () => {
+  const context = loadAlertComponents();
+  const html = context.buildSmallAlertHtml({ severity: 'warning', message: 'Duplicate files', interactive: true, presentation: 'glyph' });
+  assert.match(html, /class="small-alert small-alert--warning small-alert--badge small-alert--glyph"/);
+  assert.match(html, /<span class="small-alert__text">Duplicate files<\/span>/);
+  assert.doesNotMatch(context.buildSmallAlertHtml({ message: 'x', presentation: 'badge' }), /small-alert--glyph/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'alert-components.css'), 'utf8');
+  const rule = css.match(/\.small-alert\.small-alert--glyph:not\(\.is-expanded\) \{([^}]*)\}/)?.[1] || '';
+  for (const declaration of ['width: 24px', 'height: 24px', 'border: 0', 'background: none', 'box-shadow: none']) assert.match(rule, new RegExp(declaration));
+  assert.match(css, /\.small-alert--glyph:not\(\.is-expanded\) \.small-alert__icon \{[^}]*width: 14px; height: 14px;[^}]*drop-shadow/);
 });
 
 test('OnPageAlert supports the approved success severity with its own icon', () => {
@@ -308,9 +320,20 @@ test('StatusBadge renders a non-interactive label in its neutral, info or warnin
       `<span class="ui-status-badge ui-status-badge--${variant}">S · Sandbox</span>`);
   }
   assert.match(alerts.buildStatusBadgeHtml({ label: '<b>"x"</b>' }), />&lt;b&gt;&quot;x&quot;&lt;\/b&gt;</);
+  // An optional tooltip explains the label.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Local only', title: 'Not on "the" release.' }),
+    '<span class="ui-status-badge ui-status-badge--neutral" title="Not on &quot;the&quot; release.">Local only</span>');
+  // Small sits beside small buttons, at their height and text size.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Applied', size: 'small' }),
+    '<span class="ui-status-badge ui-status-badge--neutral ui-status-badge--small">Applied</span>');
+  assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', size: 'large' }), /Unknown StatusBadge size/);
   for (const variant of ['error', 'success', 'constructor']) {
     assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', variant }), /Unknown StatusBadge variant/);
   }
+  // A compact badge sits on a table row's text line.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Local only', size: 'compact' }),
+    '<span class="ui-status-badge ui-status-badge--neutral ui-status-badge--compact">Local only</span>');
+  assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', size: 'tiny' }), /Unknown StatusBadge size/);
   const context = { window: {} };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/alert-components.js'), 'utf8'), context);
@@ -340,4 +363,39 @@ test('StatusBadge CSS owns its shape and variant colors, with no interactive sta
   // No page-local copy of the badge remains.
   const utilities = fs.readFileSync(path.join(repoRoot, 'music_app/static/css/runtime/utilities.css'), 'utf8');
   assert.doesNotMatch(utilities, /android-settings__channel|ui-status-badge/);
+});
+
+test('an AlertLabel never wraps, so its outline hugs its text; only a label holding a value opts in to wrapping', () => {
+  const context = loadAlertComponents();
+  assert.doesNotMatch(context.buildAlertLabelHtml({ severity: 'error', message: 'MBID: Missing CD' }), /alert-label--wrap/);
+  assert.match(context.buildAlertLabelHtml({ severity: 'info', message: 'Title: a → b', wrap: true }),
+    /^<span class="alert-label alert-label--info alert-label--wrap"/);
+  const read = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = read('runtime/alert-components.css');
+  assert.match(css, /\.alert-label\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.alert-label--wrap\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/);
+  // A phone narrower than a label's text wraps it within its container instead of overflowing.
+  assert.match(css, /@media \(max-width: 720px\) \{\s*\.alert-label \{[^}]*max-width:\s*100%[^}]*white-space:\s*normal/);
+  // No page wraps a label behind the component's back.
+  const utilities = read('runtime/utilities.css');
+  for (const [, selectors, body] of utilities.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (/\.alert-label\b/.test(selectors)) assert.doesNotMatch(body, /white-space|overflow-wrap/, selectors.trim());
+  }
+});
+
+test('an OnPageAlert with no message renders no empty message line', () => {
+  const { buildOnPageAlertHtml } = require('../../../music_app/static/js/runtime/alert-components.js');
+  const html = buildOnPageAlertHtml({ severity: 'info', title: 'Updating', progress: { value: 50, label: '1 of 2' } });
+  assert.doesNotMatch(html, /on-page-alert__message/);
+  assert.match(buildOnPageAlertHtml({ title: 'T', message: '', messageId: 'live' }), /<p class="on-page-alert__message" id="live"><\/p>/,
+    'a message line another element names by id stays');
+});
+
+test('a SmallAlert glyph can ask to open under a pointer, toward its end or its start', () => {
+  const context = loadAlertComponents();
+  const glyph = (hoverOpens) => context.buildSmallAlertHtml({ severity: 'warning', message: 'Duplicate files', interactive: true, presentation: 'glyph', hoverOpens });
+  assert.match(glyph('end'), /class="small-alert small-alert--warning small-alert--badge small-alert--glyph small-alert--hover-opens"/);
+  assert.match(glyph('start'), /class="small-alert small-alert--warning small-alert--badge small-alert--glyph small-alert--hover-opens small-alert--opens-to-start"/);
+  assert.doesNotMatch(glyph(''), /hover-opens|opens-to-start/);
 });

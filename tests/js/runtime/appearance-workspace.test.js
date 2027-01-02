@@ -50,7 +50,7 @@ const initialAppearance = () => ({
   docked_compact_player_regular_style: false,
   album_details_layout: 'classic_bar',
   album_playing_row_animation: 'enabled',
-  library_source_indicators: { card_colors: false, hover_outline_colors: false, icons: true }, album_art_quality_alert: 'enabled',
+  library_source_indicators: { card_colors: false, hover_outline_colors: false, icons: true }, album_art_quality_alert: 'enabled', excluded_transliteration_languages: [],
   alert_family: 'ember',
   loop_control_style: 'capsule',
   interaction_overrides: interactionOverrides(),
@@ -308,7 +308,7 @@ test('Album page groups its switches into panels that each carry their own live 
     coverSourceBadge: source => { badges.push(source); return `<span class="cover-source-badge cover-source-badge--over is-${source}"></span>`; },
   } });
   const panels = album.split('class="appearance-album-page__panel"').slice(1);
-  assert.equal(panels.length, 3, 'Album Details, Library sources and Covers each get one panel');
+  assert.equal(panels.length, 4, 'Album Details, Library sources, Covers and Transliteration each get one panel');
   for (const panel of panels) {
     assert.match(panel, /class="appearance-album-page__controls"/);
     assert.match(panel, /class="appearance-live-preview appearance-album-page__preview"/);

@@ -269,8 +269,8 @@ def test_a_repair_the_database_refused_gives_the_file_its_own_tags_back(monkeypa
     assert _held(first) == before
 
 
-def _saved(jobs, workers=4, meanwhile=lambda: None):
-    held = edit_workflows.read_held_tags(jobs, workers)
+def _saved(jobs, workers=4, meanwhile=lambda: None, looks={}):
+    held = edit_workflows.read_held_tags(jobs, workers, looks)
     meanwhile()
     for path, entry, repairs in jobs:
         assert edit_workflows._write_media_tags(
@@ -432,7 +432,7 @@ def test_a_tag_another_program_writes_in_the_same_step_of_the_file_clock_stays(
     path = _mp3(tmp_path / "01.mp3", _FULL)
     modified = 1_700_000_000_123_456_700 // clock_step * clock_step
     os.utime(path, ns=(modified, modified))
-    before = opened_tags.exact_stamp(path)
+    before = opened_tags.exact_stamp(os.stat(path))
     monkeypatch.setattr(opened_tags, "time_ns", lambda: modified + since)
 
     def another_program():
@@ -440,9 +440,22 @@ def test_a_tag_another_program_writes_in_the_same_step_of_the_file_clock_stays(
         tags["genre"] = ["Folk"]
         tags.save(path)
         os.utime(path, ns=(modified, modified))
-        assert opened_tags.exact_stamp(path) == before
+        assert opened_tags.exact_stamp(os.stat(path)) == before
 
     _saved([(str(path), {"path": str(path)}, {"title": "New"})], meanwhile=another_program)
+
+    assert _held(path) == {**_FULL, "title": ["New"], "genre": ["Folk"]}
+
+
+def test_a_tag_written_between_the_check_of_the_song_and_its_opening_stays(tmp_path):
+    """The check's look at the file serves the opening too; the tags opened after it are the newer ones."""
+    path = _mp3(tmp_path / "01.mp3", _FULL)
+    looks = {str(path): os.stat(path)}
+    tags = EasyID3(path)
+    tags["genre"] = ["Folk"]
+    tags.save(path)
+
+    _saved([(str(path), {"path": str(path)}, {"title": "New"})], looks=looks)
 
     assert _held(path) == {**_FULL, "title": ["New"], "genre": ["Folk"]}
 
@@ -452,7 +465,7 @@ def test_a_second_try_after_a_refused_save_writes_the_values(monkeypatch, tmp_pa
     path = str(_mp3(tmp_path / "01.mp3", _FULL))
     refusals = [PermissionError(13, "Permission denied", path)]
 
-    def refuse_once(_path):
+    def refuse_once(_path, _found=None):
         if refusals:
             raise refusals.pop()
 

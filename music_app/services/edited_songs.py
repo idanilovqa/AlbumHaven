@@ -18,6 +18,7 @@ import stat
 import unicodedata
 
 from music_app.services.file_lock_keys import local_path_key
+from music_app.services.filename_evidence import is_placeholder
 from music_app.services.storage_devices import file_identity
 from music_app.services.utils import repair_display_text
 
@@ -106,6 +107,30 @@ def _shows_the_files_tags(shown: Mapping[str, object], current: Mapping[str, obj
     return True
 
 
+def tags_changed(current: Mapping[str, object], read: Mapping[str, object], written: Mapping[str, object]) -> bool:
+    """Whether a file holds, in a field to be ``written``, another value than the library ``read`` there and than the
+    one to write: another program changed it, and the change was approved over the old one. Compared as written, letter
+    case included; a year also by its full date. A blank album is no change: the library names such a file by its folder;
+    nor is the reader's own word for a missing artist."""
+    def text(value: object) -> str:
+        return "; ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value or "").strip()
+
+    def artist(value: object) -> str:
+        return "" if is_placeholder("artist", value) else text(value)
+
+    for field in written.keys() & read.keys():
+        held, known, new = current.get(field), read[field], written[field]
+        if field in _SHOWN_NUMBERS:
+            changed = _number(held) not in (_number(known), _number(new))
+        else:
+            said = artist if field in ("artist", "album_artist") else text
+            changed = said(held) not in (said(known), said(new)) and not (field == "album" and not text(held))
+        if changed or (field == "year" and "release_date" in read
+                       and text(current.get("release_date")) not in (text(read["release_date"]), text(new))):
+            return True
+    return False
+
+
 def _shown_song(track: Mapping[str, object], entry: Mapping[str, object]) -> Mapping[str, object]:
     """What the page showed of the song; the library's entry for a caller that names a path alone."""
     if "title" not in track or "track_number" not in track:
@@ -122,7 +147,7 @@ def check_edited_songs(
     noted_identity: Callable[[str], FileIdentity | None] | None,
     *,
     workers: int,
-    stamps: dict[str, list[float]] | None = None,
+    looks: dict[str, os.stat_result] | None = None,
 ) -> tuple[dict[str, FileIdentity | None], list[str], list[str]]:
     """The checked files with their numbers, the paths that hold another song than the one edited, and the checked
     paths whose stored length is wrong: the library is to read those again.
@@ -133,8 +158,8 @@ def check_edited_songs(
     `entries`: the library's entry of each path to write; `tracks`: what the page showed there; `noted_identity`: the
     number stored for a path when the save joined the queue (None: only songs shown with a mark are compared). One
     look at each file; only a file with another number, or with none to compare, is read. A file that is not there,
-    or a folder in its place, is in neither answer: its write reports it. `stamps` receives the size and time that one
-    look found at each file.
+    or a folder in its place, is in neither answer: its write reports it. `looks` receives what that one look
+    found at each file.
     """
     from music_app.services.metadata import read_metadata_for_file
 
@@ -148,8 +173,8 @@ def check_edited_songs(
             return None
         if not stat.S_ISREG(found.st_mode):
             return None
-        if stamps is not None:
-            stamps[path] = [found.st_size, found.st_mtime]
+        if looks is not None:
+            looks[path] = found
         if not mark and noted_identity is None:
             return identity, True, False  # nothing to compare with; the save's record still names the file
         shown = _shown_song(track, entries[path])

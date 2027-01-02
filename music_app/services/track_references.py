@@ -176,6 +176,24 @@ class TrackReferenceStore:
             _LOGGER.warning("track references: inventory check failed (%s); answered not found", type(error).__name__)
             return False
 
+    def moved_path(self, library_id: int, path: str) -> str | None:
+        """The file a moved track file's track has now, for its old ``path`` while its moved-path row lasts
+        (``library.local_track_file_moves``): a page loaded before the move still plays it. None otherwise."""
+        try:
+            with self._lease() as connection:
+                row = connection.execute(
+                    """select files.private_path from library.local_track_file_moves moves
+                       join library.local_track_files files on files.track_id = moves.track_id
+                       where moves.library_id = %s and moves.old_path_key = library.local_path_key(%s)
+                         and moves.expires_at > now() and files.scan_cache_stale is false
+                       order by files.id limit 1""",
+                    (library_id, path),
+                ).fetchone()
+        except psycopg.Error as error:
+            _LOGGER.warning("track references: moved-path check failed (%s); answered not found", type(error).__name__)
+            return None
+        return None if row is None else str(row["private_path"])
+
     def _remember(self, library_id: int, path: str, reference: str) -> None:
         with self._lock:
             self._misses.pop((library_id, path), None)

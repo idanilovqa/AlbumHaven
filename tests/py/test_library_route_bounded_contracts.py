@@ -10,6 +10,7 @@ use; the filesystem, media, and library-building work is real and counted.
 from __future__ import annotations
 
 import contextlib
+import os
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -1037,6 +1038,8 @@ def _correction_library(app, root: Path, track_count: int, pending_albums: int):
             artist = _MISDECODED_ARTIST if number == 1 else "Broadcast"
             if number == 1:
                 _write_tagged_mp3(path, title=f"Song {number}", artist=artist)
+                # A library's song, not one written this moment: a save opens such a file once more to be sure of it.
+                os.utime(path, (1_700_000_000, 1_700_000_000))
             else:
                 path.write_bytes(b"track")
             album_cache[str(path)] = {
@@ -1218,6 +1221,8 @@ class _PublishedGalleryDatabase:
                 {"payload": self._occurrence(ordinal)}
                 for ordinal in range(params["offset"], min(params["end"], self.album_count))
             )
+        if "facts_album_ids" in params:
+            return _Rows([])  # none of the page's artists has a split name, a collaboration or a Discogs stand-in
         if "gallery_album_ids" in params:
             return _Rows(self._album_row(album_id) for album_id in sorted(params["gallery_album_ids"]))
         if "alias_to_canonical" in text:
@@ -1496,7 +1501,7 @@ def test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_se
         def __init__(self, _config, **_kwargs):
             pass
 
-        def build_album_detail_payload_by_id(self, album_id):
+        def album_cover_by_id(self, album_id):
             return {"id": album_id, "cover_path": None}
 
     class Artworks:
@@ -1692,7 +1697,7 @@ def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_
             scoped_read()
             return [{"tracks": [{"path": path} for path in current["track_paths"]]}]
 
-        def build_album_detail_payload_by_id(self, _album_id):
+        def album_cover_by_id(self, _album_id):
             scoped_read()
             return {"cover_path": ""}
 
@@ -1890,7 +1895,7 @@ class _DetailConnection:
         text = str(sql)
         if text.startswith("SET LOCAL"):
             return SimpleNamespace(fetchall=lambda: [])
-        if "'Album not found' as missing" in text:
+        if "%(missing_reasons)s::text[] as missing" in text:
             # problematic_index.listed_as_missing: the index lists this album as present.
             self.current["asked_the_index"] = True
             self.counts.sql_statements += 1
@@ -2099,7 +2104,7 @@ class _SeparateReleaseDetailConnection:
         if text.startswith("SET LOCAL"):
             return SimpleNamespace(fetchall=lambda: [])
         self.counts.sql_statements += 1
-        if "'Album not found' as missing" in text:
+        if "%(missing_reasons)s::text[] as missing" in text:
             self.counts.returned_rows += 1
             return SimpleNamespace(fetchone=lambda: {"missing": False})
         if "library.ignored_repair_intents" in text:

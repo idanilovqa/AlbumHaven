@@ -14,12 +14,17 @@ function showAppFormDialog(options = {}) {
   }
   const get = name => document.getElementById(`app-form-${name}`);
   const modal = get('modal'), title = get('title'), content = get('content'), error = get('error'), cancel = get('cancel'), submit = get('submit');
+  // A second action beside the submit (alternateLabel, its result from onAlternate): a host without the button has none.
+  const alternate = options.alternateLabel ? get('alternate') : null;
   if (!modal || !title || !content || !error || !cancel || !submit) return Promise.resolve(null);
   const previousFocus = document.activeElement;
   const anchor = options.anchor;
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
   const listeners = [];
-  let positionObserver = null;
+  // The actions' size: medium, or small beside a surface whose own buttons are small (the Edits Queue's Split).
+  const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
+    button?.classList?.toggle?.('ui-button--small', small); button?.classList?.toggle?.('ui-button--medium', !small);
+  });
   const listen = (node, name, handler) => { node.addEventListener(name, handler); listeners.push([node, name, handler]); };
   let resolve; const promise = new Promise(done => { resolve = done; });
   const owner = { promise, anchor }; activeAppFormDialog = owner;
@@ -28,39 +33,59 @@ function showAppFormDialog(options = {}) {
   const controls = { setSubmitEnabled(value) {
     if (activeAppFormDialog !== owner) return;
     submitEnabled = Boolean(value); syncSubmit();
+  }, setSubmitLabel(label) {
+    // One action whose meaning follows a choice in the content (row 11: Save anyway / Save).
+    if (activeAppFormDialog === owner) submit.textContent = String(label || '');
   } };
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
-    positionObserver?.disconnect();
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
-    modal.classList?.remove('app-form-reading'); submit.hidden = false;
+    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet'); submit.hidden = false;
+    submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
+    const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
     resolve(value); previousFocus?.focus?.({ preventScroll: true });
   };
+  // A phone sheet (options.phoneSheet) slides back down through the shared bottom-sheet exit before it settles.
+  const sheet = options.phoneSheet === true && !anchor && Number(window.innerWidth || 0) > 0 && Number(window.innerWidth) <= 900;
+  const close = value => {
+    if (sheet && typeof runBottomSheetExit === 'function' && runBottomSheetExit(modal, () => finish(value))) return;
+    finish(value);
+  };
   owner.close = () => finish(null);
-  const apply = async event => {
+  const apply = async (event, handler = options.onSubmit) => {
     event?.preventDefault?.();
     if (submit.disabled || options.mode === 'reading') return;
     submitting = true; syncSubmit(); error.textContent = '';
-    try { const result = await options.onSubmit?.(content); if (activeAppFormDialog === owner) finish(result ?? true); }
+    try { const result = await handler?.(content); if (activeAppFormDialog === owner) close(result ?? true); }
     catch (failure) { if (activeAppFormDialog === owner) error.textContent = failure.message || 'Unable to apply changes.'; }
     finally { submitting = false; syncSubmit(); }
   };
   title.textContent = options.title || 'Settings'; content.innerHTML = options.contentHtml || ''; error.textContent = '';
   const description = get('description');
   if (description) { description.textContent = options.description || ''; description.hidden = !options.description; }
-  submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
+  submit.textContent = options.submitLabel || 'Apply'; syncSubmit();
+  // The submit's weight: primary (default), or tonal for a choice that undoes one (Unapprove beside Cancel).
+  const submitVariant = options.submitVariant === 'tonal' ? 'tonal' : 'primary';
+  submit.classList?.toggle('ui-button--primary', submitVariant === 'primary');
+  submit.classList?.toggle('ui-button--tonal', submitVariant === 'tonal');
+  sizeActions(options.buttonSize === 'small');
+  cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
+  if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
+  // width 'wide': a form with its actions at the reading form's width.
+  if (options.width === 'wide') modal.classList?.add('app-form-wide');
+  if (typeof cancelBottomSheetExit === 'function') cancelBottomSheetExit(modal);
+  modal.classList?.toggle?.('app-form-sheet', sheet);
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {
     const boundaryElement = anchor.closest?.('.utility-modal-dialog');
-    const position = () => {
-      if (activeAppFormDialog !== owner || modal.hidden) return;
+    const place = () => {
       const rect = anchor.getBoundingClientRect();
       const searchField = boundaryElement && anchor.closest?.('.search-field-control');
       const searchRect = searchField?.getBoundingClientRect();
@@ -82,35 +107,25 @@ function showAppFormDialog(options = {}) {
         : Math.max(left, Math.min(rect.right - width, right - width));
       anchoredPanel.style.position = 'fixed'; anchoredPanel.style.left = `${panelLeft}px`; anchoredPanel.style.top = `${top}px`;
       anchoredPanel.style.width = `${width}px`; anchoredPanel.style.maxHeight = `${bottom - top}px`;
-      syncTriggerAnchor(anchoredPanel, anchor);
     };
     modal.classList.add('app-form-anchored'); anchoredPanel.setAttribute('aria-modal', 'false');
     if (typeof activateTriggerSurface === 'function') activateTriggerSurface(anchoredPanel, () => finish(null));
-    position();
+    syncTriggerAnchor(anchoredPanel, anchor, { place });
     listen(document, 'pointerdown', event => {
       if (!anchoredPanel.contains(event.target) && !anchor.contains(event.target)) finish(null);
     });
-    if (typeof window.addEventListener === 'function') listen(window, 'resize', position);
-    if (window.visualViewport?.addEventListener) listen(window.visualViewport, 'resize', position);
-    if (typeof ResizeObserver === 'function') {
-      positionObserver = new ResizeObserver(position);
-      positionObserver.observe(anchor);
-      if (boundaryElement) positionObserver.observe(boundaryElement);
-    }
   }
   if (typeof bindOverlayPointerOrigin === 'function') bindOverlayPointerOrigin(modal);
-  listen(cancel, 'click', () => finish(null)); listen(submit, 'click', apply);
+  listen(cancel, 'click', () => close(null)); listen(submit, 'click', apply);
+  if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
-  if (closeButton) listen(closeButton, 'click', () => finish(null));
+  if (closeButton) listen(closeButton, 'click', () => close(null));
   listen(modal, 'keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
-    if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
-    const first = controls[0], last = controls[controls.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); }
+    // The account and administration pages have this form without the library's listener for Tab.
+    if (event.key === 'Tab') keepTabInWindow(event, modal);
   });
-  listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) finish(null); });
+  listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) close(null); });
   options.onMount?.(content, controls);
   (content.querySelectorAll('input, button, textarea, [tabindex="0"]')[0] || cancel).focus();
   return promise;
@@ -133,6 +148,78 @@ function showBrowserConfirm(message) {
   const target = getBrowserDialogTarget();
   if (typeof target?.confirm !== 'function') return false;
   return Boolean(target.confirm(String(message || '')));
+}
+
+// The focus of every big window (BACKGROUND_OVERLAY_IDS, shell-navigation-drawer.js), whose watch calls these two.
+// A window that has just opened takes the focus, on the part that scrolls, unless it has put it into one of its own
+// controls. On closing it goes back to where it was, without scrolling, or to the window below.
+const windowOpeners = new Map();
+
+function focusWindow(overlay) {
+  return [overlay?.querySelector?.('[data-window-focus]'), overlay?.querySelector?.('[role="dialog"]')].some((part) => {
+    if (!part) return false;
+    if (!part.hasAttribute('tabindex')) part.tabIndex = -1;
+    part.focus({ preventScroll: true });
+    return document.activeElement === part;
+  });
+}
+
+function takeWindowFocus(overlay) {
+  const active = document.activeElement;
+  if (overlay.contains(active)) return;
+  windowOpeners.set(overlay, active);
+  focusWindow(overlay);
+}
+
+function giveBackWindowFocus(overlay) {
+  const opener = windowOpeners.get(overlay);
+  windowOpeners.delete(overlay);
+  const active = document.activeElement;
+  if (active && active !== document.body && !overlay.contains(active)) return;
+  if (opener?.isConnected && opener !== document.body && !opener.closest('[hidden], [inert]') && opener.getClientRects().length) {
+    opener.focus({ preventScroll: true });
+    if (document.activeElement === opener) return;
+  }
+  if (isBackgroundOverlayOpen()) focusWindow(getTopmostOpenModal());
+}
+
+// A redraw can take away the control that held the focus, and the browser then leaves it nowhere without an event.
+// The next key finds the topmost window holding it again. A phone's pages keep their own focus.
+function keepFocusInWindow() {
+  const active = document.activeElement;
+  if ((active && active !== document.body) || typeof isBackgroundOverlayOpen !== 'function' || !isBackgroundOverlayOpen()) return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
+  focusWindow(getTopmostOpenModal());
+}
+
+function edgeTabStop(area, last) {
+  const nodes = [...area.querySelectorAll('button, [href], input, select, textarea, summary, audio[controls], [contenteditable], [tabindex]')];
+  const isStop = (node) => node.tabIndex >= 0 && !node.disabled && !node.closest('[hidden], [inert]')
+    && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
+    && !(node.type === 'radio' && !node.checked && nodes.some(other => other.type === 'radio' && other.name === node.name && other.checked));
+  return last ? nodes.findLast(isStop) : nodes.find(isStop);
+}
+
+// Tab goes round between the topmost window and what is drawn above it: the player, and the messages, whose buttons
+// have no other way by keyboard. An anchored form leaves the player out. Between two controls of one of them the browser
+// moves the focus itself. A menu opened from a window keeps its own keys.
+function keepTabInWindow(event, overlay = isBackgroundOverlayOpen() ? getTopmostOpenModal() : null) {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || !overlay) return;
+  const layer = node => Number(getComputedStyle(node).zIndex);
+  const above = [overlay.classList.contains('app-form-anchored') ? '' : '.global-player', '#toast-layer', '#repair-alert']
+    .map(selector => selector && document.querySelector(selector)).filter(part => part && layer(part) > layer(overlay));
+  const back = Boolean(event.shiftKey);
+  const areas = back ? [overlay, ...above].reverse() : [overlay, ...above];
+  const active = document.activeElement;
+  const at = areas.findIndex(area => area.contains(active));
+  if (at < 0 && active && active !== document.body
+    && (!active.closest('#app-shell, .global-player, [aria-modal="true"]') || active.closest('[role="menu"], [role="listbox"]'))) return;
+  if (at >= 0) {
+    const edge = edgeTabStop(areas[at], !back);
+    if (edge && edge !== active && active.compareDocumentPosition(edge) & (back ? 2 : 4)) return;
+  }
+  event.preventDefault();
+  [...areas.slice(at + 1), ...areas.slice(0, at + 1)].map(area => edgeTabStop(area, back)).find(Boolean)?.focus();
 }
 
 // Marks the page as having a window open. Returns what takes the mark back, unless a window under this one had set it.
@@ -179,13 +266,6 @@ function showAppConfirmDialog(options = {}) {
       event.preventDefault?.();
       event.stopPropagation?.();
       finish(false);
-      return;
-    }
-    if (event?.key !== 'Tab') return;
-    if (event.shiftKey && document.activeElement === cancelButton) {
-      event.preventDefault?.(); acceptButton.focus?.();
-    } else if (!event.shiftKey && document.activeElement === acceptButton) {
-      event.preventDefault?.(); cancelButton.focus?.();
     }
   };
   const handleBackdropClick = event => {
@@ -273,20 +353,6 @@ function showLoopNameDialog(options = {}) {
       finish(null);
       return;
     }
-    if (event?.key === 'Tab') {
-      const focusable = [input, cancelButton, submitButton].filter((element) => element && !element.hidden && !element.disabled);
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault?.();
-        last.focus?.();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault?.();
-        first.focus?.();
-      }
-      return;
-    }
     if (event?.key === 'Enter' && !form) submit(event);
   };
 
@@ -350,15 +416,6 @@ function showLoopDeleteConfirmDialog(loopName = '') {
       event.preventDefault?.();
       event.stopPropagation?.();
       finish(false);
-      return;
-    }
-    if (event?.key !== 'Tab') return;
-    if (event.shiftKey && document.activeElement === cancelButton) {
-      event.preventDefault?.();
-      acceptButton.focus?.();
-    } else if (!event.shiftKey && document.activeElement === acceptButton) {
-      event.preventDefault?.();
-      cancelButton.focus?.();
     }
   };
   const handleBackdropClick = (event) => {

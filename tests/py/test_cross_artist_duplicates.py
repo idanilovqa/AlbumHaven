@@ -278,6 +278,9 @@ def test_the_whole_library_fill_reads_the_family_links_once_per_pass(monkeypatch
         def transaction(self):
             return nullcontext()
 
+        def commit(self):
+            pass
+
         def cursor(self):
             return type("Cursor", (), {"executemany": lambda *_args: None})()
 

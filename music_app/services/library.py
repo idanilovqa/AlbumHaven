@@ -20,6 +20,9 @@ from music_app.services.album_note_read_seams import (
     build_album_note_payload,
     build_visible_album_notes_payload,
 )
+from music_app.services.album_box_folders import join_box_discs
+from music_app.services.album_disc_titles import join_disc_marked_titles
+from music_app.services.album_title_typos import join_title_typos
 from music_app.services.album_display_metadata import (
     album_display_title,
     album_display_year,
@@ -48,6 +51,7 @@ from music_app.services.track_rows import (
     build_track_rows,
 )
 from music_app.services.track_preferences import default_track_preference_overlay, strip_private_track_rows
+from music_app.services.shared_songs import duplicate_card_text as _normalized_duplicate_card_text, share_a_song
 from music_app.services.utils import DISC_PART_FOLDER_WORDS, safe_int, format_duration, repair_display_text
 from music_app.services.metadata import normalize_exception_value
 
@@ -556,6 +560,16 @@ def _album_key(album_artist: str, album_name: str, edition: str | None = None, y
 
 def album_separate_release_key(album_artist: str, album_name: str, edition: str | None = None) -> str:
     return _album_key(album_artist, album_name, edition)
+
+
+def disc_folder_number(path_value: object) -> int | None:
+    """The disc number the file's own folder names ("CD1", "Disc 2", "CD3 - Instrumental Tracks"), or None for a
+    file in any other folder. Read from the path alone."""
+    raw_path = str(path_value or "").strip()
+    # A save asks this of every song several times: the path stays text, as a Path object costs many times the search.
+    folder = os.path.basename(os.path.dirname(os.path.normpath(raw_path))) if raw_path else ""
+    match = _DISC_FOLDER_RE.search(folder)
+    return int(match.group(1)) if match else None
 
 
 def _track_album_container(path_value: object) -> str:
@@ -1344,12 +1358,22 @@ def _copy_seconds(track: Track) -> int:
     return safe_int(getattr(track, "duration_seconds", None)) or 0
 
 
-def _copy_position(track: Track) -> tuple[int, int, str] | None:
+def _copy_position(track: Track, discs: dict[str, int | None]) -> tuple[int, int, str] | None:
+    """Where the track is in its album. ``discs`` keeps the disc each folder names: its songs share one answer."""
     track_number = safe_int(getattr(track, "track_number", None))
     title = _normalized_duplicate_card_text(getattr(track, "title", None))
     if track_number is None or not title:
         return None
-    return (safe_int(getattr(track, "disc_number", None)) or 1, track_number, title)
+    # Sibling disc folders are discs of one album, whatever their files' tags say: a file in one is at its
+    # folder's disc, so only another file of that disc can be its copy. The tag counts outside a disc folder.
+    path = str(getattr(track, "path", None) or "")
+    folder = os.path.dirname(path)
+    if folder not in discs:
+        discs[folder] = disc_folder_number(path)
+    disc_number = discs[folder]
+    if disc_number is None:
+        disc_number = safe_int(getattr(track, "disc_number", None)) or 1
+    return (disc_number, track_number, title)
 
 
 def _copy_format(track: Track) -> str:
@@ -1370,8 +1394,9 @@ def _same_folder_copy_groups(folder: str, tracks: list[Track]) -> list[tuple[str
     by_position: dict[tuple[int, int, str], list[Track]] = {}
     unplaced: list[Track] = []
     image_candidates: list[Track] = []
+    discs: dict[str, int | None] = {}
     for track in tracks:
-        position = _copy_position(track)
+        position = _copy_position(track, discs)
         (by_position.setdefault(position, []) if position else unplaced).append(track)
         if _copy_seconds(track) and (position is None or position[2] == album_title):
             image_candidates.append(track)
@@ -1504,17 +1529,8 @@ def _duplicate_album_identity(tracks: list[Track]) -> tuple[str, str, int] | Non
 
 
 def _duplicate_track_groups_overlap(left: list[Track], right: list[Track]) -> bool:
-    """Containers are copies only when they share a titled track on the same disc.
-
-    Containers holding different discs are parts of one album, whatever their folders are called.
-    """
-    def disc_titles(tracks: list[Track]) -> set[tuple[int, str]]:
-        return {
-            (safe_int(track.disc_number) or 1, title) for track in tracks
-            if (title := _normalized_duplicate_card_text(track.title)) and title != "unknown track"
-        }
-
-    return not disc_titles(left).isdisjoint(disc_titles(right))
+    """Containers are copies only when they share a titled track on the same disc (shared_songs)."""
+    return share_a_song(*([(safe_int(track.disc_number), track.title) for track in tracks] for tracks in (left, right)))
 
 
 def _duplicate_track_artist_identity(tracks: list[Track]) -> str | None:
@@ -1604,13 +1620,6 @@ def _duplicate_track_coverage_identity(track: Track) -> tuple[object, ...]:
 
 
 _RELEASE_TYPE_EDITIONS = {"ep", "single", "maxi single"}
-
-
-def _normalized_duplicate_card_text(value: object) -> str:
-    text = unicodedata.normalize("NFKD", str(value or "").casefold())
-    text = "".join(character for character in text if not unicodedata.combining(character))
-    text = text.replace("'", "").replace("’", "")
-    return " ".join(re.sub(r"[\W_]+", " ", text, flags=re.UNICODE).split())
 
 
 def _duplicate_card_track_signature(tracks: list[Track]) -> tuple[tuple[object, ...], ...] | None:
@@ -1860,9 +1869,13 @@ def _link_duplicate_album_sources(
     defer_source_payloads: bool = False,
     cooperative: bool = False,
     related_artists: Collection[frozenset[str]] = frozenset(),
+    separate_copy_keys: Collection[str] = frozenset(),
 ) -> list[dict[str, object]]:
     """Link physical copies across edition records without changing their queues. ``related_artists``:
-    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``)."""
+    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``).
+    ``separate_copy_keys``: albums linked as stray or incomplete copies of another album (copy_folder_links);
+    each one's files are a container of their own within their folder, so the unrelated files beside them never
+    hide it."""
     containers: dict[str, dict[str, Track]] = {}
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []
@@ -1873,14 +1886,17 @@ def _link_duplicate_album_sources(
             (track.path, track.disc_number, track.album, track.edition)
             for track in album.tracks
         ])
+        separate = album.key in separate_copy_keys
         for track, folder in zip(album.tracks, album_containers):
-            key = os.path.normcase(folder)
+            key = os.path.normcase(folder) + (f"\0{album.key}" if separate else "")
             folder_keys.append(key)
             folder_paths.setdefault(key, folder)
             containers.setdefault(key, {})[os.path.normcase(str(track.path))] = track
         album_folder_keys.append(folder_keys)
     identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
     folder_identities = {}
+    # A group's container key: a separate copy's container is its folder and its album, so its key is not its path.
+    container_key_of_group: dict[int, str] = {}
     for count, (folder, tracks_by_path) in enumerate(containers.items(), start=1):
         _cooperative_album_build_yield(count, enabled=cooperative, step=_COOPERATIVE_ALBUMS)
         tracks = list(tracks_by_path.values())
@@ -1888,6 +1904,7 @@ def _link_duplicate_album_sources(
         folder_identities[folder] = identity
         if identity is not None:
             identities.setdefault(identity, []).append((folder_paths[folder], tracks))
+            container_key_of_group[id(tracks)] = folder
     if aliases := _cross_artist_duplicate_aliases(identities, related_artists):
         joined_identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
         for identity, groups in identities.items():
@@ -1906,7 +1923,8 @@ def _link_duplicate_album_sources(
         if len(groups) > 1
     }
     duplicate_groups_by_identity = {identity: groups for identity, groups in duplicate_groups_by_identity.items() if len(groups) > 1}
-    duplicate_folders = {os.path.normcase(folder) for groups in duplicate_groups_by_identity.values() for folder, _ in groups}
+    duplicate_folders = {
+        container_key_of_group[id(tracks)] for groups in duplicate_groups_by_identity.values() for _, tracks in groups}
     sources_by_identity: dict[tuple[str, str, int], list[dict[str, object]]] = {}
 
     def materialize_identity_sources(identity: tuple[str, str, int]) -> list[dict[str, object]]:
@@ -2067,6 +2085,20 @@ def _cooperative_album_build_yield(processed: int, *, enabled: bool, step: int =
         foreground_requests.pause_every(processed, step, _COOPERATIVE_WAIT_SECONDS)
 
 
+def _joined_songs_last(buckets):
+    """The buckets with the songs of a bonus-only join (album_join_main_key) split off and placed after all
+    others, so every main album is made from its own songs, its title and fields from them, whichever file is
+    read first."""
+    joined = []
+    for bucket in buckets:
+        if not any(entry.get("album_join_main_key") for entry in bucket[0]):
+            yield bucket
+            continue
+        yield ([entry for entry in bucket[0] if not entry.get("album_join_main_key")], *bucket[1:])
+        joined.append(([entry for entry in bucket[0] if entry.get("album_join_main_key")], *bucket[1:]))
+    yield from joined
+
+
 def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separate_release_keys: set[str] | None = None) -> list[Album]:
     from music_app.services.album_local_membership import rejected_local_album_paths
 
@@ -2127,6 +2159,10 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
             _shared_album_bucket_key(entry, album_container),
             [],
         ).append(entry)
+
+    join_disc_marked_titles(grouped_entries)
+    join_box_discs(grouped_entries)
+    join_title_typos(grouped_entries, artist_key=_normalize_artist_key, number=safe_int)
 
     classified_buckets: list[
         tuple[
@@ -2219,7 +2255,7 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
         base_key,
         bucket_release_year,
         bucket_has_conflicting_years,
-    ) in classified_buckets:
+    ) in _joined_songs_last(classified_buckets):
         for entry in bucket_entries:
             construction_count += 1
             if base_key in separate_release_keys:
@@ -2230,6 +2266,15 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
                 key = _album_key(identity_album_artist, album_name, edition, bucket_release_year)
             else:
                 key = base_key
+            # A track the separation pass put on its part's album (0429) stays on that album.
+            part_key = str(entry.get("album_part_key") or "")
+            if part_key.startswith(f"{key}::part::"):
+                key = part_key
+            # A song a bonus-only join put on its main album (album_bonus_joins) stays there while its tags give the
+            # bonus album and the main album was made from its own songs (placed first: _joined_songs_last).
+            join_main_key = str(entry.get("album_join_main_key") or "")
+            if join_main_key and key == entry.get("album_join_bonus_key") and join_main_key in albums:
+                key = join_main_key
             track_root_provenance = cached_root_provenance(
                 entry.get("library_root_id"),
                 entry.get("library_root_category"),
@@ -2299,8 +2344,14 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
                 album.edition = str(entry.get('edition')).strip() or None
             if album.release_type is None and entry.get("album_type"):
                 album.release_type = str(entry.get("album_type")).strip() or None
-            if album.album_rating is None:
-                album.album_rating = safe_int(entry.get("album_rating"))
+            # The album's rating is the first rating read, a Main Music Library copy's first;
+            # an unrated file (0) never holds the place of a later rated one.
+            rating = safe_int(entry.get("album_rating"))
+            from_main = entry.get("library_root_category") == "main_library"
+            if album.album_rating is None or (rating and 1 <= rating <= 10 and (
+                    not album.album_rating or (from_main and not getattr(album, "_album_rating_from_main", False)))):
+                album.album_rating = rating
+                setattr(album, "_album_rating_from_main", bool(rating) and from_main)
             if album.cover_path is None and entry.get("cover_path"):
                 album.cover_path = Path(str(entry["cover_path"]))
             if not getattr(album, "cover_revision", None) and entry.get("cover_revision"):

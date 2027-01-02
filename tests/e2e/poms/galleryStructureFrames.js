@@ -1,17 +1,17 @@
 import { BasePage } from './basePage.js';
 import { AlbumCard } from './albumCard.js';
 
-// Each distinct Gallery structure drawn after the click that confirms a save: the page's artist, and per
-// artist section its kind, its name, its subsection titles and its cards with their track counts. The Artist
-// Tree's names and the open Album Details' title are timed on their own, since they change at the click
-// while the page may wait.
+// Each distinct Gallery structure drawn after the click that confirms a save, or from the start with `atOnce`:
+// the page's artist, and per artist section its kind, its name, its subsection titles and its cards with their
+// track counts. The Artist Tree's names and the open Album Details' title are timed on their own, since they
+// change at the click while the page may wait.
 export class GalleryStructureFrames extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
     this.albumCard = new AlbumCard(page, testInfo);
   }
 
-  async start() {
+  async start({ atOnce = false } = {}) {
     // parity-check: allow-read-only-measurement-evaluate -- sample the rendered gallery structure per animation frame after the confirming click
     this.observation = await this.page.evaluateHandle((selectors) => {
       const seen = [];
@@ -26,6 +26,7 @@ export class GalleryStructureFrames extends BasePage {
       };
       const readDetails = () => text(document.querySelector(selectors.details));
       let clickedAt = null;
+      let startedAt = null;
       let running = true;
       const text = node => String(node?.textContent || '').replace(/\s+/gu, ' ').trim();
       const readTree = () => {
@@ -35,6 +36,14 @@ export class GalleryStructureFrames extends BasePage {
           ? source.map(item => String(item?.artist || '').trim()).filter(Boolean)
           : [...(list?.querySelectorAll('[data-sidebar-artist]') || [])]
             .map(row => String(row.getAttribute('data-sidebar-artist') || '').trim()).filter(Boolean);
+      };
+      // What the Gallery holds in a frame that shows no card, to tell why.
+      const readWithoutCards = () => {
+        const gallery = document.querySelector(selectors.gallery);
+        const count = selector => document.querySelectorAll(selector).length;
+        return { shown: Boolean(gallery?.getClientRects().length), sections: count(selectors.section),
+          cards: count(`${selectors.gallery} ${selectors.card}`),
+          markup: String(gallery?.innerHTML || '').slice(0, 600) };
       };
       const read = () => ({
         context: text(document.querySelector(selectors.context)),
@@ -58,15 +67,18 @@ export class GalleryStructureFrames extends BasePage {
             };
           }),
       });
+      const begin = (at) => {
+        clickedAt = at;
+        startedAt = Date.now() - (performance.now() - at);
+        seen.push({ at: 0, ...read() });
+        trees.push({ at: 0, names: readTree() });
+        details.push({ at: 0, title: readDetails() });
+        scrolls.push({ at: 0, ...readScroll() });
+      };
+      if (selectors.atOnce) begin(performance.now());
       document.addEventListener('click', (event) => {
         const button = event.target.closest?.(selectors.confirmButton);
-        if (clickedAt === null && text(button) === 'Yes, apply tags') {
-          clickedAt = event.timeStamp;
-          seen.push({ at: 0, ...read() });
-          trees.push({ at: 0, names: readTree() });
-          details.push({ at: 0, title: readDetails() });
-          scrolls.push({ at: 0, ...readScroll() });
-        }
+        if (clickedAt === null && text(button) === 'Yes, apply tags') begin(event.timeStamp);
       }, { capture: true });
       const sample = () => {
         if (!running) return;
@@ -74,7 +86,9 @@ export class GalleryStructureFrames extends BasePage {
           const frame = read();
           const last = seen.at(-1);
           if (JSON.stringify([frame.context, frame.sections]) !== JSON.stringify([last.context, last.sections])) {
-            seen.push({ at: performance.now() - clickedAt, ...frame });
+            const withoutCards = frame.sections.every(({ blocks }) => blocks.every(({ albums }) => !albums.length));
+            seen.push({ at: performance.now() - clickedAt, ...frame,
+              ...(withoutCards ? { withoutCards: readWithoutCards() } : {}) });
           }
           const names = readTree();
           if (JSON.stringify(names) !== JSON.stringify(trees.at(-1).names)) {
@@ -91,13 +105,18 @@ export class GalleryStructureFrames extends BasePage {
       };
       requestAnimationFrame(sample);
       return {
-        read: () => ({ elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen, trees, details, scrolls }),
+        // `startedAt` is the computer's clock, to set beside a time another process recorded.
+        read: () => ({
+          startedAt, elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen, trees, details, scrolls,
+        }),
         finish() {
           running = false;
-          return { frames: seen, trees, details, scrolls };
+          return { startedAt, frames: seen, trees, details, scrolls };
         },
       };
     }, {
+      atOnce,
+      gallery: '#artist-groups',
       section: '#artist-groups .artist-section',
       card: '.album-card',
       title: this.albumCard.titleButtonSelector,

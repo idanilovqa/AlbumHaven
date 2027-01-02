@@ -226,10 +226,60 @@ export class SearchToolbarActions {
     await expect(this.searchToolbar.input).toHaveAttribute('autocomplete', 'off');
   }
 
+  // Runs `selectArtist` in a search's tree, then takes the search field at once. An artist shown from memory is asked
+  // for again 1200 ms later, and that answer holds only the search's matches of the family: a clear then rightly loads
+  // the whole family. Focus in the field cancels that request, so the gallery shown stays the one remembered.
+  async selectArtistAndKeepRememberedGallery(selectArtist, query) {
+    const { page, input } = this.searchToolbar;
+    const followUps = [];
+    const recordFollowUp = (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/view-data' && url.searchParams.get('q') === query && url.searchParams.has('artist')) {
+        followUps.push(request.url());
+      }
+    };
+    page.on('request', recordFollowUp);
+    try {
+      await selectArtist();
+      await input.focus();
+      await expect(input).toBeFocused();
+    } finally {
+      page.off('request', recordFollowUp);
+    }
+    expect(followUps, 'the search field was taken before the chosen artist was asked for again').toEqual([]);
+  }
+
   async openRecentSearches() {
     await this.searchToolbar.input.click();
     await expect(this.searchToolbar.recentSearchPopover).toBeVisible();
     await expect(this.searchToolbar.input).toHaveAttribute('aria-expanded', 'true');
+  }
+
+  // Runs `movement` with the suggestions open and waits until the search box has moved and stands still: they stay open,
+  // and at the search box in every painted frame. Returns how far it moved and in how many frames it was on its way.
+  async expectRecentSearchesStayAtTheBox(movement) {
+    const left = async () => (await this.searchToolbar.readRecentSearchGeometry()).input.x;
+    const from = await left();
+    const recording = await this.searchToolbar.startRecentSearchFrames();
+    await movement();
+    let last = from;
+    await expect.poll(async () => {
+      const now = await left();
+      const still = now !== from && now === last;
+      last = now;
+      return still;
+    }, { message: 'the search box moved and stands still', timeout: 5000, intervals: [250] }).toBe(true);
+    // parity-check: allow-read-only-measurement-evaluate -- stop the read-only frame recorder and return its samples
+    const frames = await recording.evaluate(current => current.stop());
+    await recording.dispose();
+    await expect(this.searchToolbar.recentSearchPopover).toBeVisible();
+    await expect(this.searchToolbar.input).toHaveAttribute('aria-expanded', 'true');
+    const gap = frames[0].popover.top - frames[0].control.bottom;
+    const apart = Math.max(...frames.flatMap(({ control, popover }) => [
+      Math.abs(popover.left - control.left), Math.abs(popover.right - control.right), Math.abs(popover.top - control.bottom - gap)]));
+    expect(apart, `the farthest the suggestions were from the search box in ${frames.length} frames`).toBeLessThanOrEqual(1);
+    return { travel: Math.abs(last - from),
+      moving: frames.filter(({ control }) => Math.abs(control.left - from) > 1 && Math.abs(control.left - last) > 1).length };
   }
 
   async expectNoRecentSearches() {

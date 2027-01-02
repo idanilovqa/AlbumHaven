@@ -31,15 +31,16 @@ cannot be read (unreachable is never deleted).
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import logging
 import os
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from pathlib import Path, PurePath
+from contextlib import suppress
+from pathlib import PurePath
 from typing import Any, NamedTuple, TypeVar
 
+from music_app.services.chosen_cover_files import PictureRead, absent_cover_path, picture_file, read_picture
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
 from music_app.services.storage_devices import file_identity, volume_reuses_file_ids
@@ -125,7 +126,7 @@ _REPOINT_SQL = """
     ),
     -- Per library, as the track key's index leads with it; offset 0 keeps the lookup per moved file.
     keyed as (
-      select track.id, moved.new_path
+      select track.id, moved.old_path, moved.new_path
       from moved
       cross join library.libraries libraries
       cross join lateral (
@@ -136,12 +137,28 @@ _REPOINT_SQL = """
         select true from library.local_tracks existing
         where existing.library_id = libraries.id and existing.track_key = moved.new_path limit 1) is null
     ),
+    -- A saved answer about a song's artist that the comparison has not applied yet (musicbrainz_tag_edit_choice)
+    -- names its file by path: it follows the file, or the choice would be lost.
+    answered as (
+      update library.tag_edit_intents intent
+         set changes = (
+           select jsonb_agg(change || jsonb_build_object('path', coalesce(
+             (select keyed.new_path from keyed where keyed.old_path = change ->> 'path' limit 1), change ->> 'path'))
+             order by position)
+           from jsonb_array_elements(intent.changes) with ordinality as held(change, position))
+       where intent.changes @> '[{"song_artist_answer": "waiting"}]' and intent.status = 'completed'
+         and exists (select 1 from jsonb_array_elements(intent.changes) as held(change)
+                     join keyed on keyed.old_path = change ->> 'path')
+      returning intent.id
+    ),
     tracks as (
       update library.local_tracks
          set track_key = keyed.new_path
         from keyed
        where library.local_tracks.id = any(array(select id from keyed))
          and library.local_tracks.id = keyed.id
+         -- The answers first, as the comparison takes them: an answer, then its songs.
+         and (select count(*) from answered) >= 0
       returning library.local_tracks.id, library.local_tracks.library_id, library.local_tracks.album_id
     )
     update library.local_track_files files
@@ -182,76 +199,39 @@ SONG_PATH_COLUMNS = {
 }
 # The user's rows that name the song's record alone, and so move with it, and the column that holds it: a record with
 # one is not empty.
-USER_ROWS_BY_TRACK = {"app.saved_loop_orders": "track_id", "library.cue_corrections": "track_id"}
-# One row per account, or per library, and path.
-_UNIQUE_BY = {
-    "app.track_preferences": "account_id",
-    "integration.lastfm_loved_tracks": "account_id",
-    "library.exception_overrides": "library_id",
+USER_ROWS_BY_TRACK = {
+    "app.saved_loop_orders": "track_id", "library.cue_corrections": "track_id",
+    "library.local_album_tag_exceptions": "local_track_id",
 }
-
-
-# These statements name their paths as an array beside the join, and look a second row up through a limit: either
-# keeps the planner on the path's index, however large the table is and however fresh its statistics.
-
-
-def _same_library(row: str) -> str:
-    return f"coalesce({row}.library_id, moved.library_id) = moved.library_id"
-
-
-def _at_path(table: str, row: str, path: str) -> str:
-    """The rows stored under each moved song's old_path or new_path. The exceptions' index starts with the library,
-    so theirs are looked up one by one: joined, a table without statistics was read whole."""
-    if table != "library.exception_overrides":
-        return f"{row}.track_key = any(%({path}s)s::text[]) and {row}.track_key = moved.{path}"
-    return f"""{row}.id = any(array(
-            select held.id from moved there cross join lateral (
-              select found.id from {table} found
-              where found.library_id = there.library_id and found.track_key = there.{path} offset 0) held))
-          and {row}.track_key = moved.{path}"""
 
 
 def _payload_with_new_path(payload: str) -> str:
     """A stored item names its song by path too; only a value that is exactly the old path changes."""
-    return f"""case when jsonb_typeof({payload}) = 'object' then (
-          select coalesce(jsonb_object_agg(field.key, case
+    return f"""(
+          select jsonb_object_agg(field.key, case
             when field.key in ('path', 'track_ref', 'track_key') and field.value = to_jsonb(moved.old_path)
-            then to_jsonb(moved.new_path) else field.value end), '{{}}'::jsonb)
-          from jsonb_each({payload}) field) else {payload} end"""
+            then to_jsonb(moved.new_path) else field.value end)
+          from jsonb_each({payload}) field)"""
 
 
-def _carry_unique(table: str, owner: str) -> tuple[str, str]:
-    """The song's own row takes the new path. A row left on that path by a song that is no longer there keeps its
-    values under a key no file can have; a row of the account's other library stays as it is, and ours stays too."""
-    return (
-        f"""with {_MOVED}
-        update {table} aside set track_key = 'superseded:' || aside.id || ':' || aside.track_key
-        from moved
-        where {_at_path(table, "aside", "new_path")} and {_same_library("aside")}
-          and (select true from {table} own where own.track_key = moved.old_path and own.{owner} = aside.{owner}
-               and {_same_library("own")} limit 1)""",
-        f"""with {_MOVED}
-        update {table} kept set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id)
-        from moved
-        where {_at_path(table, "kept", "old_path")} and {_same_library("kept")}
-          and (select true from {table} other where other.track_key = moved.new_path
-               and other.{owner} = kept.{owner} limit 1) is null""",
-    )
+def _names_the_old_path(payload: str) -> str:
+    return f"""kept.track_key = any(%(new_paths)s::text[]) and kept.track_key = moved.new_path
+        and coalesce(kept.library_id, moved.library_id) = moved.library_id
+        and moved.old_path in ({payload} ->> 'path', {payload} ->> 'track_ref', {payload} ->> 'track_key')"""
 
 
+# What the trigger on a changed track key (0468) leaves: it gives the new path to the ratings, loves, plays, waiting
+# scrobbles and exceptions themselves, in the statement above. Each statement names its paths as an array beside the
+# join: that keeps the planner on the path's index, however large the table is and however fresh its statistics.
 _CARRY_SQL = (
-    *(statement for table, owner in _UNIQUE_BY.items() for statement in _carry_unique(table, owner)),
     f"""with {_MOVED}
       update integration.listen_history kept
-      set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id),
-          metadata = case when kept.metadata ? 'source_payload' then jsonb_set(kept.metadata, '{{source_payload}}',
-            {_payload_with_new_path("kept.metadata -> 'source_payload'")}) else kept.metadata end
-      from moved where {_at_path("integration", "kept", "old_path")} and {_same_library("kept")}""",
+      set metadata = jsonb_set(kept.metadata, '{{source_payload}}',
+            {_payload_with_new_path("kept.metadata -> 'source_payload'")})
+      from moved where {_names_the_old_path("kept.metadata -> 'source_payload'")}""",
     f"""with {_MOVED}
-      update integration.pending_scrobbles kept
-      set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id),
-          payload = {_payload_with_new_path("kept.payload")}
-      from moved where {_at_path("integration", "kept", "old_path")} and {_same_library("kept")}""",
+      update integration.pending_scrobbles kept set payload = {_payload_with_new_path("kept.payload")}
+      from moved where {_names_the_old_path("kept.payload")}""",
     f"""with {_MOVED}
       update library.local_mbid_assertions kept set target_key = moved.new_path from moved
       where kept.track_id = any(%(track_ids)s::bigint[]) and kept.track_id = moved.track_id
@@ -303,6 +283,10 @@ _WITH_USER_DATA_SQL = """
     """(select true from library.local_track_files files
           join library.local_track_file_text_correction_writes writes on writes.track_file_id = files.id
           where files.track_id = songs.track_id limit 1)""",
+    # Matching writes these for every loose track; only an answer to one is the user's.
+    """(select true from library.local_track_musicbrainz_corrections corrections
+          where corrections.library_id = songs.library_id and corrections.track_id = songs.track_id
+            and corrections.decision is not null limit 1)""",
     # The user's rules once, not once per song.
     """(songs.library_id, songs.path) in (
           select kept.library_id, split_part(kept.repair_key, '::', 1) from library.ignored_repairs kept)""",
@@ -339,7 +323,7 @@ _REMOVE_VACATED_SQL = """
 
 _IS_CHOSEN_SQL = "(metadata ->> 'cover_selection_origin' = 'user' or jsonb_typeof(metadata -> 'selected_covers') = 'array')"
 _CHOSEN_COVERS_SQL = f"""
-    select id, cover_path, metadata from library.local_albums
+    select id, album_key, cover_path, metadata from library.local_albums
     where id = any(%(album_ids)s::bigint[]) and {_IS_CHOSEN_SQL}
 """
 # The incoming files the library holds under another path, in an album with a chosen picture.
@@ -381,19 +365,17 @@ _EXCEPTIONS_SQL = """
 """
 
 
-class PictureRead(NamedTuple):
-    """A picture's content, and the file it was read from as it was then."""
-
-    sha256: str
-    file: tuple[int, int, int, int]
+class PicturesSoFar(dict[str, PictureRead]):
+    """What a publication read before its lock, when it may still ask for more (PicturesToRead)."""
 
 
 class PicturesToRead(Exception):
-    """A publication met pictures whose content decides, and holds the lock under which none is read."""
+    """A publication met pictures whose content decides, and holds the lock under which none is read. ``known``: those
+    it has read."""
 
-    def __init__(self, paths: Iterable[str]) -> None:
+    def __init__(self, paths: Iterable[str], known: Mapping[str, PictureRead] | None) -> None:
         super().__init__("Chosen pictures must be read before this publication.")
-        self.paths = tuple(paths)
+        self.paths, self.known = tuple(paths), known or {}
 
 
 def reads_moved_pictures(publish: Callable[..., _Result]) -> Callable[..., _Result]:
@@ -405,15 +387,18 @@ def reads_moved_pictures(publish: Callable[..., _Result]) -> Callable[..., _Resu
         try:
             return publish(*args, **kwargs, moved_pictures=None)
         except PicturesToRead as asked:
-            paths = asked.paths
-        return publish(*args, **kwargs, moved_pictures=_read_pictures(paths))
+            paths, known = asked.paths, asked.known
+        return publish(*args, **kwargs, moved_pictures=_read_pictures(paths, known))
 
     return run
 
 
-def pictures_of_moves(connection: Any, incoming: Iterable[Mapping[str, object]]) -> dict[str, PictureRead]:
+def pictures_of_moves(
+    connection: Any, incoming: Iterable[Mapping[str, object]], known: Mapping[str, PictureRead] = {},
+) -> dict[str, PictureRead]:
     """What a full scan reads before it takes the lock: the pictures that decide for the moves it knows of. Keyed
-    reads of the files it will write; it publishes a whole library, so it never runs twice for a picture."""
+    reads of the files it will write; it publishes a whole library, so it never runs twice for a picture. ``known``:
+    those it has read already."""
     files = [
         {"new_path": str(row["private_path"]), "file_volume_id": row["file_volume_id"],
          "file_object_id": str(row["file_object_id"])}
@@ -421,35 +406,36 @@ def pictures_of_moves(connection: Any, incoming: Iterable[Mapping[str, object]])
     ]
     return pictures_of(connection, [
         _mapping(row) for start in range(0, len(files), _FILES_PER_READ) for row in connection.execute(
-            _CHOSEN_MOVES_SQL, {"incoming": json.dumps(files[start:start + _FILES_PER_READ])}).fetchall()])
+            _CHOSEN_MOVES_SQL, {"incoming": json.dumps(files[start:start + _FILES_PER_READ])}).fetchall()], known)
 
 
-def pictures_of(connection: Any, moved: list[Mapping[str, Any]]) -> dict[str, PictureRead]:
+def pictures_of(
+    connection: Any, moved: list[Mapping[str, Any]], known: Mapping[str, PictureRead] = {},
+) -> dict[str, PictureRead]:
     """The pictures that decide for these moves, read; the caller holds no lock."""
     try:
         move_chosen_covers(connection, moved, None)
     except PicturesToRead as asked:
-        return _read_pictures(asked.paths)
+        return _read_pictures(asked.paths, known)
     return {}
 
 
-def _read_pictures(paths: Iterable[str]) -> dict[str, PictureRead]:
-    return {path: read for path in paths if (read := _read_picture(path)) is not None}
+def _read_pictures(paths: Iterable[str], known: Mapping[str, PictureRead]) -> dict[str, PictureRead]:
+    found = dict(known)
+    for path in paths:
+        with suppress(OSError):  # unreadable, or changed meanwhile
+            if path not in found:
+                found[path] = read_picture(path, os.stat(path))
+    return found
 
 
-def _read_picture(path: str) -> PictureRead | None:
-    """None when it cannot be read, or changed meanwhile."""
-    try:
-        before = _picture_file(path)
-        content = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-        return PictureRead(content, before) if _picture_file(path) == before else None
-    except OSError:
-        return None
+class MovedCovers(NamedTuple):
+    """``undecided``: the moves of albums with a picture that decides and was not read. ``places``: the new place of
+    each cover that moved, by its album's key and its old place. Stored entries of the album's songs may still name the
+    old one: a publication that builds the album from them takes the new one, or the cover would go back."""
 
-
-def _picture_file(path: str) -> tuple[int, int, int, int]:
-    found = os.stat(path)
-    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns
+    undecided: tuple[Mapping[str, Any], ...] = ()
+    places: Mapping[tuple[str, str], str] = {}
 
 
 class AdoptedMoves(NamedTuple):
@@ -458,7 +444,7 @@ class AdoptedMoves(NamedTuple):
 
     paths: frozenset[str] = frozenset()
     exceptions: Mapping[str, str] = {}
-    undecided: tuple[Mapping[str, Any], ...] = ()  # the moves of albums whose chosen pictures nobody had read
+    covers: MovedCovers = MovedCovers()
 
 
 def reported_sources(paths: Iterable[str], moves: Iterable[Mapping[str, object]]) -> dict[str, str]:
@@ -518,7 +504,8 @@ def _carry_params(moved: list[Mapping[str, Any]]) -> dict[str, object]:
     return {
         "moved": json.dumps([
             {key: row[key] for key in ("track_id", "library_id", "old_path", "new_path")} for row in moved]),
-        "old_paths": [row["old_path"] for row in moved], "new_paths": [row["new_path"] for row in moved],
+        "old_paths": [row["old_path"] for row in moved],
+        "new_paths": [row["new_path"] for row in moved],
         "track_ids": [row["track_id"] for row in moved],
     }
 
@@ -593,7 +580,7 @@ def adopt_moved_files(
     ])
     # The pictures' folders are the files' own, not the paths some records were set aside under.
     old_paths = {row["new_path"]: row["old_path"] for row in proven}
-    undecided = move_chosen_covers(
+    covers = move_chosen_covers(
         connection, [{**row, "old_path": old_paths[row["new_path"]]} for row in moved], moved_pictures)
     left = aside.keys() - old_paths.values()
     if left:
@@ -609,7 +596,7 @@ def adopt_moved_files(
     return AdoptedMoves(paths, {
         **{path: "" for path in paths & aside.keys()},
         **{str(row["track_key"]): exception_type_from_payload(row) for row in map(_mapping, stored)},
-    }, undecided)
+    }, covers)
 
 
 def files_now_elsewhere(connection: Any, paths: Iterable[str]) -> dict[str, str]:
@@ -718,14 +705,14 @@ def _another_files_record(row: Mapping[str, Any], read: Mapping[str, object]) ->
 
 def move_chosen_covers(
     connection: Any, moved: list[Mapping[str, Any]], pictures: Mapping[str, PictureRead] | None,
-) -> tuple[Mapping[str, Any], ...]:
+) -> MovedCovers:
     """The user's chosen pictures move with their folder, whatever their names; the choice stays the user's.
 
     A picture there is the chosen one when its content is what was recorded with the choice: the album's cover
     revision for its cover, the listing of its folder for another picture of an ordered selection. Without a record,
     or with other content, that part of the choice stays as it is. ``pictures`` holds what was read of them before
-    the lock; here only the file is confirmed to be unchanged. None raises PicturesToRead for those that decide.
-    Returns the moves of the albums with a picture that decides and was not read.
+    the lock; here only the file is confirmed to be unchanged. None raises PicturesToRead for those that decide, and
+    PicturesSoFar for those it does not hold.
     """
     folders: dict[int, set[tuple[PurePath, PurePath]]] = {}
     for row in moved:
@@ -733,8 +720,8 @@ def move_chosen_covers(
         if pair and row["album_id"] is not None:
             folders.setdefault(int(row["album_id"]), set()).add(pair)
     if not folders:
-        return ()
-    changed, unread, undecided = [], set(), set()
+        return MovedCovers()
+    changed, unread, undecided, new_places = [], set(), set(), {}
     for album in map(_mapping, connection.execute(_CHOSEN_COVERS_SQL, {"album_ids": sorted(folders)}).fetchall()):
         pairs = sorted(folders[int(album["id"])], key=lambda pair: len(str(pair[0])), reverse=True)
         metadata = dict(album["metadata"] or {})
@@ -742,7 +729,10 @@ def move_chosen_covers(
         local = [str(cover.get("path")) if isinstance(cover, dict) and cover.get("kind") == "local" else ""
                  for cover in selected] if isinstance(selected, list) else []
         source = str(metadata.get("selected_local_cover_source_path") or "")
-        cover_path = str(album["cover_path"] or "")
+        shown = str(album["cover_path"] or "")
+        # A cover shown as absent, because its songs were missed first, comes back with its picture.
+        cover_path = shown or ("" if metadata.get("remote_cover_url") else absent_cover_path(metadata) or (
+            (local[:1] or [""])[0] if isinstance(selected, list) else source))
         places = {path: found for path in {cover_path, source, *local}
                   if (found := _places_after_the_move(path, pairs))}
         if not places:
@@ -753,7 +743,7 @@ def move_chosen_covers(
             recorded = {**_listed_pictures(connection, int(album["id"]), places), **recorded}
         there = {}
         for path, content in recorded.items():
-            if pictures is None:
+            if pictures is None or isinstance(pictures, PicturesSoFar) and not pictures.keys() >= {*places[path]}:
                 unread.update(places[path])
                 continue
             if pictures.keys().isdisjoint(places[path]):
@@ -768,16 +758,16 @@ def move_chosen_covers(
                 for cover, path in zip(selected, local)
             ]
         if there:
-            # A cover shown as absent, because its songs were missed first, comes back with its picture.
-            absent = not cover_path and not metadata.get("remote_cover_url")
-            main = (local[:1] or [""])[0] if isinstance(selected, list) else source
-            changed.append({
-                "id": album["id"], "cover_path": there.get(main if absent else cover_path), "metadata": metadata})
+            if not shown and cover_path in there and (absent := metadata.pop("absent_cover", None)):
+                metadata.update({key: absent[key] for key in ("local_cover_width", "local_cover_height") if key in absent})
+            if cover_path in there:
+                new_places[str(album["album_key"]), cover_path] = there[cover_path]
+            changed.append({"id": album["id"], "cover_path": there.get(cover_path), "metadata": metadata})
     if unread:
-        raise PicturesToRead(sorted(unread))
+        raise PicturesToRead(sorted(unread), pictures)
     if changed:
         connection.execute(_MOVE_COVERS_SQL, {"albums": json.dumps(changed)})
-    return tuple(row for row in moved if row["album_id"] in undecided)
+    return MovedCovers(tuple(row for row in moved if row["album_id"] in undecided), new_places)
 
 
 def _listed_pictures(connection: Any, album_id: int, paths: Iterable[str]) -> dict[str, str]:
@@ -793,7 +783,7 @@ def _holds(path: str, content: str, pictures: Mapping[str, PictureRead]) -> bool
     """Whether the picture read there had this content, and is still that file."""
     read = pictures.get(path)
     try:
-        return read is not None and read.sha256 == content and _picture_file(path) == read.file
+        return read is not None and read.sha256 == content and picture_file(os.stat(path)) == read.file
     except OSError:
         return False
 

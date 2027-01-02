@@ -1,7 +1,7 @@
 /* Shared current-web Button primitive for dynamic surfaces. */
 (function (scope) {
   'use strict';
-  const variants = new Set(['primary', 'secondary', 'icon']);
+  const variants = new Set(['primary', 'secondary', 'tonal', 'icon']);
   const sizes = new Set(['medium', 'small']);
   const types = new Set(['button', 'submit', 'reset']);
   const actionButtonShapes = new Set(['default', 'round']);
@@ -24,6 +24,9 @@
     back: 'M19 12H5m7-7-7 7 7 7',
     previous: 'm15 6-6 6 6 6',
     next: 'm9 6 6 6-6 6',
+    filter: 'M4 4h16l-6 7v7l-4 2v-9L4 4Z',
+    // A page with the change going back out of it: undoing what was written to files.
+    'undo-write': 'M10 7V3h6l5 5v13H10v-3M16 17.5c0-3-1.5-5-4.5-5H3M7 8.5l-4 4 4 4',
     refresh: 'M20 11a8 8 0 1 0-2.34 5.66M20 5v6h-6',
     bolt: 'm13 2-9 12h7l-1 8 10-13h-7z',
     info: 'M12 3.2a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 1 1 0-4.2ZM8.6 9h5v8.4h1.8v1.8H8.6v-1.8h1.8v-6.6H8.6V9Z',
@@ -60,19 +63,28 @@
       attributes.disabled = true;
       attributes['aria-disabled'] = 'true';
     }
-    const renderedAttributes = Object.entries(attributes).map(([name, value]) => {
+    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderAttributes(attributes)}>${contentHtml}</button>`;
+  }
+
+  function renderAttributes(attributes = {}) {
+    return Object.entries(attributes).map(([name, value]) => {
       if (!validAttribute(name)) throw new TypeError('Invalid Button attribute.');
       if (value === false || value == null) return '';
       return value === true ? ` ${name}` : ` ${name}="${escape(value)}"`;
     }).join('');
-    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderedAttributes}>${contentHtml}</button>`;
   }
 
+  // icon: a pictogram before the label. progress (0 to 100): the button counts its own work in the label and fills with
+  // it; it cannot be pressed meanwhile, and does not look switched off.
   function renderButton(options = {}) {
-    return renderButtonMarkup(
-      options,
-      `<span class="ui-button__content">${escape(options.label || '')}</span>`,
-    );
+    const icon = options.icon ? renderIconSvg(options.icon, { className: 'ui-button__icon' }) : '';
+    let shown = options;
+    if (options.progress != null) {
+      const done = Math.round(Math.min(100, Math.max(0, Number(options.progress) || 0)) * 10) / 10;
+      shown = { ...options, disabled: true, className: ['ui-button--progress', options.className || ''].filter(Boolean).join(' '),
+        attributes: { ...(options.attributes || {}), style: `--ui-button-progress:${done}%` } };
+    }
+    return renderButtonMarkup(shown, `<span class="ui-button__content">${icon}${escape(options.label || '')}</span>`);
   }
 
   function renderActionButton(options = {}) {
@@ -115,12 +127,15 @@
   }
 
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
-  // Each accepts only its own public artist-page URL shape.
+  // Each accepts only its own public page URL shape (a MusicBrainz artist, release group, release or series, a
+  // Discogs artist or release, any Wikipedia article).
   const externalServices = Object.freeze({
-    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/artist\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
-    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/artist\/[1-9][0-9]{0,11}$/ },
+    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release-group|release|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release)\/[1-9][0-9]{0,11}$/ },
+    wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
 
+  // variant 'icon': the service's icon alone, its name kept as the aria-label and tooltip (`title` names the page instead).
   function renderExternalServiceLink(options = {}) {
     const service = externalServices[options.service];
     if (!service) throw new TypeError('Unknown external service.');
@@ -128,13 +143,19 @@
     if (!service.href.test(href)) return '';
     const subject = String(options.subject || '').trim();
     const ariaLabel = subject ? `Open ${subject} on ${service.label}` : `Open on ${service.label}`;
-    return `<a class="ui-external-link ui-external-link--${escape(options.service)}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}">`
+    const iconOnly = options.variant === 'icon';
+    // text: the linked thing's own name in place of the service's (a band or release inside a sentence).
+    const text = String(options.text || '').trim();
+    return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(String(options.title || '').trim() || service.label)}"` : ''}>`
       + '<span class="ui-external-link__icon" aria-hidden="true"></span>'
-      + `<span class="ui-external-link__text">${escape(service.label)}</span></a>`;
+      + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(text || service.label)}</span>`) + '</a>';
   }
 
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
-  // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default).
+  // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default);
+  //   `on` (true or false) renders the state, else neither choice is pressed until syncTextSwitch.
+  //   `choice: true` makes it a pair of peer options (Grouped/Flat), the selected one solid green whichever it is;
+  //   an On/Off setting keeps its neutral Off.
   // - compact: one button naming the current state; it carries `attribute` with `value` and toggles on click.
   // Pages set the state with syncTextSwitch and never restyle the switch.
   function renderTextSwitch(options = {}) {
@@ -151,9 +172,31 @@
       { state: 'on', value: options.onValue ?? 'on', text: onLabel },
       { state: 'off', value: options.offValue ?? 'off', text: offLabel },
     ];
-    return `<div class="ui-text-switch ui-text-switch--full" role="group" aria-label="${escape(label)}">${choices.map(choice => (
-      `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="false">${escape(choice.text)}</button>`
+    // size 'small': the height of a small Button, for a line of small buttons.
+    return `<div class="ui-text-switch ui-text-switch--full${options.choice ? ' ui-text-switch--choice' : ''}${options.size === 'small' ? ' ui-text-switch--small' : ''}" role="group" aria-label="${escape(label)}">${choices.map(choice => (
+      `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="${String(options.on !== undefined && (choice.state === 'on') === Boolean(options.on))}">${escape(choice.text)}</button>`
     )).join('')}</div>`;
+  }
+
+  // Switch: one setting as a labelled track and knob (styled by .gallery-switch), for anchored menus
+  // and rows of controls. inline: as wide as its label and track, for a switch in a row of controls.
+  function renderSwitch(config = {}) {
+    const attributes = {
+      disabled: Boolean(config.disabled),
+      'data-gallery-source': config.source || null,
+      ...(config.attributes || {}),
+    };
+    return `<button class="gallery-switch${config.inline ? ' gallery-switch--inline' : ''}" id="${escape(config.id || '')}" type="button" role="switch" aria-checked="${config.checked ? 'true' : 'false'}"${renderAttributes(attributes)}>
+    <span>${escape(config.label || '')}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
+  </button>`;
+  }
+
+  // Removable pill: a neutral metadata pill with an x that removes the value it names.
+  // The page owns what removing does; attributes go on the x button.
+  function renderRemovablePill(config = {}) {
+    const label = String(config.label || '').trim();
+    if (!label) throw new TypeError('A removable pill needs a label.');
+    return `<span class="ui-metadata-pill ui-metadata-pill--removable">${escape(label)}<button type="button" class="ui-metadata-pill__remove" aria-label="Remove ${escape(label)}"${renderAttributes(config.attributes)}>×</button></span>`;
   }
 
   // Shows a Text Switch (either variant) as on or off.
@@ -201,7 +244,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

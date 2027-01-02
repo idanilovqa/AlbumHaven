@@ -105,6 +105,11 @@ def test_ownerless_source_change_keeps_explicit_empty_membership_journal(source,
                 else:
                     connection.execute('update library.library_roots set is_active=false where id=%s', (row_id,))
             dirty = connection.execute('select album_id,album_keys,first_gallery_generation from library.local_relation_dirty_albums where library_id=%s', (library_id,)).fetchall()
+            if (source, operation) == ('local_artists', 'delete'):
+                # 0483: a deleted artist holds nothing (0431 retires only those at commit) and journals nothing;
+                # album zero here made the whole library stale after its publication had consumed its marks.
+                assert dirty == []
+                return
             assert len(dirty) == 1
             assert dirty[0][0:2] == (0, [])
             assert dirty[0][2] is not None

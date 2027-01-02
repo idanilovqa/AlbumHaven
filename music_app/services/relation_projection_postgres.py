@@ -1861,10 +1861,11 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
 # Who takes the inventory publication lock. The word stands in the statement's text, so a wait in the server's log says
 # who waited; a caller that gives no name is logged as "unnamed", never as another.
 INVENTORY_LOCK_CALLERS = (
-    "unnamed", "album_move", "cover_write", "credit_repair", "cue", "duplicate_removal", "entry_update",
-    "gallery_catch_up", "maintenance", "missing_album_removal", "missing_album_rescan", "missing_marks",
-    "moved_covers", "publication_wait", "quick_scan", "reconciliation", "relation_rebuild", "relation_replay", "relation_upgrade",
-    "rule_intents", "rule_save", "scan_batch", "snapshot_save", "tag_edit",
+    "unnamed", "album_move", "album_separation", "copy_label_pass", "cover_write", "credit_repair", "cue",
+    "duplicate_removal", "entry_update", "gallery_catch_up", "maintenance", "missing_album_removal",
+    "missing_album_rescan", "missing_marks", "moved_covers", "musicbrainz_file", "musicbrainz_one_file", "musicbrainz_undo",
+    "part_carry_over", "publication_wait", "quick_scan", "reconciliation", "regroup_backfill", "relation_rebuild", "relation_replay",
+    "relation_upgrade", "rule_intents", "rule_save", "scan_batch", "snapshot_save", "tag_edit",
 )
 
 

@@ -165,8 +165,9 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   page, freshBrowserSession, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions,
 }) => {
   const shell = await openProblems({ page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions });
-  const keys = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
-  await expect(shell.tabs).toHaveCount(6);
+  // Settings → Edits Queue stands after Problematic Files.
+  const keys = ['problematic-files', 'edits-queue', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
+  await expect(shell.tabs).toHaveCount(7);
   await expect(shell.androidTab).toBeHidden();
   for (const key of keys) {
     await shell.tab(key).click();
@@ -211,7 +212,11 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   await expect(mobile.visibleGallerySummaryCount)
     .toHaveText(/^\d+ albums?$/);
   const gallery = await mobile.readPhoneHeaderGeometry();
-  expect(gallery.summary.y - gallery.title.bottom).toBeLessThanOrEqual(3);
+  // The second line starts below the title line's row on every phone header, so the count's box begins 5 px under
+  // the title's box (it began 1 px under it while the line was pulled 4 px up), and never over it.
+  const countUnderTitle = gallery.summary.y - gallery.title.bottom;
+  expect(countUnderTitle, 'the count starts under the title').toBeGreaterThanOrEqual(0);
+  expect(countUnderTitle, 'the count stays right under the title').toBeLessThanOrEqual(5);
   await phone.goto('/');
   await expect(mobile.libraryButton).toBeVisible();
   await mobile.settingsButton.click();

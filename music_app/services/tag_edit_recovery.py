@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 import uuid
 
 from music_app.services.held_tags import HeldTags, editable_values, put_back_held_tags
+from music_app.services.metadata import EASY_TAG_NAMES
 from music_app.services.tag_edit_left_alone import (
     ANOTHER_FILE_IN_ITS_PLACE, MAYBE_ANOTHER_FILE, reason_left_alone, write_began,
 )
@@ -224,18 +225,22 @@ def _normalized_changes(raw_changes: object) -> list[dict[str, object]]:
             or set(old_values) != set(requested_values)
         ):
             raise ValueError("Tag edit recovery values are incomplete.")
+        # A save journaled before ratings moved into the app may name the rating tag: recovery never writes it.
+        old_values = {str(key): value for key, value in old_values.items() if key != "album_rating"}
         # Records from before saves kept the files' own tags have only the library's reading of them.
         held_tags = raw_change.get("held_tags")
         if isinstance(held_tags, Mapping):
+            held_tags = {name: values for name, values in held_tags.items() if name in EASY_TAG_NAMES.values()}
             old_values = {**old_values, **editable_values(held_tags, old_values)}
         changes.append(
             {
                 "path": path,
                 "held_tags": held_tags,
-                "old_values": {str(key): _text(value) for key, value in old_values.items()},
+                "old_values": {key: _text(value) for key, value in old_values.items()},
                 "requested_values": {
                     str(key): _text(value)
                     for key, value in requested_values.items()
+                    if key != "album_rating"
                 },
                 "file_before": raw_change.get("file_before"),
                 "file_number": raw_change.get("file_number"),

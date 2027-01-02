@@ -10,17 +10,17 @@ from pathlib import Path
 _LOGGER = logging.getLogger(__name__)
 
 
-def clear_read_only_flag(path: Path | str) -> bool:
+def clear_read_only_flag(path: Path | str, found: os.stat_result | None = None) -> bool:
     """Clear Windows' read-only flag on the one file about to be written.
 
     Owner-approved (2026-12-02): files copied from CDs or archives often keep the
     flag, which makes a cover save or a tag edit fail with "Access is denied".
     Only the file being written is touched, at the moment it is written; nothing
     else in the library changes. Elsewhere "read-only" is a permission choice, so
-    this does nothing outside Windows.
+    this does nothing outside Windows. ``found``: the caller's own look at the file, made just before.
     """
     try:
-        info = os.stat(path)
+        info = found or os.stat(path)
     except OSError:
         return False
     attributes = getattr(info, "st_file_attributes", 0)

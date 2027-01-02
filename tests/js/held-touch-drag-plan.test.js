@@ -110,3 +110,61 @@ test('each observed gallery height gets its own threshold, nearest start first',
   });
   assert.deepEqual(remaining.map(candidate => candidate.clientHeight), [614]);
 });
+
+// A 654 px gallery with 80 px per album. `answers` holds how many albums each request brings, one request after the
+// other; a request ends at every third look. `open` says whether the first one is open already.
+function rootGallery(answers, { open = true } = {}) {
+  const gallery = { loaded: 8, looks: 0, frames: 0, waits: 0, open };
+  const pending = [...answers];
+  const look = () => {
+    gallery.looks += 1;
+    if (gallery.open && gallery.looks % 3 === 0) {
+      const albums = pending.shift();
+      gallery.loaded += albums;
+      gallery.open = false;
+      gallery.askAgain = albums > 0 && pending.length > 0;
+    }
+  };
+  const remaining = () => gallery.loaded * 80 - 654;
+  return {
+    gallery,
+    enoughBelow: () => remaining() > 654 * 8,
+    reads: {
+      readGeometry: async () => { look(); return { remaining: remaining(), viewport: 654, pageRequestInFlight: gallery.open }; },
+      readLoaded: async () => gallery.loaded,
+      waitForFrame: async () => { gallery.frames += 1; if (gallery.askAgain) { gallery.open = true; gallery.askAgain = false; } },
+      waitUntil: async (landed) => {
+        gallery.waits += 1;
+        for (let tries = 0; tries < 20; tries += 1) if (await landed()) return;
+        throw new Error('the open request never ended');
+      },
+    },
+  };
+}
+
+test('the first look waits until the open root pages have landed', async () => {
+  const { waitForOpenRootPages } = await import(moduleUrl);
+  const { gallery, enoughBelow, reads } = rootGallery([50, 50]);
+  await waitForOpenRootPages(reads, 8);
+  assert.equal(enoughBelow(), true);
+  assert.equal(gallery.waits, 2, 'the page asked a second time, and that one was waited for too');
+});
+
+test('with no request open, or one that ends without albums, too little still lies below', async () => {
+  const { waitForOpenRootPages } = await import(moduleUrl);
+  const none = rootGallery([], { open: false });
+  await waitForOpenRootPages(none.reads, 8);
+  assert.equal(none.enoughBelow(), false);
+  assert.equal(none.gallery.waits, 0);
+  const empty = rootGallery([0, 50]);
+  await waitForOpenRootPages(empty.reads, 8);
+  assert.equal(empty.enoughBelow(), false);
+  assert.equal(empty.gallery.waits, 1);
+});
+
+test('a request that never ends fails the wait', async () => {
+  const { waitForOpenRootPages } = await import(moduleUrl);
+  const { reads } = rootGallery([50]);
+  reads.readGeometry = async () => ({ remaining: 41, viewport: 654, pageRequestInFlight: true });
+  await assert.rejects(waitForOpenRootPages(reads, 8), /never ended/u);
+});

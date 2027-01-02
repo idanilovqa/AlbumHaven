@@ -304,10 +304,10 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       this.albumThumbnail.boundingBox(), this.pageTitle.boundingBox(), this.pageSummary.boundingBox(),
     ]);
     expect(image.y).toBeCloseTo(title.y, 0);
-    // Owner-approved 2026-11-29: the count line is pulled 4 px up into the title's line box (MOBILE-SETTINGS-HEADER 2),
-    // so its box starts up to 2 px above the title box's bottom.
+    // The picture is as tall as the two lines: the count line starts below the title line's row, as on every phone
+    // header, and ends level with the picture's end.
     expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height - 2);
-    expect(summary.y + summary.height).toBeLessThanOrEqual(image.y + image.height);
+    expect(summary.y + summary.height).toBeCloseTo(image.y + image.height, 0);
   }
   async expectSearchCollapsed(query) {
     await expect(this.searchInput).not.toBeVisible();

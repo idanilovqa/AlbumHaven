@@ -280,6 +280,16 @@ class Config:
         "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED",
         "1" if MUSICBRAINZ_ENRICHMENT_ENABLED else "0",
     ).strip().lower() not in {"0", "false", "no"}
+    # Write to files and the hourly Auto submit in the Edits Queue write MusicBrainz corrections into music
+    # files. Off unless the operator turns it on.
+    ALBUM_HAVEN_MB_FILE_WRITES_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+    )
+    # A file the app takes out of the library (a broken file, a split's original) goes to the Windows Recycle Bin.
+    # Off: it stays in its folder, ignored by the library (a server whose account's Recycle Bin nobody opens).
+    ALBUM_HAVEN_RECYCLE_BIN_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_RECYCLE_BIN_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
+    )
     # Artists resolved at once by the enrichment worker (1-8). Each lane claims
     # its own jobs; claims skip locked rows and writes lock per artist.
     MUSICBRAINZ_ENRICHMENT_CONCURRENCY = max(1, min(8, int(
@@ -314,6 +324,8 @@ class Config:
     DISCOGS_CONSUMER_KEY = os.environ.get("DISCOGS_CONSUMER_KEY", "").strip()
     DISCOGS_CONSUMER_SECRET = os.environ.get("DISCOGS_CONSUMER_SECRET", "").strip()
     DISCOGS_AUTH_ENABLED = bool(DISCOGS_CONSUMER_KEY and DISCOGS_CONSUMER_SECRET)
+    ACOUSTID_APP_KEY = os.environ.get("ACOUSTID_APP_KEY", "").strip()
+    ACOUSTID_USER_KEY = os.environ.get("ACOUSTID_USER_KEY", "").strip()
     SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
     SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip()
     SPOTIFY_MARKET = os.environ.get("SPOTIFY_MARKET", "US").strip().upper() or "US"

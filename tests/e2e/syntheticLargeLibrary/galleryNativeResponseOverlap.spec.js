@@ -13,10 +13,10 @@ import {
   finalizeResponseOverlapCleanup,
 } from '../helpers/failureSafeCleanup.js';
 import { waitForLibraryStartupEntryVisible } from '../helpers/realAppBenchmarkHelpers.js';
-import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { createWatchedAlbumFixture, waitForReplayedLibraryChanges } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { observeGalleryTraffic, readGalleryRuntimeState } from '../helpers/passiveGalleryDiagnostics.js';
 import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
-import { planHeldDragForObservedHeights, prepositionSwipeDistance } from '../helpers/heldTouchDragPlan.js';
+import { planHeldDragForObservedHeights, prepositionSwipeDistance, waitForOpenRootPages } from '../helpers/heldTouchDragPlan.js';
 
 const PREFETCH_VIEWPORTS = 8;
 // Root pages the mobile preposition may load to find an artist section that holds the held drag.
@@ -254,6 +254,12 @@ async function positionForSingleArtistHeldDrag(ui, cdp, point, lowerY, upperY, p
   const observedHeights = [];
   const sections = [];
   let wheelTravels = true;
+  await waitForOpenRootPages({
+    readGeometry: () => ui.readContinuationGeometry(),
+    readLoaded: () => readLoadedAlbumCount(page),
+    waitForFrame: () => ui.waitForAnimationFrame(),
+    waitUntil: (landed) => expect.poll(landed, { intervals: [64, 128, 250], timeout: RESPONSE_BOUNDARY_TIMEOUT_MS }).toBe(true),
+  }, PREFETCH_VIEWPORTS);
   for (let rootPage = 0; rootPage < HELD_DRAG_ROOT_PAGES; rootPage += 1) {
     if (rootPage > 0) await swipeIntoNextRootPage(ui, cdp, point, lowerY, page);
     const rejected = [];
@@ -664,6 +670,8 @@ test.describe('FTC-GALLERY-NAV-035 synthetic-large native response overlap', () 
     test('real continuation response during wheel sequence keeps gallery coordinates stable', async ({
       galleryActions, navigationPanelActions, page,
     }, testInfo) => {
+      // The case before removed its watched album: a gallery opened before the replay would start over mid-wheel.
+      await waitForReplayedLibraryChanges();
       const ui = await openRootGallery(page, galleryActions, navigationPanelActions, 'cards');
       await positionWithWheelBeforeContinuation(ui, page);
       const loadedBefore = await readLoadedAlbumCount(page);

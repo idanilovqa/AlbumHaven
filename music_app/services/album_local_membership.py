@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
-from collections.abc import Mapping, Iterable
+from collections.abc import Collection, Iterable, Mapping
+from functools import lru_cache
 
 from music_app.services import foreground_requests
 from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
@@ -40,18 +41,23 @@ def physical_album_folder(path: object) -> str:
 
 
 def rejected_local_album_paths(
-    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False,
+    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False, own_folder_copies: bool = True,
 ) -> dict[str, str]:
-    """Exclude redundant subset copies while preserving distinct tagged releases."""
+    """Exclude redundant subset copies while preserving distinct tagged releases. ``own_folder_copies=False`` is
+    the rule before a folder of one album's songs counted as its copy, for the one-time copy label pass."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
+    from music_app.services.untagged_folder_albums import in_its_folders_album
 
     physical_sources: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
+    # Each tagged file with its folder: the literal parent memo above, else its path (derived only if needed).
+    placed: list[tuple[Mapping[str, object], object]] = []
     untagged: dict[str, str] = {}
     for count, entry in enumerate(entries, start=1):
         if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
             foreground_requests.pause_every(count, max_wait_seconds=0.05)
+        entry = in_its_folders_album(entry)
         if (
             normalize_exception_value(entry.get("exception_type"))
             in NON_ALBUM_EXCEPTION_VALUES.values()
@@ -59,7 +65,7 @@ def rejected_local_album_paths(
         ):
             continue
         path = str(entry.get("path") or "")
-        missing_tags = missing_album_identity_tags(entry)
+        missing_tags = KEPT_LOOSE_LABEL if keeps_loose_album(entry) else missing_album_identity_tags(entry)
         if missing_tags:
             if path:
                 untagged[path] = missing_tags
@@ -90,19 +96,23 @@ def rejected_local_album_paths(
                 if folder_identity is not None:
                     physical_roots_by_folder[folder_identity] = physical_root
             physical_sources[(str(entry.get("library_root_id") or ""), physical_root)].append(entry)
+            placed.append((entry, folder_identity or ("", "path", path)))
     rejected: dict[str, str] = {}
     sources: dict[tuple[str, str, str, str], list[list[Mapping[str, object]]]] = defaultdict(list)
+    # The physical folder of each group, and whether it also holds files of another album.
+    placement: dict[int, tuple[tuple[str, str], bool]] = {}
 
     count = 0
-    for files in physical_sources.values():
+    for physical_key, files in physical_sources.items():
         groups: dict[tuple[str, str, str, str], list[Mapping[str, object]]] = defaultdict(list)
         for entry in files:
             count += 1
             if cooperative:
                 foreground_requests.pause_every(count, max_wait_seconds=0.05)
-            groups[(_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")), _text(entry.get("edition")), _text(entry.get("year")))].append(entry)
+            groups[_identity(entry)].append(entry)
         for identity, group in groups.items():
             sources[identity].append(group)
+            placement[id(group)] = (physical_key, len(groups) > 1)
     compared = 0
     for source_groups in sources.values():
         # Strict subsets require competing physical sources. Ordinary albums do
@@ -123,14 +133,71 @@ def rejected_local_album_paths(
         # A proven copy stays a duplicate wherever it sits: a folder of copied songs holds several
         # album names, and that never turns a copy into a mixed-folder problem (owner, 2026-11-24).
         for files, signatures in copies:
-            if signatures and any(signatures < other for _files, other in copies):
+            fuller = [other_files for other_files, other in copies if signatures and signatures < other]
+            if fuller and (not own_folder_copies or _outside_its_album(files, fuller, placement)):
                 rejected.update((str(entry["path"]), "Duplicate track outside album folder") for entry in files)
+    rejected.update(_lone_tracks_in_mixed_folders(
+        [(entry, folder) for entry, folder in placed if str(entry["path"]) not in rejected],
+        {identity: sum(len(group) for group in groups) for identity, groups in sources.items()},
+        cooperative=cooperative))
     rejected.update(untagged)
     return rejected
 
 
-_PLACEHOLDER_ARTISTS = frozenset({"", "unknown artist"})
-_PLACEHOLDER_ALBUMS = frozenset({"", "unknown album"})
+def _outside_its_album(files: list[Mapping[str, object]], fuller: list[list[Mapping[str, object]]],
+                       placement: Mapping[int, tuple[tuple[str, str], bool]]) -> bool:
+    """A part of an album's songs is a duplicate track outside its album folder when it is one file, when its
+    folder holds other albums' files, or when its folder holds a fuller copy's folder (loose in the artist
+    folder). A folder of that album's songs alone is the album's copy, complete or not, like a whole copy."""
+    (root, folder), mixed = placement[id(files)]
+    if len(files) == 1 or mixed:
+        return True
+    prefix = folder.replace("\\", "/").rstrip("/") + "/"
+    return any(other_root == root and other_folder.replace("\\", "/").startswith(prefix)
+               for other_files in fuller for (other_root, other_folder), _mixed in [placement[id(other_files)]])
+
+
+LONE_TRACK_LABEL = "Single track in a folder of unrelated tracks"
+# The album titles a folder holds before its lone files are loose tracks rather than albums (two is an album plus
+# one stray, which stays an album).
+_MIXED_FOLDER_TITLES = 3
+
+
+def _identity(entry: Mapping[str, object]) -> tuple[str, str, str, str]:
+    return (_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")),
+            _text(entry.get("edition")), _text(entry.get("year")))
+
+
+def _lone_tracks_in_mixed_folders(
+    placed: list[tuple[Mapping[str, object], object]], files_by_identity: Mapping[tuple[str, str, str, str], int],
+    *, cooperative: bool = False,
+) -> dict[str, str]:
+    """The files that are their album's only file and sit in a physical folder of at least three album titles
+    (album and edition, whatever the album artist) where no other file has their title, outside a strict
+    multi-album folder. ``placed`` pairs each file with its folder key."""
+    from music_app.services.multi_album_folders import strict_multi_album_folders
+
+    by_folder: dict[object, list[Mapping[str, object]]] = defaultdict(list)
+    titles: dict[object, Counter] = defaultdict(Counter)
+    for count, (entry, folder) in enumerate(placed, start=1):
+        if cooperative:
+            foreground_requests.pause_every(count, max_wait_seconds=0.05)
+        by_folder[folder].append(entry)
+        titles[folder][(_text(entry.get("album")), _text(entry.get("edition")))] += 1
+    mixed = [folder for folder, counted in titles.items() if len(counted) >= _MIXED_FOLDER_TITLES]
+    if not mixed:
+        return {}
+    strict = strict_multi_album_folders((
+        {**entry, "_album_files_elsewhere": files_by_identity[_identity(entry)] > 1}
+        for folder in mixed for entry in by_folder[folder]), cooperative=cooperative)
+    return {str(entry["path"]): LONE_TRACK_LABEL
+            for folder in mixed if physical_album_folder(by_folder[folder][0]["path"]) not in strict
+            for entry in by_folder[folder]
+            if files_by_identity[_identity(entry)] == 1
+            and titles[folder][(_text(entry.get("album")), _text(entry.get("edition")))] == 1}
+
+
+UNTAGGED_LABEL = "Missing artist and album"
 
 
 def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
@@ -138,18 +205,174 @@ def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
 
     Blank or placeholder artist and album values mean the tags are absent, so
     the file is a loose track, never an "Unknown Artist" or "Unknown Album".
+    A song that takes them from its folder's release lacks neither.
     """
-    artist_missing = all(
-        _text(entry.get(field)) in _PLACEHOLDER_ARTISTS for field in ("album_artist", "artist")
-    )
-    album_missing = _text(entry.get("album")) in _PLACEHOLDER_ALBUMS
+    artist_missing, album_missing = identity_tags_missing(entry)
+    if (artist_missing or album_missing) and entry.get("album_from_names"):
+        return None
     if artist_missing and album_missing:
-        return "Missing artist and album"
+        return None if entry.get("album_from_folder") else UNTAGGED_LABEL
     if artist_missing:
         return "Missing artist"
     if album_missing:
         return "Missing album"
     return None
+
+
+def identity_tags_missing(entry: Mapping[str, object]) -> tuple[bool, bool]:
+    """Whether the file's own tags name no artist, and no album."""
+    artist_missing = artist_tag_missing(entry.get("album_artist")) and artist_tag_missing(entry.get("artist"))
+    return artist_missing, _album_tag_missing(entry.get("album"), artist_missing)
+
+
+@lru_cache(maxsize=65536)
+def artist_tag_missing(value: object) -> bool:
+    """Whether an artist tag is absent, or what a ripping program writes for one, in any language it is used in."""
+    from music_app.services.filename_evidence import is_placeholder
+
+    return is_placeholder("artist", value)
+
+
+@lru_cache(maxsize=65536)
+def _album_tag_missing(value: object, artist_missing: bool) -> bool:
+    """The same for an album tag. An artist may well have an album called "Untitled": beside one, that is its name."""
+    from music_app.services.filename_evidence import is_placeholder, names_no_album
+
+    return is_placeholder("album", value) if artist_missing else names_no_album(value)
+
+
+def untagged(entry: Mapping[str, object]) -> bool:
+    """Whether the file's own tags name neither an artist nor an album."""
+    return all(identity_tags_missing(entry))
+
+
+def folder_album_identities(entries: Collection[object]) -> dict[str, dict[str, object]]:
+    """The artist and year its folder's album gives each file that lacks only its artist tag, by path: the files of
+    its folder with its album tag name one album artist (``_album_artist_beside``), that artist's at most one year and
+    one edition, its own, and its disc and number are free among them all. The other files are left out. Without such a
+    file this is one look at each file's album artist; with one, only the files with its album tag are looked at
+    further."""
+    from music_app.services.utils import safe_int
+
+    lacking: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
+    for entry in [entry for entry in entries
+                  if isinstance(entry, dict) and artist_tag_missing(entry.get("album_artist"))]:
+        if entry.get("path") and identity_tags_missing(entry) == (True, False) and _of_an_album(entry):
+            lacking[_folder(entry["path"]), _text(entry["album"])].append(entry)
+    if not lacking:
+        return {}
+    named: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
+    albums = {album for _folder_path, album in lacking}
+    tags = {tag: _text(tag) for tag in {entry.get("album") for entry in entries if isinstance(entry, dict)}}
+    tags = {tag: album for tag, album in tags.items() if album in albums}
+    for entry in [entry for entry in entries if isinstance(entry, dict) and entry.get("album") in tags]:
+        key = (_folder(entry.get("path")), tags[entry.get("album")])
+        if key in lacking and not any(identity_tags_missing(entry)) and _of_an_album(entry):
+            named[key].append(entry)
+    found: dict[str, dict[str, object]] = {}
+    for key, album in named.items():
+        artist, own = _album_artist_beside(*key, album)
+        editions = {_text(entry.get("edition")) for entry in own}
+        years = {year: entry for entry in own if (year := safe_int(entry.get("year")))}
+        if not artist or len(editions) != 1 or len(years) > 1:
+            continue
+        places = Counter(_place(entry) for entry in (*album, *lacking[key]))
+        source = next(iter(years.values()), own[0])
+        for entry in lacking[key]:
+            place = _place(entry)
+            if place is not None and places[place] == 1 and _text(entry.get("edition")) in editions:
+                found[str(entry["path"])] = {
+                    "album_artist": artist, "artist": artist, "artists": [artist],
+                    "year": source.get("year"), "release_date": source.get("release_date")}
+    return found
+
+
+def _album_artist_beside(folder: str, title: str, album: list[Mapping[str, object]]
+                         ) -> tuple[str | None, list[Mapping[str, object]]]:
+    """The one artist the tagged songs of ``folder`` with the album tag ``title`` name, and that artist's songs. One
+    name spelled otherwise in some tags is one artist, spelled as most have it. Where a tag names somebody else, the
+    artist counts only as that of more than half of the songs and by a folder around them too; the name always comes
+    from a tag."""
+    by_name: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+    for entry in album:
+        by_name[_text(entry.get("album_artist") or entry.get("artist"))].append(entry)
+    if len(by_name) == 1:
+        [name] = by_name
+        return _as_tagged(by_name[name]), album
+    most = max(map(len, by_name.values()))
+    leading = [name for name, songs in by_name.items() if len(songs) == most]
+    around = _names_around(folder, title)
+    in_folder = [name for name in by_name if name in around]
+    name = leading[0] if len(leading) == 1 else next((name for name in leading if name in in_folder), None)
+    if name is None:
+        return None, []
+    spellings = {name, *(other for other in by_name if other != name and _one_spelling(name, other))}
+    own = [entry for spelling in spellings for entry in by_name[spelling]]
+    if len(own) != len(album) and not (len(own) * 2 > len(album) and spellings & set(in_folder)):
+        return None, []
+    return _as_tagged(by_name[name]), own
+
+
+def _as_tagged(songs: list[Mapping[str, object]]) -> str:
+    """The artist as most of the songs write it."""
+    return Counter(str(entry.get("album_artist") or entry.get("artist")) for entry in songs).most_common(1)[0][0]
+
+
+def _names_around(folder: str, title: str) -> set[str]:
+    """What the folders of an album may name as its artist: "Artist", or a part of "Artist - 1999 - Album". The drive,
+    the album's own name, a genre, a collection and a disc name none."""
+    from music_app.services.filename_evidence import names_genre, names_no_artist_folder
+
+    parts = [part.strip() for part in re.split(r"[\\/]", folder) if part.strip() and not part.strip().endswith(":")]
+    names = {name for part in parts for name in (part, *re.split(r"\s+[-–—]\s+", part))}
+    return {_text(name) for name in names
+            if _text(name) != title and not names_genre(name) and not names_no_artist_folder(name)}
+
+
+# The letters a name needs for one of another spelling to be the same name.
+_SPELLED_LETTERS = 6
+
+
+def _one_spelling(name: str, other: str) -> bool:
+    """Whether two artist tags are one name: written without accents, or with one letter wrong, missing or too many."""
+    from music_app.services.musicbrainz_correction_kinds import edit_distance, plain_letters
+
+    left, right = plain_letters(name), plain_letters(other)
+    return bool(left) and (left == right or min(len(left), len(right)) >= _SPELLED_LETTERS
+                           and edit_distance(left, right, limit=1) <= 1)
+
+
+def _folder(path: object) -> str:
+    """The folder part of a path as it is written: the files of one folder are written alike."""
+    text = str(path or "")
+    return text[:max(text.rfind("/"), text.rfind("\\"))]
+
+
+def _of_an_album(entry: Mapping[str, object]) -> bool:
+    """Whether the file is neither set aside as no album's track nor a loose track with a filled-in album."""
+    from music_app.services.metadata import normalize_exception_value
+
+    return not normalize_exception_value(entry.get("exception_type")) and not keeps_loose_album(entry)
+
+
+def _place(entry: Mapping[str, object]) -> tuple[int, int] | None:
+    """The disc and track number of a file; None without a number."""
+    from music_app.services.utils import safe_int
+
+    number = safe_int(entry.get("track_number"))
+    return (safe_int(entry.get("disc_number")) or 1, number) if number and number > 0 else None
+
+
+# A loose track whose missing album tag the app filled from its MusicBrainz match (0761). No problem: Problematic
+# Files does not list it.
+KEPT_LOOSE_LABEL = "Loose track with its album filled in"
+
+
+def keeps_loose_album(entry: Mapping[str, object]) -> bool:
+    """Whether the file's album tag is still the one the app wrote into a loose track (``kept_loose_album``): the
+    file is then grouped like an untagged one. A tag a person changed differs, and the ordinary rules apply."""
+    kept = _text(entry.get("kept_loose_album"))
+    return bool(kept) and kept == _text(entry.get("album"))
 
 
 def _text(value: object) -> str:
@@ -168,6 +391,13 @@ def physical_album_folder_sql(path_expression: str) -> str:
       then replace(library.local_path_key({path_expression}), chr(92), '/')
       else library.local_path_key({path_expression}) end"""
     return f"regexp_replace({path}, '/[^/]*$', '')"
+
+
+def album_tracks_sql(album: str) -> str:
+    """The from item `tracks`: every column of the tracks of the album row `album`, found by album_id alone. Check
+    their library on the row, outside it: with library_id in the lookup, a plan without statistics also reads the
+    library_id index, one entry for every track of the library."""
+    return f"(select tracks.* from library.local_tracks tracks where tracks.album_id = {album}.id offset 0) tracks"
 
 
 def physical_album_folder_display_sql(path_expression: str) -> str:
@@ -316,7 +546,8 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
         local_membership_sources as materialized (
           select files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year,
-            coalesce(array_agg(distinct files.track_signature) filter (where files.track_signature is not null), array[]::text[]) as signatures
+            coalesce(array_agg(distinct files.track_signature) filter (where files.track_signature is not null), array[]::text[]) as signatures,
+            count(*) as file_count
           from local_membership_files files
           group by files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year
@@ -331,6 +562,17 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
            and cardinality(source.signatures) < cardinality(other.signatures)
            and cardinality(source.signatures) > 0
            and source.signatures <@ other.signatures
+          -- As _outside_its_album: one file, a folder holding other albums' files, or a folder holding the fuller
+          -- copy's folder. A folder of that album's songs alone is its copy, complete or not.
+          where source.file_count = 1
+            or starts_with(replace(other.physical_root, chr(92), '/'), replace(source.physical_root, chr(92), '/') || '/')
+              and other.library_root_id = source.library_root_id
+            or exists (
+              select 1 from local_membership_sources neighbour
+              where neighbour.library_id = source.library_id and neighbour.library_root_id = source.library_root_id
+                and neighbour.physical_root = source.physical_root
+                and (neighbour.album_name, neighbour.album_artist, neighbour.edition, neighbour.release_year)
+                  is distinct from (source.album_name, source.album_artist, source.edition, source.release_year))
         ),
         local_album_membership as materialized (
           select files.file_id, files.track_id, files.private_path,

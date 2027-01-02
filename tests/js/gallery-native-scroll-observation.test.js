@@ -561,3 +561,27 @@ test('deferred-update boundary keeps the event it saw after the bounded diagnost
   const desktopScenarios = source.slice(source.indexOf("test.describe('desktop Cards'"));
   assert.doesNotMatch(desktopScenarios, /waitForDeferredGroupUpdate\(/);
 });
+
+test('the scroll stretches name the rows whose real height was not the estimate, and the taller ones among them', async () => {
+  const { nativeScrollMisestimatedRowsMet, nativeScrollTallerRowsMet } = await import('../e2e/poms/galleryRegressions.js');
+  const measured = (sequence, rows) => ({ sequence, type: 'measure-completed', rowMeasurements: rows });
+  const row = (blockIndex, modeledHeight, measuredHeight, skipped = false) => ({ sectionKey: 'artist', blockIndex, modeledHeight, measuredHeight, skipped });
+  // What the gallery recorded before the first stretch does not count, however tall.
+  const before = [measured(4, [row(9, 469, 510)])];
+  const fits = [[{ gridEvents: before }, { gridEvents: [measured(5, [row(8, 469, 469.4), row(7, 469, null, true)])] }]];
+  assert.deepEqual(nativeScrollTallerRowsMet(fits), []);
+  const taller = [
+    [{ gridEvents: before }, { gridEvents: [measured(5, [row(8, 469, 469)])] }],
+    // A later stretch's first sample repeats the record so far; each measurement counts once.
+    [{ gridEvents: [...before, measured(5, [row(8, 469, 469)]), measured(6, [row(6, 469.31, 489.78)])] },
+      { gridEvents: [measured(6, [row(6, 469.31, 489.78)]), { sequence: 7, type: 'render', rowMeasurements: [row(5, 1, 99)] }] }],
+  ];
+  assert.deepEqual(nativeScrollTallerRowsMet(taller), [{ sectionKey: 'artist', blockIndex: 6, estimated: 469.31, measured: 489.78 }]);
+  // A row measured as a scroll drew it counts too, and so does a shorter one, which is not taller.
+  const drawn = [[{ gridEvents: before }, { gridEvents: [
+    { ...measured(5, [row(4, 219, 198.97)]), type: 'drawn-rows-measured' }, measured(6, [row(3, 413.38, 454.31)]),
+  ] }]];
+  assert.deepEqual(nativeScrollMisestimatedRowsMet(drawn).map((met) => met.blockIndex), [4, 3]);
+  assert.deepEqual(nativeScrollTallerRowsMet(drawn).map((met) => met.blockIndex), [3]);
+  assert.deepEqual(nativeScrollTallerRowsMet([]), []);
+});

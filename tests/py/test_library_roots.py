@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -640,8 +641,19 @@ def test_library_data_corrections_default_to_display_only_and_reject_unknown_mod
     with pytest.raises(ValueError, match="Library Data Corrections"):
         library_roots.normalize_persisted_library_root_settings({**payload, "metadata_corrections": "always"})
 
-@pytest.mark.parametrize("mode", ["display_only", "write_tags"])
-def test_library_data_corrections_mode_leaves_the_scan_cache_identity_unchanged(mode, tmp_path, monkeypatch):
+
+def test_rare_lossless_formats_convert_to_flac_by_default_or_mp3_and_nothing_else():
+    payload = {"main_library_roots": [{"id": "main-1", "path": "/music/main"}]}
+    normalize = library_roots.normalize_persisted_library_root_settings
+    assert library_roots.empty_library_root_settings()["rare_lossless_format"] == "flac"
+    assert normalize(payload)["rare_lossless_format"] == "flac"
+    assert normalize({**payload, "rare_lossless_format": "mp3"})["rare_lossless_format"] == "mp3"
+    with pytest.raises(ValueError, match="Convert rare lossless formats to"):
+        normalize({**payload, "rare_lossless_format": "wavpack"})
+
+@pytest.mark.parametrize(("key", "mode"), [("metadata_corrections", "display_only"), ("metadata_corrections", "write_tags"),
+                                         ("rare_lossless_format", "flac"), ("rare_lossless_format", "mp3")])
+def test_library_data_corrections_mode_leaves_the_scan_cache_identity_unchanged(key, mode, tmp_path, monkeypatch):
     # Stored snapshots carry this hash; switching the mode must not invalidate them.
     roots = {"version": 1, "main_library_roots": [{"id": "main", "path": str(tmp_path), "layout_mode": "artist"}],
              "hoarding_library_roots": [], "new_arrivals_roots": [], "move_policy": {}}
@@ -662,7 +674,7 @@ def test_library_data_corrections_mode_leaves_the_scan_cache_identity_unchanged(
     }
     stored["settings"] = roots
     without_setting = library_roots.library_root_cache_identity(config)
-    stored["settings"] = {**roots, "metadata_corrections": mode}
+    stored["settings"] = {**roots, key: mode}
 
     assert library_roots.library_root_cache_identity(config) == without_setting
     # A slot on an older build still hashes the setting and publishes that form;
@@ -804,3 +816,30 @@ def test_album_open_directories_load_root_settings_once_per_album(tmp_path, monk
 
     assert directories == [album_dir.resolve()]
     assert len(loads) == 1
+
+
+import re  # noqa: E402
+
+# The folder line a dialog shows: the root's name and the path below it, never the disk path.
+
+def test_a_folder_reads_as_its_roots_name_and_the_path_below_it():
+    from music_app.services.library_roots import library_folder_line
+
+    roots = [{"path": "C:\\Library", "category": "main_library_roots"},
+             {"path": "E:\\Incoming", "category": "new_arrivals"}]
+    kept = library_folder_line("C:\\Library\\Lena Sample\\Amber Coast", roots)
+    other = library_folder_line("E:\\Incoming\\Amber Coast", roots)
+    assert (kept, other) == ("Main Library\\Lena Sample\\Amber Coast", "New Arrivals\\Amber Coast"), (
+        "two copies with the same folder name read the same")
+    assert not any(re.search(r"[A-Za-z]:|^[\\/]", line) for line in (kept, other)), "a disk path reached the line"
+
+
+def test_the_longest_root_holding_the_folder_names_it_and_a_folder_outside_every_root_its_own_name():
+    from music_app.services.library_roots import library_folder_line
+
+    roots = [{"path": "/srv/music", "category": "main_library_roots"},
+             {"path": "/srv/music/hoard", "category": "hoarding_library_roots"}]
+    assert library_folder_line("/srv/music/hoard/Band/Album", roots) == "Hoard/Band/Album"
+    assert library_folder_line("/mnt/elsewhere/Album", roots) == "Album"
+    assert library_folder_line("/srv/music", roots) == "music"
+    assert library_folder_line("", roots) == ""

@@ -541,11 +541,11 @@ test('global toast layer stays noninteractive and above every other runtime CSS 
 
 test('managed cover-start assertion proves center-point stacking above the active overlay', () => {
   assert.match(
-    coverLookupActionsSource,
+    coverLookupPomSource,
     /elementFromPoint\([\s\S]*underlyingStackingZIndex[\s\S]*topmostAtCenter/u,
   );
   assert.match(
-    coverLookupActionsSource,
+    coverLookupPomSource,
     /pointerEvents:\s*toastLayerStyle\.pointerEvents/u,
   );
   assert.match(
@@ -561,16 +561,16 @@ test('managed cover-start assertion proves center-point stacking above the activ
 test('managed cover-start assertion waits for settled toast geometry and preserves modal geometry', () => {
   assert.match(
     coverLookupPomSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*querySelector\('\.on-page-alert__message'\)[\s\S]*toastText/u,
+    /observeStartedToastEntrance[\s\S]*querySelector\('\.on-page-alert__message'\)[\s\S]*=== 'Cover search started\.'/u,
     'toast identity must come from the message node because shared notification actions add container text',
   );
   assert.match(
     coverLookupPomSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*classList\.contains\('is-visible'\)[\s\S]*opacity[\s\S]*getAnimations/u,
+    /observeStartedToastEntrance[\s\S]*classList\.contains\('is-visible'\)[\s\S]*opacity[\s\S]*getAnimations/u,
   );
   assert.match(
     coverLookupPomSource,
-    /requestAnimationFrame[\s\S]*transformStable/u,
+    /leaving && readings\.length >= 3[\s\S]*readings\.push\(readFrame\(startedToast[\s\S]*requestAnimationFrame/u,
   );
   assert.match(
     coverLookupPomSource,
@@ -578,12 +578,12 @@ test('managed cover-start assertion waits for settled toast geometry and preserv
   );
   assert.match(
     coverLookupActionsSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*toastOcclusionTargets[\s\S]*rectanglesIntersect/u,
+    /const \{ readings \} = entrance;[\s\S]*transformStable[\s\S]*readings\.some\([\s\S]*rectanglesIntersect/u,
   );
   assert.match(
     coverLookupActionsSource,
-    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?const finalVisualState = await this\.coverLookup\s*\.waitForCoverLookupStartedToastFinalState\(\{ timeout \}\);\s*await expect\(this\.coverLookup\.coverLookupStartedToast\)\.toBeVisible\(\{ timeout \}\);[\s\S]*?await expect\(this\.coverLookup\.searchProgress\)\.toBeVisible/u,
-    'finite-lived toast geometry must be captured before slower provider progress assertions',
+    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?expect\(readings\.every\(\(\{ toastShown[\s\S]*?message[\s\S]*?expect\(whileRunning\.every\(\(\{ progressShown/u,
+    'every toast reading comes from the frames it was shown in: the toast may be gone once the search answered',
   );
   assert.match(
     coverLookupSpecSource,
@@ -1059,7 +1059,7 @@ function blockedToastLanes(counter) {
     const [removed] = controls.splice(0, 1);
     mutationCallbacks.at(-1)([{ type: 'childList', target: modal, addedNodes: [], removedNodes: [removed] }]);
   };
-  return { context, layoutChange, removeBlockingControl, scheduledTimeouts, showToast, toasts };
+  return { context, controls, flushFrames, layoutChange, removeBlockingControl, scheduledTimeouts, showToast, toasts };
 }
 
 test('BI a blocked notification lane keeps one waiting toast and constant placement work at production scale', async () => {
@@ -1105,12 +1105,88 @@ test('a blocked lane never lets a newer lesser toast discard a waiting error or 
   show('Tag write failed', 'error');
   assert.deepEqual(
     toasts.map(toast => toast.markup.match(/Save failed|Tag write failed|Cover lookup slow|Update \d/)[0]),
-    ['Cover lookup slow', 'Update 4', 'Tag write failed'],
-    'each severity keeps its newest waiting toast',
+    ['Save failed', 'Cover lookup slow', 'Update 4', 'Tag write failed'],
+    'each lesser severity keeps its newest waiting toast, and no error is discarded',
+  );
+  assert.deepEqual(
+    toasts.map(toast => toast.attributes['data-notification-deferred'] === undefined),
+    [true, false, false, true],
+    'the errors show at once over the page; the warning and the update wait',
   );
   removeBlockingControl();
   layoutChange();
   assert.ok(toasts.every(toast => toast.attributes['data-notification-deferred'] === undefined), 'every waiting toast shows once the lane clears');
+});
+
+const notificationPlace = toast => ['left', 'top'].map(side => parseFloat(toast.style.getPropertyValue(`--notification-${side}`)));
+const isWaiting = toast => toast.attributes['data-notification-deferred'] !== undefined;
+function blockedLanes() {
+  const { createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
+  return blockedToastLanes(createInteractionCounter());
+}
+// The open modal's control at `index` becomes one of an open question's buttons, standing at `rect`.
+function questionButton(controls, index, rect) {
+  const button = controls[index];
+  button.rect = { ...rect, width: rect.right - rect.left, height: rect.bottom - rect.top };
+  button.closest = selector => (selector.includes('.confirm-modal-actions') ? button : null);
+}
+
+test('an error that arrives while no spot is free is seen, and is not lost to the next one', () => {
+  const { context, layoutChange, toasts } = blockedLanes();
+  for (const message of ['Save failed', 'Tag write failed']) {
+    context.showToast(message, 'error', 3600);
+    layoutChange();
+  }
+  assert.deepEqual(toasts.map(toast => [toast.markup.match(/Save failed|Tag write failed/)[0], isWaiting(toast)]),
+    [['Save failed', false], ['Tag write failed', false]]);
+  const [first, second] = toasts.map(notificationPlace);
+  assert.ok(second[1] >= first[1] + 40 + 8 || second[0] + 240 + 8 <= first[0], 'the second stands clear of the first');
+});
+
+test('an error with no free spot shows at once in the top right corner, its time on screen counted from there', () => {
+  const { context, flushFrames, layoutChange, removeBlockingControl, scheduledTimeouts, toasts } = blockedLanes();
+  context.showToast('Save failed', 'error', 3600);
+  assert.equal(scheduledTimeouts.length, 0, 'not placed yet: its time has not started');
+  flushFrames();
+  assert.equal(isWaiting(toasts[0]), false);
+  assert.deepEqual(notificationPlace(toasts[0]), [944, 14], 'the usual corner, over the page that fills the window');
+  assert.deepEqual(scheduledTimeouts.map(({ duration }) => duration), [3600], 'its time starts as it shows');
+
+  // Room appears: it stands where any notification would, below the header, and its time is not started again.
+  removeBlockingControl();
+  layoutChange();
+  assert.deepEqual(notificationPlace(toasts[0]), [944, 56]);
+  assert.equal(scheduledTimeouts.length, 1);
+});
+
+test('a warning that waits for room neither shows nor holds back an error that comes after it', () => {
+  const { context, flushFrames, layoutChange, removeBlockingControl, scheduledTimeouts, toasts } = blockedLanes();
+  context.showToast('Cover lookup slow', 'warning', 3600);
+  flushFrames();
+  context.showToast('Save failed', 'error', 3600);
+  flushFrames();
+  assert.deepEqual(toasts.map(isWaiting), [true, false]);
+  assert.equal(scheduledTimeouts.length, 1, 'only the error\'s time has started');
+  removeBlockingControl();
+  layoutChange();
+  assert.deepEqual(toasts.map(isWaiting), [false, false], 'the warning shows once there is room');
+});
+
+test('an error goes right under the buttons of an open question that stand in its corner', () => {
+  const { context, controls, flushFrames, toasts } = blockedLanes();
+  questionButton(controls, 1, { left: 900, top: 10, right: 1190, bottom: 60 });
+  context.showToast('Save failed', 'error', 3600);
+  flushFrames();
+  assert.equal(isWaiting(toasts[0]), false);
+  assert.deepEqual(notificationPlace(toasts[0]), [944, 68], 'as far right, 8 px under the buttons');
+});
+
+test('an error waits where the buttons of an open question leave no room in the whole window', () => {
+  const { context, controls, flushFrames, toasts } = blockedLanes();
+  questionButton(controls, 0, { left: 0, top: 0, right: 1200, bottom: 800 });
+  context.showToast('Save failed', 'error', 3600);
+  flushFrames();
+  assert.equal(isWaiting(toasts[0]), true);
 });
 
 test('bounded interaction: scrolling a 2,000-control modal places a notification from its on-screen controls only', async () => {

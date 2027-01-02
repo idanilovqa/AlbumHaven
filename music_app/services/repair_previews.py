@@ -9,6 +9,7 @@ from music_app.routes.api_rules_helpers import (
     text_problem_reason,
     year_problem_reason,
 )
+from music_app.services.album_disc_titles import ALBUM_DISC_MARKER, clean_album_disc_marker
 from music_app.services.covers import image_dimensions
 from music_app.services.edition_title_normalization import reviewable_edition_title
 from music_app.services.library import album_separate_release_key
@@ -21,10 +22,6 @@ from music_app.services.problematic_albums import (
 from music_app.services.utils import title_case_tag_value
 from music_app.services.problem_suggestions import build_problem_suggestions
 
-_ALBUM_DISC_MARKER_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*(?P<number>\d{1,2})(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
 
 
 def _is_shared_artist_album(album) -> bool:
@@ -130,36 +127,11 @@ def _separate_release_candidate(
 
 
 def _album_tag_contains_disc_marker(value: object) -> bool:
-    return bool(_ALBUM_DISC_MARKER_RE.search(str(value or "")))
-
-
-def _clean_album_disc_marker(album_name: str) -> tuple[str, int] | None:
-    text = str(album_name or "").strip()
-    match = _ALBUM_DISC_MARKER_RE.search(text)
-    if not text or not match:
-        return None
-    try:
-        disc_number = int(match.group("number"))
-    except Exception:
-        return None
-    if disc_number <= 0:
-        return None
-
-    cleaned = f"{text[:match.start()]}{text[match.end():]}"
-    cleaned = re.sub(r"\s*[\(\[\{]\s*[\)\]\}]\s*", " ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    cleaned = re.sub(r"^[\s\-_.:|/]+", "", cleaned).strip()
-    cleaned = re.sub(r"[\s\-_.:|/]+$", "", cleaned).strip()
-    cleaned = re.sub(r"\s+([)\]\}])", r"\1", cleaned)
-    cleaned = re.sub(r"([(\[\{])\s+", r"\1", cleaned)
-
-    if not cleaned or cleaned == text:
-        return None
-    return cleaned, disc_number
+    return bool(ALBUM_DISC_MARKER.search(str(value or "")))
 
 
 def _build_disc_marker_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
-    parsed = _clean_album_disc_marker(str(entry.get("album") or ""))
+    parsed = clean_album_disc_marker(str(entry.get("album") or ""))
     if not parsed:
         return {}
     cleaned_album, disc_number = parsed

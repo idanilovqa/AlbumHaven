@@ -216,8 +216,15 @@ async def get_preview_storage(request: Request) -> Response:
             status_code=503,
         )
     # The last album-folder cleanup of a move is kept by the worker that ran it (counts only, no paths).
-    cleanup = getattr(getattr(request.app.state, "generated_preview_relocation", None), "cleanup_summary", None)
-    return _preview_storage_response({**state, **({"cache_cleanup": dict(cleanup)} if cleanup else {})})
+    worker = getattr(request.app.state, "generated_preview_relocation", None)
+    cleanup = getattr(worker, "cleanup_summary", None)
+    # A recorded failure needs the library owner only while relocation runs (Retry does nothing otherwise); it stays in
+    # the state either way, for diagnostics.
+    return _preview_storage_response({
+        **state,
+        "relocation_enabled": bool(getattr(worker, "running", False)),
+        **({"cache_cleanup": dict(cleanup)} if cleanup else {}),
+    })
 
 
 @router.put("/admin/server/preview-storage", status_code=202)

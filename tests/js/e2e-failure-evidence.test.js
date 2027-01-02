@@ -388,7 +388,8 @@ test('every state-changing route that carries a path of names is one the request
   const { NAME_PATH_PREFIXES } = loadTestArtifacts();
   const boundary = fs.readFileSync(path.join(repoRoot, 'music_app/services/private_route_boundary.py'), 'utf8');
   const routes = [...boundary.matchAll(/"(POST|PUT|PATCH|DELETE)",\s*"([^"]*\{[a-z_]+:path\}[^"]*)"/g)].map((match) => match[2]);
-  assert.ok(routes.length >= 3, 'the route table still names its path-carrying routes');
+  // The table names two such routes since the keep-missing route was removed with its button.
+  assert.ok(routes.length >= 2, 'the route table still names its path-carrying routes');
   for (const route of routes) {
     assert.ok(NAME_PATH_PREFIXES.some((prefix) => route.startsWith(`${prefix}{`)), `${route}: add its prefix to NAME_PATH_PREFIXES`);
   }

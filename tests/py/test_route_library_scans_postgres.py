@@ -1,6 +1,6 @@
 """Library-table rows a request makes Postgres read, measured on a real library at both registered sizes
 (BI-20, audit 2026-12-09): the tag editor's fold decision, folder files and save, Fetch cover, Fetch unsuccessful
-covers, a missing album's re-scan, and reverting a version exception.
+covers, a missing album's re-scan and Keep, and reverting a version exception.
 
 Each request runs on a throwaway Postgres library grown by cloned filler albums. The registry budgets only
 `scanned_rows` here, which must not grow; statements and filesystem work stay proved

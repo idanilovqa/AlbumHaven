@@ -118,7 +118,8 @@ class PlaybackBridge(private val port: NativePlaybackPort) {
             null
         }
         val year = if ("year" in fields) text(item.opt("year"))?.takeIf { it.length <= MAX_YEAR_CHARS } ?: return null else ""
-        return QueueItem(ref, title, artist, album, artwork, duration, trackNumber, listenKey, queueGroup, resumeToken, year)
+        val displayArtist = if ("displayArtist" in fields) text(item.opt("displayArtist")) ?: return null else ""
+        return QueueItem(ref, title, artist, album, artwork, duration, trackNumber, listenKey, queueGroup, resumeToken, year, displayArtist)
     }
 
     private fun loopRange(json: JSONObject): LoopRange? {
@@ -161,13 +162,19 @@ class PlaybackBridge(private val port: NativePlaybackPort) {
         const val ALBUM_DETAILS_CAPABILITY = "playback.album_details.v1"
 
         /**
+         * Queue items may carry `displayArtist`, the web card's name for the artist, which the media
+         * card shows in place of `artist`; `artist` stays the tag that claims and listens report.
+         */
+        const val DISPLAY_ARTIST_CAPABILITY = "playback.display_artist.v1"
+
+        /**
          * `loadQueue` may carry `takeover`: Play here replaces another device's claim (playback.claim.takeover).
          * The site offers Play here only to a shell that declares this, since older shells refuse the key.
          */
         const val TAKEOVER_CAPABILITY = "playback.takeover.v1"
         val CAPABILITIES = listOf(
             NATIVE_CAPABILITY, QUEUE_CAPABILITY, LOOPS_CAPABILITY, MEDIA_SESSION_CAPABILITY, RESUMPTION_CAPABILITY,
-            ALBUM_DETAILS_CAPABILITY, TAKEOVER_CAPABILITY,
+            ALBUM_DETAILS_CAPABILITY, DISPLAY_ARTIST_CAPABILITY, TAKEOVER_CAPABILITY,
         )
 
         private const val LOAD_QUEUE = "playback.loadQueue"
@@ -195,7 +202,7 @@ class PlaybackBridge(private val port: NativePlaybackPort) {
         private val ITEM_KEYS = setOf(
             "playbackRef", "listenKey", "title", "artist", "album", "artworkUrl", "durationMs", "trackNumber", "queueGroup",
         )
-        private val OPTIONAL_ITEM_KEYS = setOf("resumeToken", "year")
+        private val OPTIONAL_ITEM_KEYS = setOf("resumeToken", "year", "displayArtist")
         private const val MAX_YEAR_CHARS = 32
 
         fun snapshotJson(snapshot: NativePlaybackSnapshot): JSONObject = JSONObject()

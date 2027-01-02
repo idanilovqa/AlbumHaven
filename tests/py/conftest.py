@@ -42,8 +42,17 @@ _SAFE_PYTEST_ENV = {
     "ALBUM_HAVEN_APP_DATABASE_URL": "",
     # Its background backfill must not race other tests' database resets.
     "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "0",
+    # So must the Series tree's background pass (statement counters count every thread).
+    "ALBUM_HAVEN_SERIES_TREE_PASS_ENABLED": "0",
+    # And the album separation pass (0464): tests that need it drain it on their own thread.
+    "ALBUM_HAVEN_ALBUM_SEPARATION_PASS_ENABLED": "0",
     # Its one-time walk of the library roots must not race other tests' database resets either.
     "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
+    "ALBUM_HAVEN_EMPTY_ALBUM_RETIREMENT_ENABLED": "0",
+    "ALBUM_HAVEN_AUDIO_READ_CHECK_ENABLED": "0",
+    "ALBUM_HAVEN_GROUPING_PASSES_ENABLED": "0",
+    # No test puts a file in the real Recycle Bin of the computer it runs on.
+    "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0",
 }
 _LASTFM_SENSITIVE_ENV_KEYS = tuple(key for key in _SAFE_PYTEST_ENV if key.startswith("LASTFM_"))
 _SAFE_RUNTIME_CONFIG = {
@@ -623,6 +632,17 @@ def _restore_dropped_isolated_database_after_each_test():
 
 
 @pytest.fixture(autouse=True)
+def _never_the_real_recycle_bin(monkeypatch: pytest.MonkeyPatch):
+    """The one call that puts a file in the Recycle Bin of the computer the tests run on fails in every test."""
+    from music_app.services.recycle_bin import WindowsBin
+
+    def refused(_windows, _path):
+        raise AssertionError("a test reached the real Recycle Bin")
+
+    monkeypatch.setattr(WindowsBin, "move", refused)
+
+
+@pytest.fixture(autouse=True)
 def _close_asgi_request_loop_after_each_test():
     """A test's ASGI requests share one server-like loop; it ends with the test."""
     yield
@@ -805,9 +825,10 @@ def _block_owner_runtime_and_lastfm_outbound_by_default(monkeypatch: pytest.Monk
     def blocked_public_connection(address: object, *_args: object, **_kwargs: object):
         raise AssertionError(f"Outbound HTTP is blocked in pytest: {address}.")
 
-    from music_app.services import public_http
+    from music_app.services import kept_connections, public_http
 
     monkeypatch.setattr(public_http, "_connect", blocked_public_connection)
+    monkeypatch.setattr(kept_connections, "_connect", blocked_public_connection)
     monkeypatch.setattr(urllib.request, "urlopen", blocked_urlopen)
     monkeypatch.setattr(lastfm, "urlopen", blocked_urlopen)
     monkeypatch.setattr(lastfm, "_post_lastfm", blocked_post_lastfm)

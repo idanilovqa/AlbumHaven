@@ -128,16 +128,26 @@ def test_editor_back_link_precedes_heading_and_roles_only_help_is_accessibly_bou
     assert 'Use selected roles only' in html
 
 
-@pytest.mark.parametrize('assignment', [build_assignment(['owner'], []), build_assignment([], ['capability.move'])])
-def test_unimplemented_move_renders_disabled_unchecked_without_losing_saved_direct_grant(assignment):
+def _move_switch(assignment):
     html = render(member(assignment=assignment))
-    move = next(item for item in Inputs(html).named('additional_capability_keys')
-        if item.get('type') == 'checkbox' and item['value'] == 'capability.move')
-    assert 'disabled' in move
-    assert 'checked' not in move
-    assert move['data-unavailable-reason'] == 'Not implemented. Moving music is unavailable.'
-    assert move['data-explicit-grant'] == ('true' if 'capability.move' in assignment.capability_keys else 'false')
-    assert 'Not implemented. Moving music is unavailable.' in html
+    return html, next(item for item in Inputs(html).named('additional_capability_keys')
+                      if item.get('type') == 'checkbox' and item['value'] == 'capability.move')
+
+
+def test_move_comes_with_the_owner_role_alone_and_is_no_switch_of_its_own():
+    """Move music is in the owner preset alone: the owner role includes it (locked on); with any other role it is off
+    and locked, with the reason; a direct grant stored before is shown off and is not sent with the next save."""
+    from music_app.services.capability_assignments import CapabilityAssignment
+
+    html, owner = _move_switch(build_assignment(['owner'], []))
+    assert 'checked' in owner and 'disabled' in owner and owner['data-explicit-grant'] == 'false'
+    for assignment in (build_assignment(['admin'], []),
+                       CapabilityAssignment((), ('capability.move', 'capability.view'))):
+        other_html, other = _move_switch(assignment)
+        assert 'checked' not in other and 'disabled' in other and other['data-explicit-grant'] == 'false'
+        assert other['data-preset-only-reason'] == other['title'] == 'Comes with the Owner role only.'
+        assert 'Comes with the Owner role only.' in other_html
+    assert 'data-unavailable-reason' not in owner and 'Not implemented. Moving music is unavailable.' not in html
 
 
 def test_protected_owner_displays_inherited_capabilities_without_submitted_choices():
@@ -148,7 +158,7 @@ def test_protected_owner_displays_inherited_capabilities_without_submitted_choic
     assert {item['value'] for item in switches if 'checked' in item} == {
         'capability.view', 'capability.play', 'capability.edit',
         'capability.change_covers', 'capability.delete', 'capability.admin',
-        'capability.create_loop', 'capability.practice', 'capability.repair',
+        'capability.create_loop', 'capability.practice', 'capability.repair', 'capability.move',
     }
     assert '<legend>Capabilities</legend>' in html
     assert 'data-capability-assignment' not in html
@@ -156,4 +166,4 @@ def test_protected_owner_displays_inherited_capabilities_without_submitted_choic
     assert not Inputs(html).named('role_keys')
     move = next(item for item in switches if item['value'] == 'capability.move')
     assert move['aria-label'] == 'Move music'
-    assert move['data-unavailable-reason'] == 'Not implemented. Moving music is unavailable.'
+    assert 'checked' in move and 'data-unavailable-reason' not in move, 'the owner holds Move music'

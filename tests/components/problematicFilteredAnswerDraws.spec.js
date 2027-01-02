@@ -1,59 +1,21 @@
-const fs = require('node:fs');
-const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { mountProblematicFiles } = require('./support/problematicFilesPage.cjs');
 
-// FTC-UTIL-PROBLEMS-010 (run 51153258270): with 100 rows shown and scrolled, the "Album not found" filter got a
+// FTC-UTIL-PROBLEMS-010 (run 51153258270): with 100 rows shown and scrolled, the "Files missing" filter got a
 // 3-item answer, yet its rows never showed and the list asked for no further page. Here the real Settings markup,
 // runtime modules, menu handler and virtual list run in Chrome; every list, filter and detail answer is released
 // by hand, in each order that can differ in time.
-const root = path.resolve(__dirname, '../..');
-const staticRoot = path.join(root, 'music_app/static');
-const componentUrl = 'http://problematic-files-component.test/settings';
 const OWNED = ['missing-a', 'missing-b', 'missing-c'];
-const navigationTreeItem = fs.readFileSync(path.join(root, 'music_app/templates/components/navigation-tree-item.html'), 'utf8');
-
-// The Settings dialog from its template, with the two macros it calls written out.
-function utilityModalMarkup() {
-  const primary = fs.readFileSync(path.join(root, 'music_app/templates/partials/primary-modals.html'), 'utf8');
-  const searchTemplate = fs.readFileSync(path.join(root, 'music_app/templates/partials/search-input.html'), 'utf8');
-  const filterIcon = searchTemplate.slice(searchTemplate.indexOf('<svg'), searchTemplate.indexOf('</svg>') + 6);
-  const searchMacro = searchTemplate.slice(searchTemplate.indexOf('{% macro search_input'), searchTemplate.lastIndexOf('{%- endmacro %}'));
-  let markup = primary.slice(primary.indexOf('  <div class="utility-modal"'), primary.indexOf('  <div class="tag-editor-modal"'));
-  markup = markup.replace(/{% call action_button\([^]*?{% endcall %}/,
-    '<button class="action-button utility-modal-close" type="button" id="utility-modal-close" data-close-utility-modal="1" aria-label="Close utilities">x</button>');
-  const filterButton = markup.slice(markup.indexOf('<button class="{{ action_class }}'), markup.indexOf('{% endcall %}'));
-  const search = searchMacro.slice(searchMacro.indexOf('<div class="search-input-wrap'))
-    .replace(/{% if caller is defined %}[^]*?{% endif %}/, filterButton.replace('{{ action_class }}', 'search-field-button'))
-    .replace(/{% if suggestions_id %}[^]*?{% endif %}/g, '')
-    .replace('{{ name }}', 'q').replace('{{ input_id }}', 'utility-problematic-search').replace('{{ value }}', '')
-    .replace('{{ placeholder }}', 'Filter artist, album, or track').replace('{{ label }}', 'Search settings items')
-    .replace(/{{ button_type }}/g, 'button').replace(/{{ button_label }}/g, 'Search');
-  markup = markup.replace(/{% call\(action_class\) search_input[^]*?{% endcall %}/, search)
-    .replace('{{ search_filter_icon() }}', filterIcon)
-    .replace('<div class="utility-modal" id="utility-modal" hidden>', '<div class="utility-modal" id="utility-modal">');
-  if (/{[{%]/.test(markup)) throw new Error('The Settings markup still holds template syntax.');
-  return markup;
-}
-
-// The bundle's modules in its own order, without the page's startup and its document-wide registration seam.
-function runtimeModules() {
-  const manifest = JSON.parse(fs.readFileSync(path.join(staticRoot, 'js/component-manifest.json'), 'utf8'));
-  return manifest.bundle.modules.filter(module => !['js/runtime/bootstrap-event-handlers.js', 'js/runtime/bootstrap-init.js'].includes(module));
-}
-
-const STYLES = ['css/runtime/base-layout.css', 'css/button-component.css', 'css/navigation-tree.css', 'css/runtime/alert-components.css',
-  'css/runtime/utilities.css', 'css/runtime/trigger-anchor.css', 'css/search-input.css', 'css/scrollbar.css'];
-const PRE_BUNDLE = ['js/app-copy.js', 'js/button-component.js', 'js/navigation-tree.js'];
 
 // A page-side fetch: list pages past the first, Artist pages and unrelated reads answer at once; first pages,
 // filter queries and details wait in window.pf until the test releases them (Artist pages too, once
 // window.pf.holdArtists is set). A released answer can hold its body
 // back (gate) so the test acts between the answer's arrival and its drawing.
 function installServer() {
-  const REASONS = ['Missing year', 'Album not found'];
+  const REASONS = ['Missing year', 'Files missing'];
   const album = (key, reason) => ({ key, name: `Album ${key}`, album_artist: `Artist ${key}`, problem_reasons: [reason], detail_loaded: false });
   let shown = Array.from({ length: 300 }, (_value, index) => album(`shown-${String(index).padStart(3, '0')}`, 'Missing year'));
-  const owned = ['missing-a', 'missing-b', 'missing-c'].map(key => album(key, 'Album not found'));
+  const owned = ['missing-a', 'missing-b', 'missing-c'].map(key => album(key, 'Files missing'));
   const respond = (body, gate = Promise.resolve()) => {
     const text = JSON.stringify(body);
     const response = new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
@@ -112,26 +74,6 @@ function installServer() {
   };
 }
 
-async function mountProblematicFiles(page) {
-  const errors = [];
-  page.on('pageerror', error => errors.push(`${error.message} @ ${String(error.stack).split('\n').slice(1, 3).join(' | ')}`));
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.route(componentUrl, route => route.fulfill({
-    contentType: 'text/html; charset=utf-8',
-    body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>
-      <div id="albums-scroll" hidden><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>
-      <script id="navigation-tree-item-template" type="text/plain">${navigationTreeItem}</script>
-      ${utilityModalMarkup()}</body></html>`,
-  }));
-  await page.goto(componentUrl);
-  for (const style of STYLES) await page.addStyleTag({ path: path.join(staticRoot, style) });
-  await page.evaluate(installServer);
-  for (const script of [...PRE_BUNDLE, ...runtimeModules()]) await page.addScriptTag({ path: path.join(staticRoot, script) });
-  // The registration seam (bootstrap-event-handlers.js) hands Settings clicks to this handler.
-  await page.evaluate(() => document.addEventListener('click', event => { void handleUtilityBootstrapClick(event); }));
-  return errors;
-}
-
 const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const held = (page, kind) => page.evaluate(kind => window.pf.held.filter(entry => entry.kind === kind).length, kind);
 const listRow = (page, key) => page.locator(`#utility-problematic-list [data-problematic-album-key="${key}"]`);
@@ -159,7 +101,7 @@ async function reachFailingState(page, refreshAnswer) {
 
 async function chooseMissingAlbumsFilter(page) {
   await page.locator('#utility-problem-filter-button').click();
-  await page.locator('#utility-problem-filter-menu [data-problem-filter-value="Album not found"]').click();
+  await page.locator('#utility-problem-filter-menu [data-problem-filter-value="Files missing"]').click();
   await expect.poll(() => held(page, 'query')).toBe(1);
 }
 
@@ -184,7 +126,7 @@ for (const refreshAnswer of ['before the filter', 'before the answer', 'before t
 
 for (const order of ORDERS) {
   test(`a filter answer after 100 scrolled rows, refresh answered ${order.refreshAnswer}, detail ${order.detailAnswer}, ${order.between} before the draw: the three rows show and paging goes on`, async ({ page }) => {
-    const errors = await mountProblematicFiles(page);
+    const errors = await mountProblematicFiles(page, installServer);
     await reachFailingState(page, order.refreshAnswer);
     await chooseMissingAlbumsFilter(page);
     if (order.refreshAnswer.startsWith('before the answer')) {
@@ -214,7 +156,7 @@ for (const order of ORDERS) {
     await expect(page.locator('#utility-problematic-list [data-problematic-album-key^="shown-"]')).toHaveCount(0);
     const pagedAfter = await page.evaluate(at => window.pf.requests
       .filter(request => request.at > at && /[?&]cursor=/.test(request.query) && !/[?&](q|reason|artists)=/.test(request.query)).length, answeredAt);
-    expect(pagedAfter, 'the near-end paging asks for the next page of the list').toBeGreaterThan(0);
+    expect(pagedAfter, 'a filter answered by the server does not read on through the whole list').toBeLessThanOrEqual(1);
     expect(await page.evaluate(() => state.utility.problematicServerSearchPendingQuery)).toBe('');
     expect(errors).toEqual([]);
   });
@@ -225,7 +167,7 @@ for (const order of ORDERS) {
 // later moved the rows above the repaired album.
 for (const accepted of ['while the refresh still loads', 'before the refresh answers']) {
   test(`a repaired album leaves a list at its end without moving it, its save accepted ${accepted}`, async ({ page }) => {
-    const errors = await mountProblematicFiles(page);
+    const errors = await mountProblematicFiles(page, installServer);
     await page.evaluate(() => {
       window.pf.listOnly(24);
       state.utility.activeTab = 'problematic-files';
@@ -255,7 +197,8 @@ for (const accepted of ['while the refresh still loads', 'before the refresh ans
     await page.evaluate(() => {
       window.pf.holdArtists = true;
       claimProblematicSaveTaskMutation('repair', findProblematicItemByKey('shown-023'), 'shown-023');
-      void loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+      // A refresh that was asked for: it reads the Artist rows again too, a background one keeps them.
+      void loadProblematicFiles(true, { preserveSelectedDetail: true });
     });
     await expect.poll(() => held(page, 'first-page')).toBe(1);
     const acceptSave = () => page.evaluate(async () => {

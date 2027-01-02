@@ -4,10 +4,11 @@ const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 
 // Owner (round 12): the Gallery card's source badge is the Album Details badge — same size, same roundness, same
-// border and glyph size — on desktop and on a phone. Both come from the shared SmallAlert component.
+// border and glyph size. Both come from the shared SmallAlert component. On a phone both are the bare glyph
+// (D2 rows 38/39): the Album Details marker stays the card's marker there too.
 const viewports = [
   { name: 'desktop', width: 1280, height: 800, mobile: false },
-  { name: 'phone', width: 375, height: 812, mobile: true },
+  { name: 'phone', width: 390, height: 844, mobile: true },
 ];
 
 async function mountBoth(page, { width, height, mobile }) {
@@ -75,10 +76,11 @@ for (const viewport of viewports) {
   }
 }
 
+// One marker per source, on the cover only: the card's text holds no copy of them.
 test('the Gallery card badges stay out of the Tab order and open the album', async ({ page }) => {
   await mountBoth(page, viewports[0]);
   const markers = page.locator('.album-card .gallery-source-action');
-  await expect(markers).toHaveCount(4);
+  await expect(markers).toHaveCount(2);
   for (const marker of await markers.all()) {
     await expect(marker).toHaveAttribute('tabindex', '-1');
     await expect(marker).toHaveAttribute('data-open-tracklist', '1');

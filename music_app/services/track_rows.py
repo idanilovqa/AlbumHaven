@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from music_app.services.artist_credits import track_artist_credit_members
 from music_app.services.opinion_read_seams import (
@@ -85,6 +85,11 @@ def _extract_terminal_featured_credit(
     return text, None
 
 
+def title_guest_name(title: object) -> str | None:
+    """The guest a song's title names after a "feat." marker, as its credit line would show it."""
+    return _extract_terminal_featured_credit(title, allow_plain_full_words=True)[1]
+
+
 def _stable_artist_credit_members(value: object) -> list[str]:
     text = " ".join(str(value or "").strip().split())
     if not text:
@@ -123,12 +128,14 @@ def _stable_unique_artist_credits(values: Iterable[object]) -> list[str]:
     return credits
 
 
-def _format_secondary_artist_credit(
+def _secondary_artist_credit_parts(
     values: Iterable[object],
     *,
     featured_artist_keys: set[str] | None = None,
     parse_leading_feat: bool = False,
-) -> str | None:
+) -> list[dict[str, str]]:
+    """A track's credit line as parts: each name with the text before ("feat. ") and after it,
+    so Album Details can link each name. Ordinary credits first, then the featured ones under one "feat." marker."""
     credits: dict[str, tuple[str, bool]] = {}
     featured_keys = featured_artist_keys or set()
     for value in values:
@@ -151,13 +158,20 @@ def _format_secondary_artist_credit(
 
     ordinary = [credit for credit, featured in credits.values() if not featured]
     featured = [credit for credit, is_featured in credits.values() if is_featured]
-    segments = [*ordinary]
-    if featured:
-        segments.append(f"feat. {', '.join(featured)}")
-    return " / ".join(segments) or None
+    parts = [{"name": credit, "join": " / "} for credit in ordinary]
+    parts += [{**({"lead": "feat. "} if index == 0 else {}), "name": credit, "join": ", "}
+              for index, credit in enumerate(featured)]
+    if parts:
+        parts[-1]["join"] = ""
+    return parts
 
 
-def _track_row_display_values(track: object, *, album: object = None) -> tuple[object, str | None]:
+def secondary_credit_text(parts: Iterable[Mapping[str, str]]) -> str | None:
+    """The credit line its parts read as."""
+    return "".join(f"{part.get('lead', '')}{part['name']}{part['join']}" for part in parts) or None
+
+
+def _track_row_display_values(track: object, *, album: object = None) -> tuple[object, list[dict[str, str]]]:
     raw_title = _field(track, "title", None)
     track_artist = str(_field(track, "artist", "") or "").strip()
     album_artist = str(
@@ -280,14 +294,20 @@ def _track_row_display_values(track: object, *, album: object = None) -> tuple[o
         str(_field(track, "secondary_credit", "") or "").strip().split()
     )
     if persisted_secondary_credit:
-        return display_title, _format_secondary_artist_credit(
+        return display_title, _secondary_artist_credit_parts(
             _stable_artist_credit_members(persisted_secondary_credit),
             parse_leading_feat=True,
         )
-    return display_title, _format_secondary_artist_credit(
+    return display_title, _secondary_artist_credit_parts(
         secondary_artists,
         featured_artist_keys=featured_artist_keys,
     )
+
+
+def track_display_values(tracks: Iterable[object], *, album: object = None) -> list[tuple[object, list[dict[str, str]]]]:
+    """Each track's shown title and credit line, for a caller that reads the credited names before it builds the rows
+    (``build_track_rows``' ``display_values``): working them out is most of a row's cost."""
+    return [_track_row_display_values(track, album=album) for track in tracks]
 
 
 def build_track_title_display_payload() -> dict[str, object]:
@@ -308,8 +328,8 @@ def build_track_title_display_payload() -> dict[str, object]:
 
 
 def track_secondary_artist(track: object, *, album: object = None) -> str | None:
-    _display_title, secondary_artist = _track_row_display_values(track, album=album)
-    return secondary_artist
+    _display_title, secondary_credit = _track_row_display_values(track, album=album)
+    return secondary_credit_text(secondary_credit)
 
 
 def build_track_row_payload(
@@ -320,10 +340,11 @@ def build_track_row_payload(
     track_preference_resolver=None,
     client_surface_class: object = None,
     viewer_opinion_preferences: object = None,
+    display_values: tuple[object, list[dict[str, str]]] | None = None,
 ) -> dict[str, object]:
     track_path = str(_field(track, "path", "") or "")
     duration_seconds = safe_int(_field(track, "duration_seconds", None)) or 0
-    display_title, secondary_artist = _track_row_display_values(track, album=album)
+    display_title, secondary_credit = display_values or _track_row_display_values(track, album=album)
     if callable(track_preference_resolver):
         resolved_track_preference = track_preference_resolver(track)
     else:
@@ -351,7 +372,8 @@ def build_track_row_payload(
         "total_discs": safe_int(_field(track, "total_discs", None)),
         "disc_subtitle": _field(track, "disc_subtitle", None),
         "title": display_title,
-        "secondary_artist": secondary_artist,
+        "secondary_artist": secondary_credit_text(secondary_credit),
+        "secondary_credit": secondary_credit or None,
         "title_display": build_track_title_display_payload(),
         "duration_seconds": duration_seconds,
         "duration_display": format_duration(duration_seconds),
@@ -379,7 +401,9 @@ def build_track_rows(
     track_preference_resolver=None,
     client_surface_class: object = None,
     viewer_opinion_preferences: object = None,
+    display_values: Iterable[tuple[object, list[dict[str, str]]]] | None = None,
 ) -> list[dict[str, object]]:
+    tracks = list(tracks)
     return [
         build_track_row_payload(
             track,
@@ -388,8 +412,9 @@ def build_track_rows(
             track_preference_resolver=track_preference_resolver,
             client_surface_class=client_surface_class,
             viewer_opinion_preferences=viewer_opinion_preferences,
+            display_values=values,
         )
-        for track in tracks
+        for track, values in zip(tracks, display_values or [None] * len(tracks), strict=True)
     ]
 
 

@@ -89,6 +89,17 @@ export class UtilityProblematicFilesActions {
     });
   }
 
+  // The first list page as the server answers it: whether more pages follow, and its albums' names (the Artist
+  // rows it also carries are paged apart).
+  async readFirstListPage() {
+    const response = await authenticatedPageGet(this.utilityProblematicFilesTab.page, '/utilities/problematic-files?limit=50');
+    const body = await response.json();
+    return {
+      hasMore: body.has_more === true,
+      albumNames: (body.items || []).filter((item) => item?.entity_kind !== 'artist').map((item) => String(item?.name || '')),
+    };
+  }
+
   async waitForReady(options = {}) {
     const timeout = options.timeout || 60000;
     // A failure rethrows with a snapshot of the page and server state appended.
@@ -537,6 +548,30 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return items;
   }
 
+  // The detail's cover, clicked: the shown picture's width on screen before, and the full-screen one's width on screen
+  // and in the file once it is loaded.
+  async openDetailCoverFullSize({ timeout = 30000 } = {}) {
+    const { detailCoverButton, detailCoverPicture, lightbox, lightboxImage } = this.utilityProblematicFilesTab;
+    const thumbnail = await detailCoverPicture.boundingBox();
+    await detailCoverButton.click();
+    await expect(lightbox).toBeVisible({ timeout });
+    await expect(lightboxImage).toBeVisible({ timeout });
+    // parity-check: allow-read-only-measurement-evaluate -- reads whether the picture is loaded, and its file's width.
+    await expect.poll(() => lightboxImage.evaluate((image) => image.complete && image.naturalWidth), { timeout })
+      .toBeGreaterThan(0);
+    return {
+      thumbnailWidth: thumbnail.width,
+      fullWidth: (await lightboxImage.boundingBox()).width,
+      // parity-check: allow-read-only-measurement-evaluate -- reads the loaded picture's own width.
+      fileWidth: await lightboxImage.evaluate((image) => image.naturalWidth),
+    };
+  }
+
+  async closeDetailCoverWithEscape({ timeout = 15000 } = {}) {
+    await this.utilityProblematicFilesTab.page.keyboard.press('Escape');
+    await expect(this.utilityProblematicFilesTab.lightbox).toBeHidden({ timeout });
+  }
+
   async readDetailTrackCount() {
     const text = String(await this.utilityProblematicFilesTab.detailTrackCount.textContent() || '');
     return Number(text.replace(/^Tracks:\s*/u, ''));
@@ -802,6 +837,104 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
+  // Each suggested release as it reads, with the pages its badges open.
+  async readReleaseCandidates() {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.releaseCandidateRows.first()).toBeVisible({ timeout: 60000 });
+    const read = [];
+    for (const row of await tab.releaseCandidateRows.all()) {
+      const pages = [];
+      for (const link of await tab.releaseCandidateLinks(row).all()) pages.push(await link.getAttribute('href'));
+      read.push({ text: String(await row.innerText()).replace(/\s+/g, ' ').trim(), pages });
+    }
+    return read;
+  }
+
+  // Picks the suggested release [name] in the album's details and waits until its Save can be pressed.
+  async pickSuggestedRelease(name) {
+    const tab = this.utilityProblematicFilesTab;
+    await tab.musicBrainzIdentityChoice(`Select ${name}`).check();
+    await expect(tab.saveReleaseButton).toBeEnabled({ timeout: 30000 });
+  }
+
+  // The opened album's details carry exactly these MusicBrainz labels, each named once here.
+  async expectMusicBrainzLabels(labels) {
+    const tab = this.utilityProblematicFilesTab;
+    await expect.poll(async () => [...new Set((await tab.detailAlertLabels.allInnerTexts())
+      .map((text) => String(text).replace(/\s+/g, ' ').trim()).filter((text) => text.startsWith('MBID:')))].sort(),
+    { timeout: 60000 }).toEqual([...labels].sort());
+  }
+
+  // An album unlinked by hand says so and lists its one suggested release, whose row holds every one of ``words``,
+  // with nothing picked and Save off.
+  async expectUnlinkedSuggestion(words) {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.mainBody.detail).toContainText(
+      'You unlinked this album from MusicBrainz, so no match is picked for it automatically. MusicBrainz suggests the matches below.',
+      { timeout: 60000 });
+    await expect(tab.unlinkedSuggestionRows).toHaveCount(1);
+    for (const word of words) await expect(tab.unlinkedSuggestionRows).toContainText(word);
+    await expect(tab.suggestionChoice(tab.unlinkedSuggestionRows)).not.toBeChecked();
+    await expect(tab.releasePickLines).toHaveCount(0);
+    await expect(tab.saveReleaseButton).toBeDisabled();
+  }
+
+  // Picks the unlinked album's suggested release. Returns how often the page read an album's MusicBrainz Info for it.
+  async pickUnlinkedSuggestionCountingReads() {
+    const tab = this.utilityProblematicFilesTab;
+    let reads = 0;
+    const count = (request) => {
+      if (request.method() === 'GET' && request.url().includes('/api/musicbrainz/albums/identity?')) reads += 1;
+    };
+    tab.page.on('request', count);
+    try {
+      await tab.suggestionChoice(tab.unlinkedSuggestionRows).check();
+      await expect(tab.saveReleaseButton).toBeEnabled({ timeout: 30000 });
+    } finally {
+      tab.page.off('request', count);
+    }
+    return reads;
+  }
+
+  // No suggested release is picked yet: every row's choice is open and Save is off.
+  async expectNoReleasePicked() {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.releaseCandidateRows.getByRole('radio', { checked: true })).toHaveCount(0);
+    await expect(tab.releasePickLines).toHaveCount(0);
+    await expect(tab.saveReleaseButton).toBeDisabled();
+  }
+
+  // What saving the picked release would do: each line's words and links, one space apart.
+  async readReleasePickLines() {
+    const tab = this.utilityProblematicFilesTab;
+    const lines = [];
+    for (const line of await tab.releasePickLines.all()) {
+      lines.push(String((await tab.releasePickLineParts(line).allInnerTexts()).join(' ')).replace(/\s+/g, ' ').trim());
+    }
+    return lines;
+  }
+
+  // Saves the picked release with the details' own Save and waits until the app says it is saved.
+  async saveSuggestedRelease() {
+    const tab = this.utilityProblematicFilesTab;
+    await tab.saveReleaseButton.click();
+    await expect(tab.releaseSavedToast).toBeVisible({ timeout: 30000 });
+  }
+
+  // All [count] suggested releases and their links stand inside the window, none cut off at a side.
+  async expectReleaseCandidatesWhole(count) {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.releaseCandidateRows).toHaveCount(count, { timeout: 60000 });
+    for (const row of await tab.releaseCandidateRows.all()) {
+      await row.scrollIntoViewIfNeeded();
+      for (const part of [row, ...await tab.releaseCandidateLinks(row).all()]) await expect(part).toBeInViewport({ ratio: 1 });
+    }
+  }
+
+  async savePicture(path) {
+    await this.utilityProblematicFilesTab.page.screenshot({ path });
+  }
+
   async readMusicBrainzRetryStatus() {
     return String(await this.utilityProblematicFilesTab.musicBrainzRetryStatus.innerText() || '')
       .replace(/\s+/g, ' ').trim();
@@ -824,6 +957,17 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.utilityProblematicFilesTab.musicBrainzAssignButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzAssignedToast).toBeVisible({ timeout: 60000 });
     await waitForState(this.utilityProblematicFilesTab.listItemByTitle(artistName), { state: 'detached', timeout: 60000 });
+  }
+
+  async readMusicBrainzIdentityChoiceChecked(name) {
+    return this.utilityProblematicFilesTab.musicBrainzIdentityChoice(name).isChecked();
+  }
+
+  async assignMusicBrainzAlbumArtist(albumTitle) {
+    await expect(this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton).toBeEnabled();
+    await this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton.click();
+    await expect(this.utilityProblematicFilesTab.musicBrainzAlbumArtistAssignedToast).toBeVisible({ timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.listItemByTitle(albumTitle), { state: 'detached', timeout: 60000 });
   }
 
   async keepCurrentMusicBrainzIdentity(artistName) {
@@ -858,8 +1002,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && String(selectedAlbum?.key || '') !== expected.key) {
         return false;
       }
-      // An artist or a CUE sheet without album is its own entry: no album detail loads for it.
-      if (!['artist', 'cue_sheet'].includes(selectedAlbum?.entity_kind) && selectedAlbum?.detail_loaded === false) {
+      // An artist, a CUE sheet without album, or an album listed only for MusicBrainz labels is its own
+      // entry: no album detail loads for it.
+      if (!['artist', 'cue_sheet', 'musicbrainz_album'].includes(selectedAlbum?.entity_kind)
+          && selectedAlbum?.detail_loaded === false) {
         return false;
       }
       if (selectedAlbum?.entity_kind === 'artist') {
@@ -1068,6 +1214,19 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return this.readSelectedDetailSummary();
   }
 
+  // On a phone the chosen album's details take the list's place, so no row stays marked as chosen.
+  async openAlbumOnPhone(albumTitle) {
+    await this.revealListItemByIdentity({ title: albumTitle }, { timeout: 60000 });
+    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle).click();
+    await expect(this.utilityProblematicFilesTab.detailTitle).toHaveText(albumTitle, { timeout: 60000 });
+    await expect(this.utilityProblematicFilesTab.detailTitle).toBeInViewport();
+  }
+
+  async returnToListOnPhone() {
+    await this.utilityProblematicFilesTab.phoneBackButton.click();
+    await expect(this.utilityProblematicFilesTab.detailTitle).toBeHidden({ timeout: 60000 });
+  }
+
   async readErrorToastCount() {
     return this.utilityProblematicFilesTab.errorToasts.count();
   }
@@ -1169,6 +1328,25 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async readExcludeProblemEnabled() {
     return this.utilityProblematicFilesTab.excludeProblemButton.isEnabled();
+  }
+
+  async waitForMusicBrainzCorrectionRows(options = {}) {
+    await waitForState(this.utilityProblematicFilesTab.musicBrainzCorrectionListItems.first(), { timeout: options.timeout || 60000 });
+  }
+
+  // Redo of the opened album's undone data corrections: with nothing left to correct, the album leaves the list.
+  async redoCorrections(albumTitle, { timeout = 30000 } = {}) {
+    await expect(this.utilityProblematicFilesTab.redoCorrectionButton).toBeEnabled({ timeout });
+    await this.utilityProblematicFilesTab.redoCorrectionButton.click();
+    await expect(this.utilityProblematicFilesTab.listItemByTitle(albumTitle)).toHaveCount(0, { timeout });
+  }
+
+  async expectMusicBrainzHasNoInfo({ key, title }) {
+    // An album listed only for this has no detail to load (its detail is built from the row).
+    await this.utilityProblematicFilesTab.listItemByKey(key).click();
+    await expect(this.utilityProblematicFilesTab.listItemByKey(key)).toHaveClass(/is-active/, { timeout: 60000 });
+    await expect(this.utilityProblematicFilesTab.detailTitle).toHaveText(title, { timeout: 60000 });
+    await expect(this.utilityProblematicFilesTab.detailMusicBrainzHasNoInfoLabel).toBeVisible({ timeout: 60000 });
   }
 
   async readAlbumProblemReasons() {

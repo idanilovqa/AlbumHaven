@@ -22,6 +22,7 @@ from music_app.services import foreground_requests
 try:  # Keep schema-independent tooling importable.
     from psycopg import Connection, Cursor, Error, OperationalError, ServerCursor
     from psycopg.conninfo import conninfo_to_dict
+    from psycopg.pq import TransactionStatus
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool, PoolClosed, PoolTimeout
 except ImportError:  # pragma: no cover
@@ -29,6 +30,7 @@ except ImportError:  # pragma: no cover
     ConnectionPool = None
     Cursor = ServerCursor = None
     Error = OperationalError = RuntimeError
+    TransactionStatus = None
     PoolTimeout = TimeoutError
     PoolClosed = RuntimeError
     conninfo_to_dict = None
@@ -159,11 +161,11 @@ _MAX_SIZE = 4
 # paid both. Each pool starts cold and keeps its minimum only after a connection succeeded, so an
 # unreachable database never leaves a reconnect loop behind (shutdown waits on it).
 POOL_MIN_CONNECTIONS = 2
-# The warm request pools, by workload and nesting depth: gallery and search; Cover Look Up and the other
-# request repositories; every response naming covers; Cover Look Up's local images; every response naming
-# tracks.
+# The warm request pools, by workload and nesting depth, in the order a start warms them. What its first page needs
+# comes first, the quick ones ahead: every response naming covers; every response naming tracks; gallery and search.
+# Then Cover Look Up and the other request repositories; Cover Look Up's local images.
 _WARM_POOLS = (
-    ("browse", 0), ("default", 0), ("cover-references", 0), ("cover_inventory", 0), ("track-references", 0),
+    ("cover-references", 0), ("track-references", 0), ("browse", 0), ("default", 0), ("cover_inventory", 0),
 )
 # A user's save is warm too: on cold backends the first save after a start took 2-3 times as long as the next
 # (FTC-TAGS-032P). It holds its intent lock's session lease throughout, so after its first reads it leases one
@@ -363,6 +365,29 @@ def pooled_connection(
     )
 
 
+# How long a gallery answer's added read tries for a connection seen idle. The pool has no lease without a wait, and
+# its clock may step 16 ms at a time on Windows: a shorter try gives up beside an idle connection.
+_GALLERY_ADDITION_WAIT_SECONDS = 0.05
+
+
+@contextmanager
+def gallery_addition_connection(database_url: str):
+    """For the short reads a gallery answer adds once its page is built and the page's connection is returned. An idle
+    gallery connection serves them, mostly the page's own. When all are lent they take a request connection, so many
+    pages at once never wait on each other for these reads."""
+    pool = _pools.get(_pool_key(database_url, "browse", _held.get(get_ident(), 0)))
+    idle = pool is not None and pool.get_stats().get("pool_available", 0)
+    with ExitStack() as lease:
+        connection = None
+        if idle:
+            try:
+                connection = lease.enter_context(pooled_connection(
+                    database_url, workload="browse", checkout_timeout_seconds=_GALLERY_ADDITION_WAIT_SECONDS))
+            except PoolTimeout:  # another page took it since
+                pass
+        yield connection if connection is not None else lease.enter_context(pooled_connection(database_url))
+
+
 def tcp_keepalives(database_url: str) -> dict:
     """The keepalive settings to pass to `psycopg.connect` (or a pool) for this URL, for every connection the app
     opens: keyword arguments override the URL's, so only the settings the URL leaves out are returned."""
@@ -538,6 +563,7 @@ def _lease_connection(
 
             acquired_at = perf_counter()
             acquired = True
+            foreground_requests.note_lease_wait((acquired_at - wait_started) * 1000)
             _log_slow_lease(pool, workload, borrower, wait_started, held_at_start)
             lease_id = next(_lease_ids)
             _lease_holders[lease_id] = (pool, borrower, acquired_at)
@@ -557,6 +583,7 @@ def _lease_connection(
             yield _PooledLease(connection, replace)
     except PoolTimeout:
         if not acquired:
+            foreground_requests.note_lease_wait((perf_counter() - wait_started) * 1000)
             _log_slow_lease(pool, workload, borrower, wait_started, held_at_start)
             _observe_pool_lease(
                 lease_observer,
@@ -585,7 +612,7 @@ def _lease_connection(
 # A statement that only reads: one SELECT, WITH, VALUES, TABLE or SHOW statement naming nothing that writes, takes a
 # lock or changes what a rollback cannot restore (a sequence, a session setting, an advisory lock, a notification).
 _LEADING_COMMENTS = r"(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*"
-_READ_STATEMENT = re.compile(_LEADING_COMMENTS + r"(?:select|with|values|table|show)\b", re.IGNORECASE | re.DOTALL)
+_READ_STATEMENT = re.compile(_LEADING_COMMENTS + r"(?:select|with|values|table|show|set\s+local)\b", re.IGNORECASE | re.DOTALL)
 _MAY_CHANGE_STATE = re.compile(
     r";\s*\S|\b(?:insert|update|delete|merge|truncate|copy|call|do|lock|into|nextval|setval|set_config"
     r"|pg_advisory\w*|pg_notify|pg_terminate_backend|pg_cancel_backend|lo_\w+|dblink\w*)\b",
@@ -613,7 +640,8 @@ def _may_send_again(connection, query) -> bool:
     if not getattr(connection, "broken", False):
         return False
     # In autocommit the server may have committed the statement before the connection broke. Otherwise the server
-    # rolls back the transaction of a connection it lost, so a statement that only reads left nothing behind.
+    # rolls back the transaction of a connection it lost, so a statement that only reads left nothing behind, nor did
+    # a `set local`, whose setting is the transaction's own.
     return not connection.autocommit and _only_reads(query)
 
 
@@ -751,8 +779,28 @@ def session_connection(database_url: str) -> _LeasedConnection:
     return _LeasedConnection(database_url, _SESSION_WORKLOAD)
 
 
+def execute_on_one_plan(connection, query, params):
+    """Runs a large statement on a plan its connection makes once and keeps, for one that takes longer to plan than
+    to run. Postgres remakes it when a table it reads is altered or analyzed. The setting ends with the statement
+    (two short statements around it), or with the transaction when the statement fails."""
+    connection.execute("set local plan_cache_mode = force_generic_plan")
+    cursor = connection.execute(query, params, prepare=True)
+    connection.execute("set local plan_cache_mode to default")
+    return cursor
+
+
+def end_read(connection) -> None:
+    """Ends a transaction that only read. The driver drops every statement a connection keeps prepared on a rollback, so
+    a read Postgres accepted commits, which keeps the plans of the statements after it. A failed one rolls back."""
+    transaction = getattr(connection, "pgconn", None)
+    if transaction is not None and transaction.transaction_status == TransactionStatus.INTRANS:
+        connection.commit()
+    elif callable(rollback := getattr(connection, "rollback", None)):
+        rollback()
+
+
 class _BorrowedConnection:
-    """A warm-up's connection, used like a `psycopg.connect()` one: leaving `with` or closing only rolls back."""
+    """A warm-up's connection, used like a `psycopg.connect()` one: leaving `with` or closing ends its read."""
 
     def __init__(self, connection):
         object.__setattr__(self, "_connection", connection)
@@ -767,14 +815,15 @@ class _BorrowedConnection:
         return self
 
     def __exit__(self, *_exc_info):
-        self._connection.rollback()
+        end_read(self._connection)
 
     def close(self) -> None:
-        self._connection.rollback()
+        end_read(self._connection)
 
 
-class _WarmUpYielded(Exception):
-    """A request arrived: the warm-up's remaining reads on this connection are skipped."""
+class _WarmUpYielded(BaseException):
+    """A request arrived: the warm-up's remaining reads on this connection are skipped. No failure, so a read's own
+    `except Exception` never takes it for one: it ends the whole warm-up of the connection."""
 
 
 def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) -> None:
@@ -800,7 +849,7 @@ def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) 
     except Exception:
         _LOGGER.warning("Postgres connection warm-up failed", exc_info=True)
     finally:
-        connection.rollback()
+        end_read(connection)
         _restore_session_defaults(connection)
 
 

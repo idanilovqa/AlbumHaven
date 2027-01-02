@@ -719,3 +719,9 @@ def test_owner_shell_status_and_artist_status_together_enable_gallery_warnings(o
                                        "match_state": None, "problem_occurrence_id": 424, "unresolved_reason": "MBID: Not found"}]
     else:
         assert artist_status == 403
+
+
+def test_no_route_lists_every_romanized_artist_name():
+    """Each response carries the labels of the artists it names (test_artist_labels.py)."""
+    assert private_action_for_route("GET", "/api/musicbrainz/artists/romanized-names") != "library.browse.read"
+    assert "/api/musicbrainz/artists/romanized-names" not in collect_route_paths(app_for(actor_with(), None))

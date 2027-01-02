@@ -29,6 +29,12 @@ EXPLAINED = {
     # References and derived rows are made again for the new path.
     "library.track_references.*": "one opaque name per path", "library.mp3_stream_maps.*": "derived from the file",
     "library.prevented_file_aliases.*": "found again", "library.problematic_dirty_cue_sources.*": "a work list",
+    # MusicBrainz and the app's own file steps.
+    "library.local_album_musicbrainz_move_targets.parent_path": "proposed again for the new folder",
+    "library.musicbrainz_tag_write_fields.path": "one write's record, found again by the song",
+    "library.track_file_handoffs.*": "one step's hand-over", "library.replaced_files.*": "the log of replaced files",
+    "library.musicbrainz_written_cue_sheets.*": "the sheets the app wrote, by their own paths",
+    "library.musicbrainz_cue_sheet_writes.*": "one write's record",
     # CUE songs are found by what the sheet says, not by a path.
     "library.cue_media_sources.*": "read again with the sheet", "library.cue_programs.*": "read again with the sheet",
     # Folders and roots, not songs.
@@ -64,6 +70,14 @@ NOT_THE_USERS = {
     "library.local_track_files": "the record", "library.cue_track_segments": "read from the sheet",
     "library.local_track_waveform_peaks": "derived", "library.local_track_file_text_corrections": "derived from tags",
     "library.prevented_file_aliases": "found again", "library.local_track_decoded_lengths": "derived",
+    "library.local_track_latin_titles": "derived", "library.local_track_file_levels": "derived",
+    "library.local_track_file_moves": "the log of moves", "library.track_file_handoffs": "one step's hand-over",
+    "library.track_sounds": "derived", "library.sound_lookups": "asked again",
+    "library.local_track_musicbrainz_matches": "asked again; an answer to its corrections counts as the user's",
+    "library.local_album_musicbrainz_correction_rows": "proposed again; the answers hang on the album",
+    "library.local_album_musicbrainz_move_targets": "proposed again",
+    "library.musicbrainz_write_tries": "a work list", "ops.metadata_enrichment_jobs": "a work list",
+    "library.local_album_song_returns": "a link the save wrote: it stays on the record that moves, which keeps its id",
 }
 
 

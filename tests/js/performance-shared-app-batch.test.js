@@ -27,14 +27,14 @@ test('every shared-app batch member is a stateless target and each shard keeps i
       assert.deepEqual(batch.planSharedAppUnits(shard).filter((unit) => unit.includes(held[0])), [held]);
     }
   }
-  // From the checked-in times the plan runs large-library-browse and playback-media whole in one job each. With
-  // 14 production-library targets it puts search-all-artists and artist-family in different jobs, so each
-  // starts its own app.
+  // From the checked-in times the plan runs large-library-browse and playback-media whole in one job each, and
+  // search-all-artists with artist-family in one production-library job.
   assert.deepEqual(
     shardTargets.flatMap((shard) => batch.planSharedAppUnits(shard).filter((unit) => unit.length > 1)).sort(),
     [
       [...batch.SHARED_APP_BATCHES['large-library-browse']],
       [...batch.SHARED_APP_BATCHES['playback-media']],
+      ['search-all-artists', 'artist-family'],
     ].sort(),
   );
 });

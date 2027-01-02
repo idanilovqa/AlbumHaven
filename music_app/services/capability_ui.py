@@ -14,6 +14,8 @@ from music_app.services.cover_provider_candidates import PROVIDER_LOOKUP_GROUPS
 
 UTILITY_TAB_ACTIONS = MappingProxyType({
     "problematic-files": "library.problems.read",
+    # MusicBrainz corrections and lookups waiting for the library owner (Delivery 2, S4).
+    "edits-queue": "library.metadata_matches.review",
     "rules": "library.rules.read",
     "loops": "library.loops.read",
     "log-history": "library.logs.read",
@@ -35,7 +37,8 @@ ACTION_SELECTORS = MappingProxyType({
     "library.inventory.manage": ("[data-remove-missing-album]",),
     # Readable file paths in track tables are owner-only; the server also omits loose-track display paths.
     "library.paths.read": ('.album-track-table [data-cdt-column="path"]',),
-    "library.files.move": (
+    # The older album move tool stays unavailable (capabilities.UNAVAILABLE_ACTIONS).
+    "library.albums.move": (
         "[data-move-problematic-album]",
         '[data-album-card-action="move_to_library"]', '[data-album-card-action="move_to_hoard"]',
     ),
@@ -44,6 +47,8 @@ ACTION_SELECTORS = MappingProxyType({
         "[data-open-problematic-album-folder]",
         '[data-album-card-action="open-explorer"]',
     ),
+    # The album's MusicBrainz identity, on its card's menu and on its page (it needs no look up to run).
+    "library.album_identity.edit": ('[data-album-card-action="musicbrainz-album-info"]',),
     "library.versions.manage": (
         '[data-album-card-action="mark-version"]',
         "#version-picker-modal", '[data-save-version-picker="1"]',

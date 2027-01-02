@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -559,3 +560,43 @@ def test_live_a_new_record_with_only_a_loop_order_is_not_empty(watcher_repair_in
                select l.owner_account_id, l.id, t.id from library.local_tracks t
                join library.libraries l on l.id = t.library_id where t.id = %s""", (record,))
         assert moved_track_files._with_user_data(connection, [record]) == {record}
+
+
+def test_live_a_new_record_with_a_kept_tag_or_an_answered_correction_is_not_empty(
+    watcher_repair_inventory,  # noqa: F811
+):
+    """What matching stores by itself for a loose track leaves its record empty: only the user's answer counts."""
+    from music_app.services import moved_track_files
+
+    fixture = watcher_repair_inventory
+    kept, matched = _song(fixture, "Owner/Album/first.flac"), _song(fixture, "Owner/Other/second.flac")
+    fixture.seed(kept, matched)
+    records = _records(fixture)
+    kept, matched = records[kept["path"]]["song"], records[matched["path"]]["song"]
+    ids = {"kept": kept, "matched": matched, "group": str(uuid4()), "release": str(uuid4())}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for statement in (
+            """insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
+               values (%(group)s, 'Album', now())""",
+            """insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)
+               values (%(release)s, %(group)s, 'Album', now())""",
+            """insert into library.local_track_musicbrainz_matches (library_id, track_id, state, reason, compared_title,
+                 compared_artist, compared_album, compared_seconds, matcher_version, observed_at)
+               select library_id, id, 'review', 'matched', 'Stray', '', '', 200, 1, now()
+               from library.local_tracks where id = %(matched)s""",
+            """insert into library.local_track_musicbrainz_corrections (library_id, track_id, field, state,
+                 current_value, proposed_value, sort_title)
+               select library_id, id, 'title', 'review', 'Stray', 'Strays', 'stray'
+               from library.local_tracks where id = %(matched)s""",
+        ):
+            connection.execute(statement, ids)
+        assert moved_track_files._with_user_data(connection, [kept, matched]) == set()
+        connection.execute(
+            """insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id, user_value,
+                 musicbrainz_value, release_mbid, origin, created_at)
+               select t.library_id, a.album_key, 'title', t.id, 'Mine', 'Theirs', %(release)s, 'confirmed_edit', now()
+               from library.local_tracks t join library.local_albums a on a.id = t.album_id where t.id = %(kept)s""", ids)
+        assert moved_track_files._with_user_data(connection, [kept, matched]) == {kept}
+        connection.execute("""update library.local_track_musicbrainz_corrections set decision = 'approved'
+                              where track_id = %(matched)s""", ids)
+        assert moved_track_files._with_user_data(connection, [kept, matched]) == {kept, matched}

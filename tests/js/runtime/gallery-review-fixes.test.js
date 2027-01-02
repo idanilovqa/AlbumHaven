@@ -9,7 +9,7 @@ test('artist info aligns with Gallery while its connector tracks the offset trig
   const surface = { dataset: {}, style: { setProperty() {} }, offsetWidth: 366 };
   const anchor = { getBoundingClientRect: () => ({ left: 174, right: 204, bottom: 220, width: 30, height: 30 }) };
   let synced = false;
-  const context = { window: { innerWidth: 390 }, document: { querySelector: () => ({ getBoundingClientRect: () => ({ left: 24 }) }) }, syncTriggerAnchor: (s, a) => { synced = s === surface && a === anchor; } };
+  const context = { window: { innerWidth: 390 }, document: { querySelector: () => ({ getBoundingClientRect: () => ({ left: 24 }) }) }, syncTriggerAnchor: (s, a, { place }) => { place(); synced = s === surface && a === anchor; } };
   vm.createContext(context); vm.runInContext(source, context);
   context.positionGalleryAnchoredSurface(surface, anchor, 'left');
   assert.equal(surface.style.left, '24px');

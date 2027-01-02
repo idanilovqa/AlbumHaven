@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
+require('./tests/e2e/helpers/browserProfileFolder.cjs').installBrowserProfileFolder();
 const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags.cjs');
 
 // The web side of the emulator's phone-and-web handover cases (PhoneWebHandoverTest). The CI job

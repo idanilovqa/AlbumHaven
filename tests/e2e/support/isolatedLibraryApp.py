@@ -220,6 +220,26 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000013": ("Compilation Signal Guest", "FI"),
     "0e2e0001-0000-4000-8000-000000000014": ("Provider Outage Artist", "US"),
     "0e2e0001-0000-4000-8000-000000000018": ("Control Signal Partner", "FI"),
+    # MUSICBRAINZ_INFO_ARTIST, the band a saved MusicBrainz Info choice files its album under.
+    "0e2e0001-0000-4000-8000-000000000031": ("Tidewater Signal", "SE"),
+    # The bands of MUSICBRAINZ_UNTAGGED_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000055": ("Ember Lighthouse", "NO"),
+    "0e2e0001-0000-4000-8000-000000000056": ("Vesper Mill", "DK"),
+    "0e2e0001-0000-4000-8000-000000000057": ("Linden Quarry", "IS"),
+    # The band of MUSICBRAINZ_OTHER_TITLE_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000068": ("Corvane Hollow", "FI"),
+    # The artist of MUSICBRAINZ_OTHER_ARTIST_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000084": ("Tamsin Orrel", "IE"),
+    # The artist of MUSICBRAINZ_SPOKEN_BITS_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000085": ("Oriel Vantongeren", "NL"),
+    # The artist of MUSICBRAINZ_CORRECTED_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000080": ("Imre Pellworth", "HU"),
+    # The artists of MUSICBRAINZ_DISC_JOIN_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000090": ("Halvard Quince", "NO"),
+    "0e2e0001-0000-4000-8000-000000000091": ("Ivo Tarnwick", "GB"),
+    "0e2e0001-0000-4000-8000-000000000092": ("Jonna Reefling", "SE"),
+    "0e2e0001-0000-4000-8000-000000000093": ("Kester Valemont", "NZ"),
+    "0e2e0001-0000-4000-8000-000000000094": ("Lumi Strandvik", "FI"),
 }
 MUSICBRAINZ_HYDRATION_MBID = "0e2e0001-0000-4000-8000-000000000013"
 MUSICBRAINZ_OUTAGE_MBID = "0e2e0001-0000-4000-8000-000000000014"
@@ -227,6 +247,96 @@ MUSICBRAINZ_OUTAGE_GROUP_MBID = "0e2e0001-0000-4000-8000-000000000114"
 MUSICBRAINZ_OUTAGE_RELEASE_MBID = "0e2e0001-0000-4000-8000-000000000214"
 MUSICBRAINZ_OUTAGE_ARTIST = "Provider Outage Artist"
 MUSICBRAINZ_OUTAGE_ALBUM = "Provider Outage Album"
+# The release MusicBrainz Info verifies when one of these ids is pasted (FTC-MBID-009): credited to
+# another artist than the album's, with the tracks the case's seed gives the album.
+MUSICBRAINZ_INFO_ARTIST_MBID = "0e2e0001-0000-4000-8000-000000000031"
+MUSICBRAINZ_INFO_GROUP_MBID = "0e2e0001-0000-4000-8000-000000000131"
+MUSICBRAINZ_INFO_RELEASE_MBID = "0e2e0001-0000-4000-8000-000000000231"
+MUSICBRAINZ_INFO_ARTIST = "Tidewater Signal"
+MUSICBRAINZ_INFO_TITLE = "Lanterns on the Quay"
+# Eighteen tracks, as each functional-core fixture album has.
+MUSICBRAINZ_INFO_TRACKS = (
+    ("Lantern Quay", 201), ("Salt in the Rigging", 247), ("Low Tide Choir", 188),
+    ("The Harbour Clock", 263), ("Gulls over Wexmoor", 219), ("Last Ferry Out", 305),
+    ("Pilot Light", 194), ("Wexmoor Breakwater", 231), ("Tarred Rope", 176),
+    ("Moorings", 242), ("A Bell in the Fog", 288), ("Customs House", 207),
+    ("Netmender's Waltz", 223), ("Starboard Lamp", 199), ("The Long Jetty", 274),
+    ("Brine and Cedar", 215), ("Harbourmaster", 236), ("Lanterns on the Quay", 331),
+)
+# The releases that folders of untagged songs hold (FTC-MBID-055), by their ids' last two digits; their songs and
+# seconds are those of tests/e2e/helpers/untaggedFoldersFixture.js.
+MUSICBRAINZ_UNTAGGED_RELEASES = {
+    55: ("Ember Lighthouse", "Glass Weather", (
+        ("Paper Lantern Sky", 20), ("Nine Cold Bridges", 26), ("The Copper Rain", 32), ("Winter Telegraph", 38),
+        ("Slow Meridian", 44))),
+    56: ("Vesper Mill", "Orchard Radio", (
+        ("Signal Tree", 23), ("A Room of Bells", 29), ("Grain Elevator Hymn", 35), ("Late Frost", 41),
+        ("Goodnight Static", 47))),
+    57: ("Linden Quarry", "Paper Atlas", (
+        ("Folded Coast", 22), ("Margin of Snow", 28), ("Compass Rose Waltz", 34), ("Uncharted Porch", 40))),
+}
+# A release whose album has another title locally (FTC-MBID-068): no search by that title finds it, only its artist's
+# releases list it. Its songs are those of tests/e2e/helpers/otherTitleAlbumFixture.js.
+MUSICBRAINZ_OTHER_TITLE_RELEASES = {
+    68: ("Corvane Hollow", "Night Ferry Almanac", (
+        ("Lamplighter Reel", 20), ("Seven Tin Swallows", 25), ("The Orchard Tide", 30), ("Marrow and Pine", 35),
+        ("Widow of the Weir", 28), ("Last Boat to Ansgar", 33))),
+}
+# A release whose album is tagged with another artist altogether (FTC-MBID-016): a search by the album's title finds it.
+MUSICBRAINZ_OTHER_ARTIST_RELEASES = {
+    84: ("Tamsin Orrel", "Cartwheel Meridian", (
+        ("Bellfounder's Waltz", 21), ("Nine Grey Herons", 26), ("The Paper Lighthouse", 31), ("Quarry Lane", 24),
+        ("Salt for the Ferryman", 29))),
+}
+# The releases with spoken bits between their songs (FTC-MBID-018); the songs are those of
+# tests/e2e/helpers/spokenBitsAlbumFixture.js.
+MUSICBRAINZ_SPOKEN_BITS_RELEASES = {
+    85: ("Oriel Vantongeren", "The Tollkeeper Broadcast", (
+        ("[dialogue]", 20), ("Kettle on the Landing", 27), ("[конферанс]", 23), ("Six Umbrellas", 31),
+        ("Switchboard Lullaby", 35))),
+    86: ("Oriel Vantongeren", "Nightwatch Exchange", (
+        ("[dialogue]", 22), ("Candle for the Ferryman", 28), ("[конферанс]", 19), ("Paper Weathervane", 33),
+        ("[dialogue]", 25), ("The Lamplighter's Waltz", 37))),
+}
+# The releases of albums whose tags differ from them (FTC-MBID-010); the songs are those of
+# tests/e2e/helpers/correctedAlbumsFixture.js. 82 is the first recording of 83's album.
+MUSICBRAINZ_CORRECTED_RELEASES = {
+    80: ("Imre Pellworth", "Harrow Street: The Weir Sessions", (
+        ("Tallow and Twine", 20), ("Eleven Doors Down", 24), ("The Glazier's Boy", 28), ("Kerosene Sunday", 22))),
+    81: ("Imre Pellworth", "Salt Almanac", (
+        ("Ropewalk", 21), ("A Tide Table for Two", 27), ("Brinework", 25), ("Signal from Oster Point", 31))),
+    82: ("Imre Pellworth", "Winter Ledger", (
+        ("Frost on the Tally", 41), ("Seventeen Candles Short", 52), ("The Clerk's Refrain", 47), ("Carry the One", 58))),
+    83: ("Imre Pellworth", "Winter Ledger", (
+        ("Frost on the Tally", 23), ("Seventeen Candles Short", 29), ("The Clerk's Refrain", 26), ("Carry the One", 33))),
+}
+# A release of two discs whose local albums are its discs, a folder each (FTC-MBID-078), and one of each artist whose
+# albums wait to be matched behind it; the songs are those of tests/e2e/helpers/discJoinFixture.js.
+MUSICBRAINZ_DISC_JOIN_RELEASES = {
+    90: ("Halvard Quince", "Slate Harbour Nocturnes", (
+        ("Anchor Bell", 20), ("The Tin Meridian", 26), ("Heron Weather", 32), ("Lamp Oil Hymn", 23),
+        ("Farewell to Oster Quay", 29))),
+    91: ("Ivo Tarnwick", "Gravel Almanac", (("Ditch Lily", 20), ("Second Hand Moon", 24))),
+    92: ("Jonna Reefling", "Kelp and Copper", (("Undertow Letter", 21), ("Low Glass", 25))),
+    93: ("Kester Valemont", "The Milk Train", (("Platform Nine Frost", 22), ("Churn", 26))),
+    94: ("Lumi Strandvik", "Birch Telegraph", (("White Relay", 23), ("Snowed Under Ada", 27))),
+}
+# What such a release has otherwise than _musicbrainz_song_release gives it: the number of its artist and of its release
+# group where they are not its own, its date, its group's first date, its note, and how many songs its first disc has
+# when it has two.
+MUSICBRAINZ_SONG_RELEASE_DETAILS = {
+    90: {"first_disc": 3},
+    80: {"date": "1987-03-02", "first": "1987-03-02"},
+    81: {"artist": 80, "date": "2004-09-13", "first": "1993-06-07", "note": "2004 remix"},
+    82: {"artist": 80, "date": "1991-10-21", "first": "1991-10-21"},
+    83: {"artist": 80, "group": 82, "date": "2011-02-14", "first": "1991-10-21", "note": "re-recorded"},
+    86: {"artist": 85},
+}
+# The releases an artist's own list names.
+MUSICBRAINZ_LISTED_RELEASES = {**MUSICBRAINZ_OTHER_TITLE_RELEASES, **MUSICBRAINZ_CORRECTED_RELEASES,
+                               **MUSICBRAINZ_SPOKEN_BITS_RELEASES, **MUSICBRAINZ_DISC_JOIN_RELEASES}
+MUSICBRAINZ_SONG_RELEASES = {**MUSICBRAINZ_UNTAGGED_RELEASES, **MUSICBRAINZ_OTHER_ARTIST_RELEASES,
+                             **MUSICBRAINZ_LISTED_RELEASES}
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
 
 
@@ -2712,6 +2822,8 @@ def configure_isolated_environment(
         "MUSICBRAINZ_ENABLED": "1",
         "DISCOGS_CONSUMER_KEY": "",
         "DISCOGS_CONSUMER_SECRET": "",
+        "ACOUSTID_APP_KEY": "",
+        "ACOUSTID_USER_KEY": "",
         "SPOTIFY_CLIENT_ID": "",
         "SPOTIFY_CLIENT_SECRET": "",
         "LASTFM_API_KEY": LASTFM_FAKE_API_KEY,
@@ -5074,6 +5186,81 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         return evidence
 
 
+def _musicbrainz_info_credit() -> list[dict[str, Any]]:
+    return [{"name": MUSICBRAINZ_INFO_ARTIST, "joinphrase": "",
+             "artist": {"id": MUSICBRAINZ_INFO_ARTIST_MBID, "name": MUSICBRAINZ_INFO_ARTIST}}]
+
+
+def _musicbrainz_info_group() -> dict[str, Any]:
+    return {"id": MUSICBRAINZ_INFO_GROUP_MBID, "title": MUSICBRAINZ_INFO_TITLE, "primary-type": "Album",
+            "secondary-types": [], "first-release-date": "1998-05-04", "genres": [], "tags": [],
+            "relations": [], "artist-credit": _musicbrainz_info_credit()}
+
+
+def _musicbrainz_info_release() -> dict[str, Any]:
+    return {
+        "id": MUSICBRAINZ_INFO_RELEASE_MBID, "title": MUSICBRAINZ_INFO_TITLE, "date": "1998-05-04",
+        "status": "Official", "country": "SE", "relations": [],
+        "release-group": {"id": MUSICBRAINZ_INFO_GROUP_MBID, "title": MUSICBRAINZ_INFO_TITLE,
+                          "first-release-date": "1998-05-04"},
+        "artist-credit": _musicbrainz_info_credit(),
+        "media": [{"position": 1, "format": "CD", "track-count": len(MUSICBRAINZ_INFO_TRACKS), "tracks": [
+            {"position": number, "number": str(number), "title": title, "length": seconds * 1000,
+             "recording": {"id": f"0e2e0001-0000-4000-8000-{331000 + number:012d}", "title": title,
+                           "length": seconds * 1000}}
+            for number, (title, seconds) in enumerate(MUSICBRAINZ_INFO_TRACKS, start=1)]}],
+    }
+
+
+def _musicbrainz_song_release(number: int) -> dict[str, Any]:
+    artist, title, songs = MUSICBRAINZ_SONG_RELEASES[number]
+    details = MUSICBRAINZ_SONG_RELEASE_DETAILS.get(number, {})
+    credit = [{"name": artist, "joinphrase": "", "artist": {
+        "id": f"0e2e0001-0000-4000-8000-{details.get('artist', number):012d}", "name": artist, "sort-name": artist}}]
+    first = details.get("first_disc", len(songs))
+    discs = [(before, part) for before, part in ((0, songs[:first]), (first, songs[first:])) if part]
+    return {
+        "id": f"0e2e0001-0000-4000-8000-{200 + number:012d}", "title": title, "date": details.get("date", "1998-05-04"),
+        "disambiguation": details.get("note", ""),
+        "status": "Official", "country": "XE", "relations": [], "track-count": len(songs), "artist-credit": credit,
+        "release-group": {"id": f"0e2e0001-0000-4000-8000-{100 + details.get('group', number):012d}", "title": title,
+                          "primary-type": "Album", "secondary-types": [],
+                          "first-release-date": details.get("first", "1998-05-04"),
+                          "genres": [], "tags": [], "relations": [], "artist-credit": credit},
+        "media": [{"position": disc, "format": "CD", "track-count": len(part), "tracks": [
+            {"id": f"0e2e0001-0000-4000-8000-{number * 1000 + before + place:012d}", "position": place,
+             "number": str(place), "title": song, "length": seconds * 1000, "artist-credit": credit,
+             "recording": {"id": f"0e2e0001-0000-4000-9000-{number * 1000 + before + place:012d}", "title": song,
+                           "length": seconds * 1000}}
+            for place, (song, seconds) in enumerate(part, start=1)]}
+            for disc, (before, part) in enumerate(discs, start=1)],
+    }
+
+
+def _musicbrainz_song_release_of(kind: str, mbid: str) -> dict[str, Any] | None:
+    """The release with that id ("release"), or of the release group with it ("release-group")."""
+    for number in MUSICBRAINZ_SONG_RELEASES:
+        release = _musicbrainz_song_release(number)
+        if mbid == (release if kind == "release" else release["release-group"])["id"]:
+            return release
+    return None
+
+
+def _musicbrainz_releases_of(artist_mbid: str) -> list[dict[str, Any]]:
+    """The releases of MUSICBRAINZ_LISTED_RELEASES by that artist."""
+    return [release for release in map(_musicbrainz_song_release, MUSICBRAINZ_LISTED_RELEASES)
+            if release["artist-credit"][0]["artist"]["id"] == artist_mbid]
+
+
+def _musicbrainz_releases_found(query: dict[str, list[str]]) -> list[dict[str, Any]]:
+    """The song releases a request for releases asks for: an artist's, a release group's, or those titled so."""
+    if releases := _musicbrainz_releases_of(query.get("artist", [""])[0]):
+        return releases
+    group, words = query.get("release-group", [""])[0], query.get("query", [""])[0].casefold()
+    return [release for release in map(_musicbrainz_song_release, MUSICBRAINZ_SONG_RELEASES)
+            if release["release-group"]["id"] == group or release["title"].casefold() in words]
+
+
 _HIBP_RANGE_PREFIX = re.compile(r"[0-9A-F]{5}")
 
 
@@ -5181,8 +5368,14 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         if parts == ["musicbrainz", "release"]:
             self._serve_musicbrainz_releases(query, include_body=include_body)
             return
+        if parts == ["musicbrainz", "recording"]:
+            self._send_json({"count": 0, "recordings": []}, include_body=include_body)
+            return
         if len(parts) == 3 and parts[:2] == ["musicbrainz", "release"]:
             self._serve_musicbrainz_release(parts[2], include_body=include_body)
+            return
+        if len(parts) == 3 and parts[:2] == ["musicbrainz", "release-group"]:
+            self._serve_musicbrainz_release_group(parts[2], include_body=include_body)
             return
         if len(parts) == 3 and parts[:2] == ["musicbrainz", "artist"]:
             self._serve_musicbrainz_artist(parts[2], include_body=include_body)
@@ -5674,11 +5867,18 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         self._send_payload(payload, "image/jpeg", include_body=include_body)
 
     def _serve_musicbrainz_releases(self, query: dict[str, list[str]], *, include_body: bool) -> None:
+        if query.get("release-group", [""])[0] == MUSICBRAINZ_INFO_GROUP_MBID:
+            self._send_json({"release-count": 1, "releases": [_musicbrainz_info_release()]}, include_body=include_body)
+            return
         if query.get("release-group", [""])[0] == MUSICBRAINZ_OUTAGE_GROUP_MBID:
             self._send_json(
                 {"release-count": 1, "releases": [self._musicbrainz_outage_release()]},
                 include_body=include_body,
             )
+            return
+        if releases := _musicbrainz_releases_found(query):
+            self._send_json({"count": len(releases), "release-count": len(releases), "releases": releases},
+                            include_body=include_body)
             return
         query_text = query.get("query", [""])[0]
         if MUSICBRAINZ_OUTAGE_ALBUM.casefold() in query_text.casefold():
@@ -5717,6 +5917,13 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
                 "type": "Group",
                 "country": "US",
             })
+        # By the name's words in any order, as MusicBrainz finds an artist.
+        listed = {release["artist-credit"][0]["artist"]["id"]: release["artist-credit"][0]["name"]
+                  for release in map(_musicbrainz_song_release, MUSICBRAINZ_LISTED_RELEASES)}
+        artists += [
+            {"id": mbid, "name": name, "score": 100, "type": "Group"} for mbid, name in listed.items()
+            if all(word in query_text.casefold() for word in name.casefold().split())
+        ]
         self._send_json({"count": len(artists), "artists": artists}, include_body=include_body)
 
     def _serve_musicbrainz_release_groups(
@@ -5732,6 +5939,8 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
                 "title": MUSICBRAINZ_OUTAGE_ALBUM,
                 "first-release-date": "2019",
             })
+        groups += {release["release-group"]["id"]: release["release-group"]
+                   for release in _musicbrainz_releases_of(query.get("artist", [""])[0])}.values()
         self._send_json(
             {"release-group-count": len(groups), "release-groups": groups},
             include_body=include_body,
@@ -5761,7 +5970,22 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             }],
         }
 
+    def _serve_musicbrainz_release_group(self, mbid: str, *, include_body: bool) -> None:
+        if found := _musicbrainz_song_release_of("release-group", mbid):
+            self._send_json(found["release-group"], include_body=include_body)
+            return
+        if mbid != MUSICBRAINZ_INFO_GROUP_MBID:
+            self.send_error(404)
+            return
+        self._send_json(_musicbrainz_info_group(), include_body=include_body)
+
     def _serve_musicbrainz_release(self, mbid: str, *, include_body: bool) -> None:
+        if mbid == MUSICBRAINZ_INFO_RELEASE_MBID:
+            self._send_json(_musicbrainz_info_release(), include_body=include_body)
+            return
+        if found := _musicbrainz_song_release_of("release", mbid):
+            self._send_json(found, include_body=include_body)
+            return
         if mbid != MUSICBRAINZ_OUTAGE_RELEASE_MBID:
             self.send_error(404)
             return

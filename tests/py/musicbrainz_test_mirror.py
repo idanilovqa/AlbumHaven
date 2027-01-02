@@ -33,8 +33,8 @@ def release_groups_payload(artist_mbid: str, titles: list[str], *, year: int = Y
 
 def release_paths(url: str, *, releases: dict[str, list[dict]] | None = None,
                   discs: dict[str, list[dict]] | None = None, lookups: dict[str, dict] | None = None):
-    """Answer release search, release-group release lists, an artist's releases with
-    their discs, release lookups and release tracklists.
+    """Answer release search, release-group release lists with their tracks, an artist's
+    releases with their discs and release lookups.
 
     ``releases`` maps a release search's title to its results; anything else
     searched finds nothing. ``discs`` maps an artist to its releases with media, and
@@ -55,7 +55,6 @@ def release_paths(url: str, *, releases: dict[str, list[dict]] | None = None,
         return (payload, OK) if payload else (None, {"status": "network", "http_status": 404, "cache_hit": False})
     if parsed.path.endswith("/release"):
         group = query["release-group"][0]
-        return {"releases": [{"id": group, "date": str(YEAR), "media": [{"track-count": len(TRACKS)}]}]}, OK
-    if "/release/" in parsed.path:
-        return {"media": [{"tracks": [{"title": name, "length": seconds * 1000} for name, seconds in TRACKS]}]}, OK
+        return {"releases": [{"id": group, "date": str(YEAR), "media": [{"track-count": len(TRACKS), "tracks": [
+            {"title": name, "length": seconds * 1000} for name, seconds in TRACKS]}]}]}, OK
     return None

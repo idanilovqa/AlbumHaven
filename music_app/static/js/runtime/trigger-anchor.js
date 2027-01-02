@@ -73,11 +73,172 @@ function activateTriggerSurface(surface, close, options = {}) {
     previous.close();
   }
   activeTriggerSurface = { surface, close, anchor: options.anchor, parent: activeTriggerSurface };
+  surface.addEventListener?.('wheel', keepWheelInPanel, { passive: false });
   if (typeof CustomEvent === 'function') surface.ownerDocument?.dispatchEvent?.(new CustomEvent('album-haven:surface-opening', { detail: { surface } }));
+}
+
+// The wheel over an open panel is the panel's: it scrolls what the panel can still scroll that way and stops at its
+// end, and the page behind scrolls only with the pointer over the page. Heard on the open panel alone, so the wheel
+// anywhere else stays a passive one; a closed panel hears none, so the listener stays with its panel. A pinch (the
+// wheel with Ctrl) is left to the browser.
+function keepWheelInPanel(event) {
+  if (event.ctrlKey || event.defaultPrevented) return;
+  const surface = event.currentTarget;
+  const down = event.deltaY > 0;
+  const sideways = !event.deltaY && event.deltaX;
+  for (let element = event.target; element?.nodeType === 1; element = element === surface ? null : element.parentElement) {
+    const [size, client, at, overflow] = sideways
+      ? [element.scrollWidth, element.clientWidth, element.scrollLeft, 'overflowX']
+      : [element.scrollHeight, element.clientHeight, element.scrollTop, 'overflowY'];
+    if (size - client <= 1) continue;
+    const further = sideways ? (event.deltaX > 0 ? at + client < size - 1 : at > 0) : (down ? at + client < size - 1 : at > 0);
+    if (further && /auto|scroll/.test(getComputedStyle(element)[overflow])) return;
+  }
+  event.preventDefault();
+}
+
+// Every open panel placed at a trigger stays at it: whatever moves the trigger, its panel is placed again, and the join
+// drawn again, before that frame is painted. `place` is the owner's own placing function.
+//   - A transition or animation that starts anywhere (the side bar's fold moves the search box without a resize or a
+//     scroll) is followed frame by frame until it has ended.
+//   - A layout that changes at once resizes the trigger, an ancestor or a neighbour of one: a ResizeObserver reports it
+//     before the paint. They are found once, when the panel opens.
+//   - An IntersectionObserver around the trigger's box reports any other movement, a frame late.
+// With no panel open there is no observer and no frame; with one open, none runs once the trigger stands still.
+const followedPanels = new Map();
+const MAX_WATCHED_NEIGHBOURS = 64;
+const STILL_FRAMES = 2;
+const PAINT_ONLY_PROPERTY = /color|background|shadow|opacity|visibility|filter|fill|stroke|outline|decoration/;
+const OWN_BOX_PROPERTY = /^(transform|translate|scale|rotate|offset)/;
+const followedMovements = new Set();
+let followFrame = 0;
+let stillFrames = 0;
+
+// A text field cannot draw the joined outline (no pseudo-elements); the shared dropdown component's control draws it
+// around the field instead.
+function getTriggerVisualAnchor(anchor) {
+  return anchor.matches?.('input, select, textarea') ? anchor.closest?.('.ui-dropdown-control') || anchor : anchor;
+}
+
+function getTriggerNeighbours(trigger, surface) {
+  const ancestors = [];
+  for (let node = trigger; node && ancestors.length < MAX_WATCHED_NEIGHBOURS; node = node.parentElement) ancestors.push(node);
+  const watched = new Set(ancestors);
+  for (const node of ancestors) {
+    for (let next = node.parentElement?.firstElementChild; next; next = next.nextElementSibling) {
+      if (watched.size >= MAX_WATCHED_NEIGHBOURS) return watched;
+      if (next !== surface) watched.add(next);
+    }
+  }
+  return watched;
+}
+
+function triggerHasMoved(from, to) {
+  return ['left', 'top', 'right', 'bottom'].some(side => Math.abs(from[side] - to[side]) > 0.01);
+}
+
+// Places one panel again where its trigger moved, or in any case when `force`d; `rejoin` draws the join of an unmoved one
+// again. A trigger that is gone, or has no box, places nothing: its owner closes the panel.
+function keepPanelAtTrigger(surface, panel, force, rejoin) {
+  if (surface.hidden || surface.isConnected === false) { stopFollowingTrigger(surface); return false; }
+  if (panel.anchor.isConnected === false) return false;
+  const bounds = panel.trigger.getBoundingClientRect();
+  if (bounds.width === 0 && bounds.height === 0) return false;
+  const moved = triggerHasMoved(panel.bounds, bounds);
+  if (moved || force) {
+    panel.bounds = bounds;
+    panel.place?.();
+  } else if (!rejoin) return false;
+  if (triggerAnchorBindings.has(surface)) syncTriggerAnchor(surface, panel.anchor);
+  return moved;
+}
+
+// A panel opened inside another follows it, so it comes after.
+function keepPanelsAtTriggers(force = false, rejoin = false) {
+  let moved = false;
+  for (const [surface, panel] of followedPanels) moved = keepPanelAtTrigger(surface, panel, force, rejoin) || moved;
+  if (moved) followFrames();
+  return moved;
+}
+
+function followFrames() {
+  stillFrames = 0;
+  if (!followFrame && followedPanels.size && typeof requestAnimationFrame === 'function') {
+    followFrame = requestAnimationFrame(followNextFrame);
+  }
+}
+
+function followNextFrame() {
+  followFrame = 0;
+  const animated = followedMovements.size > 0;
+  for (const movement of followedMovements) if (movement.playState !== 'running') followedMovements.delete(movement);
+  if (!keepPanelsAtTriggers() && !animated) stillFrames += 1;
+  if (!followedPanels.size) followedMovements.clear();
+  else if (stillFrames < STILL_FRAMES) followFrame ||= requestAnimationFrame(followNextFrame);
+  else for (const panel of followedPanels.values()) watchTriggerBox(panel);
+}
+
+// Only a movement that ends is followed, and only one that can move a trigger.
+function followStartedMovement(event) {
+  if (!followedPanels.size || event.pseudoElement) return;
+  const property = event.propertyName || '';
+  if (PAINT_ONLY_PROPERTY.test(property)) return;
+  if (OWN_BOX_PROPERTY.test(property)
+      && ![...followedPanels.values()].some(({ trigger }) => event.target.contains?.(trigger))) return;
+  for (const movement of event.target.getAnimations?.() || []) {
+    if ((property ? movement.transitionProperty === property : movement.animationName === event.animationName)
+        && Number.isFinite(Number(movement.effect?.getComputedTiming?.().endTime))) followedMovements.add(movement);
+  }
+  if (followedMovements.size) followFrames();
+}
+
+function watchTriggerBox(panel) {
+  panel.boxObserver?.disconnect();
+  if (typeof IntersectionObserver !== 'function' || panel.anchor.isConnected === false) return;
+  const { left, top, right, bottom } = panel.bounds;
+  const { clientWidth, clientHeight } = document.documentElement;
+  const margin = [top, clientWidth - right, clientHeight - bottom, left].map(side => `${-Math.floor(side)}px`).join(' ');
+  panel.boxObserver = new IntersectionObserver((entries) => {
+    if (triggerHasMoved(panel.bounds, entries[entries.length - 1].boundingClientRect)) followFrames();
+  }, { rootMargin: margin, threshold: [0, 0.25, 0.5, 0.75, 0.99, 1] });
+  panel.boxObserver.observe(panel.trigger);
+}
+
+// Places `surface` at `anchor` with `place`, and again whenever the anchor moves, until clearTriggerAnchor(surface).
+function followTrigger(surface, anchor, place = null) {
+  const known = followedPanels.get(surface);
+  const trigger = getTriggerVisualAnchor(anchor);
+  const bounds = trigger.getBoundingClientRect();
+  if (known?.anchor === anchor) Object.assign(known, { bounds, place: place || known.place });
+  place?.();
+  if (known?.anchor === anchor) return;
+  stopFollowingTrigger(surface);
+  const panel = { anchor, trigger, place, bounds };
+  followedPanels.set(surface, panel);
+  if (typeof ResizeObserver !== 'function') return;
+  let watching = false;
+  panel.resizeObserver = new ResizeObserver((entries = []) => {
+    if (surface.hidden) { clearTriggerAnchor(surface); return; }
+    // The first report only says what is watched. While frames are followed, only a trigger that moved is placed again.
+    const force = watching && !followFrame && entries.some(entry => entry.target !== surface);
+    if (!watching) watchTriggerBox(panel);
+    watching = true;
+    keepPanelsAtTriggers(force, true);
+  });
+  for (const node of getTriggerNeighbours(trigger, surface)) panel.resizeObserver.observe(node);
+  panel.resizeObserver.observe(surface);
+}
+
+function stopFollowingTrigger(surface) {
+  const panel = followedPanels.get(surface);
+  panel?.resizeObserver?.disconnect();
+  panel?.boxObserver?.disconnect();
+  followedPanels.delete(surface);
 }
 
 const triggerAnchorBindings = new WeakMap();
 function clearTriggerAnchor(surface) {
+  stopFollowingTrigger(surface);
   let owner = activeTriggerSurface;
   while (owner && owner.surface !== surface) owner = owner.parent;
   if (owner) {
@@ -91,7 +252,6 @@ function clearTriggerAnchor(surface) {
   const binding = triggerAnchorBindings.get(surface);
   if (!binding) return;
   binding.observer?.disconnect();
- binding.resizeObserver?.disconnect();
  binding.anchor.classList.remove('trigger-anchor-open');
  binding.visualAnchor?.classList.remove('trigger-anchor-open');
  surface.classList.remove('trigger-anchor-surface');
@@ -112,12 +272,10 @@ function clearTriggerAnchor(surface) {
  triggerAnchorBindings.delete(surface);
 }
 
-function syncTriggerAnchor(surface, anchor) {
+// `place`: the owner's placing function; it runs now and whenever the trigger moves while the panel is open.
+function syncTriggerAnchor(surface, anchor, { place } = {}) {
   if (!surface?.getBoundingClientRect || !anchor?.getBoundingClientRect || surface.hidden) return;
-  // A text field cannot draw the joined outline (no pseudo-elements); the shared
-  // dropdown component's control draws it around the field instead.
-  const visualAnchor = anchor.matches?.('input, select, textarea')
-    ? anchor.closest?.('.ui-dropdown-control') || anchor : anchor;
+  const visualAnchor = getTriggerVisualAnchor(anchor);
   const previous = triggerAnchorBindings.get(surface);
   if (previous && previous.anchor !== anchor) clearTriggerAnchor(surface);
   const contextOwner = anchor.closest?.('.trigger-anchor-surface, .shell-main-surface, .settings-outlet');
@@ -137,6 +295,7 @@ function syncTriggerAnchor(surface, anchor) {
   if (!previous || previous.anchor !== anchor || contextChanged) {
     surface.style.removeProperty?.('--trigger-anchor-background');
   }
+  if (place || followedPanels.get(surface)?.anchor !== anchor) followTrigger(surface, anchor, place);
   const surfaceStyle = globalThis.getComputedStyle?.(surface);
   let bounds = surface.getBoundingClientRect();
   // Side drawers animate their position, not their layout width. The joined
@@ -210,32 +369,19 @@ function syncTriggerAnchor(surface, anchor) {
     if (surface.hidden || surface.getAttribute('aria-hidden') === 'true') clearTriggerAnchor(surface);
   }) : null;
   observer?.observe(surface, { attributes: true, attributeFilter: ['hidden', 'aria-hidden'] });
-  // A sibling's animated width moves this trigger without resizing the trigger itself.
-  // ResizeObserver runs after layout and before paint, keeping the join in that frame.
-  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
-    if (surface.hidden) { clearTriggerAnchor(surface); return; }
-    syncTriggerAnchor(surface, anchor);
-  }) : null;
-  triggerAnchorBindings.set(surface, { anchor, visualAnchor, observer, resizeObserver });
-  if (resizeObserver) {
-    resizeObserver.observe(anchor);
-    if (visualAnchor !== anchor) resizeObserver.observe(visualAnchor);
-    resizeObserver.observe(surface);
-    if (anchor.parentElement) resizeObserver.observe(anchor.parentElement);
-  }
+  triggerAnchorBindings.set(surface, { anchor, visualAnchor, observer });
 }
 
-function syncActiveTriggerSurfaces() {
-  const owners = [];
-  for (let owner = activeTriggerSurface; owner; owner = owner.parent) owners.push(owner);
-  owners.reverse().forEach(({ surface }) => {
-    const binding = triggerAnchorBindings.get(surface);
-    if (binding && !surface.hidden) syncTriggerAnchor(surface, binding.anchor);
-  });
+// A resize also moves the edges a panel is kept inside; a scroll only what stands in the scrolled box.
+function syncActiveTriggerSurfaces(event) {
+  if (followedPanels.size) keepPanelsAtTriggers(event?.type === 'resize', true);
 }
 
 globalThis.addEventListener?.('resize', syncActiveTriggerSurfaces);
 globalThis.addEventListener?.('scroll', syncActiveTriggerSurfaces, true);
+globalThis.visualViewport?.addEventListener?.('resize', syncActiveTriggerSurfaces);
+globalThis.document?.addEventListener?.('transitionrun', followStartedMovement, true);
+globalThis.document?.addEventListener?.('animationstart', followStartedMovement, true);
 // Applied account themes refresh paint; geometry-only scroll/resize updates do
 // not remove and reinstate an unchanged surface color.
 globalThis.addEventListener?.('album-haven-appearance-change', () => {

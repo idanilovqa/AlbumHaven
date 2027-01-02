@@ -55,18 +55,15 @@ test('an empty filtered window advances the bounded owner before declaring no ma
   assert.match(rendererSource, /!items\.length && moreToLoad\)[\s\S]{0,80}loadNextProblematicServerSearchPage/);
 });
 
-test('virtual paging advances server, album, and Artist owners for settled searches', () => {
+test('virtual paging under a search advances its own pages and the Artist owner, never the whole list', () => {
   const nearEndStart = rendererSource.indexOf('onNearEnd: (');
-  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 700);
-  // Between the search's page and the list's pages stands only the failed-page rule: a render does not ask again.
-  assert.match(
-    nearEndSource,
-    /if \(problematicServerQuery\(\)\.key\) void loadNextProblematicServerSearchPage\(\);\s*(?:\/\/[^\n]*\s*)*if \(state\.utility\.problematicPageLoadFailed === true && !scrolled\) return;\s*void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/,
-  );
+  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 1300);
+  assert.match(nearEndSource, /if \(searching\) void loadNextProblematicServerSearchPage\(\);/);
+  assert.match(nearEndSource, /problematicPageLoadFailed === true && !scrolled\) return;\s*if \(!searching\) void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/);
   assert.doesNotMatch(
     rendererSource,
     /!items\.length && activeSearchQuery\.length < 2\s*&& \(state\.utility\.problematicHasMore \|\| state\.utility\.problematicArtistHasMore\)/,
-    'settled searches must keep filling matching rows from the album and Artist owners',
+    'settled searches must keep filling matching rows from the Artist owner',
   );
 });
 
@@ -654,48 +651,48 @@ function loadFilterHelper(items) {
 }
 
 test('a filter answer replaces the rows loaded before it, so an album whose problem changed is listed', async () => {
-  const gone = { key: 'gone', name: 'Gone Album', problem_reasons: ['Album not found'], detail_loaded: false };
+  const gone = { key: 'gone', name: 'Gone Album', problem_reasons: ['Files missing'], detail_loaded: false };
   const { context, filterBy, shown } = loadFilterHelper([gone]);
   const { utility } = context.state;
   utility.problematicFiles = [
     { ...gone, problem_reasons: ['Missing cover art'], detail_loaded: true },
     { key: 'other', name: 'Other Album', problem_reasons: ['Missing cover art'] },
   ];
-  await filterBy(['Album not found']);
-  assert.deepEqual(shown(), [['gone', 'Album not found', false]]);
+  await filterBy(['Files missing']);
+  assert.deepEqual(shown(), [['gone', 'Files missing', false]]);
   await filterBy([]);
-  assert.deepEqual(shown(), [['gone', 'Album not found', false], ['other', 'Missing cover art', false]],
+  assert.deepEqual(shown(), [['gone', 'Files missing', false], ['other', 'Missing cover art', false]],
     'the cleared filter shows the newer row too');
 
   // Read again since: the list's row is the newer one until the search answers again.
-  await filterBy(['Album not found']);
+  await filterBy(['Files missing']);
   utility.problematicFiles = [{ ...gone, problem_reasons: ['Missing cover art'] }];
   assert.deepEqual(shown(), []);
 });
 
 test('a filter answer renews what else the list shows of an album, and an open detail whose problems changed', async () => {
-  const answer = (key) => ({ key, name: 'New Title', album_artist: 'New Artist', problem_reasons: ['Album not found'], detail_loaded: false });
+  const answer = (key) => ({ key, name: 'New Title', album_artist: 'New Artist', problem_reasons: ['Files missing'], detail_loaded: false });
   const { context, filterBy } = loadFilterHelper([answer('listed'), answer('open')]);
   const { utility } = context.state;
   utility.problematicFiles = [
     { ...answer('listed'), name: 'Old Title', album_artist: 'Old Artist' },
     { ...answer('open'), name: 'Old Title', problem_reasons: ['Missing cover art'], detail_loaded: true },
   ];
-  await filterBy(['Album not found']);
+  await filterBy(['Files missing']);
   assert.deepEqual(Array.from(utility.problematicFiles, (item) => [item.name, item.album_artist, item.detail_loaded]),
     [['New Title', 'New Artist', false], ['New Title', 'New Artist', false]]);
 });
 
 test('a filter answer keeps an open detail with the same problems and the album a running save makes', async () => {
   const row = (key, reason) => ({ key, name: key, problem_reasons: [reason], detail_loaded: false });
-  const { context, filterBy, shown } = loadFilterHelper([row('open', 'Album not found'), row('saving', 'Album not found')]);
+  const { context, filterBy, shown } = loadFilterHelper([row('open', 'Files missing'), row('saving', 'Files missing')]);
   const { utility } = context.state;
   utility.problematicFiles = [
-    { ...row('open', 'Album not found'), detail_loaded: true }, row('saving', 'Year mismatch'),
+    { ...row('open', 'Files missing'), detail_loaded: true }, row('saving', 'Year mismatch'),
   ];
   utility.pendingProblematicSaveTasks = { 7: { optimisticAlbums: [{ key: 'saving' }] } };
-  await filterBy(['Album not found']);
-  assert.deepEqual(shown(), [['open', 'Album not found', true]]);
+  await filterBy(['Files missing']);
+  assert.deepEqual(shown(), [['open', 'Files missing', true]]);
 });
 
 test('a filter answer asked before the list was refreshed never replaces the refreshed rows', async () => {
@@ -725,10 +722,10 @@ test('a filter answer asked before the list was refreshed never replaces the ref
     assert.deepEqual(asked, ['/utilities/problematic-files?limit=50&reason=Missing+cover+art', '/utilities/problematic-files?limit=50']);
 
     if (olderAnswerFirst) await reply(0, row('Missing cover art'));
-    await reply(1, row('Album not found'));
+    await reply(1, row('Files missing'));
     await refresh;
     if (!olderAnswerFirst) await reply(0, row('Missing cover art'));
-    assert.deepEqual(Array.from(utility.problematicFiles, (item) => Array.from(item.problem_reasons).join()), ['Album not found']);
+    assert.deepEqual(Array.from(utility.problematicFiles, (item) => Array.from(item.problem_reasons).join()), ['Files missing']);
     assert.notEqual(utility.problematicServerSearchPendingQuery, '', 'the filter is asked again after the refresh');
   }
 });
@@ -737,13 +734,13 @@ test('a later page of a filter answer replaces older loaded rows too', async () 
   const { context, filterBy, shown } = loadFilterHelper([]);
   const { utility } = context.state;
   utility.problematicFiles = [{ key: 'late', name: 'Late', problem_reasons: ['Missing cover art'] }];
-  await filterBy(['Album not found']);
+  await filterBy(['Files missing']);
   utility.problematicServerSearchHasMore = true;
   context.fetch = async () => ({ ok: true, async json() {
-    return { items: [{ key: 'late', name: 'Late', problem_reasons: ['Album not found'] }] };
+    return { items: [{ key: 'late', name: 'Late', problem_reasons: ['Files missing'] }] };
   } });
   await context.loadNextProblematicServerSearchPage();
-  assert.deepEqual(shown(), [['late', 'Album not found', false]]);
+  assert.deepEqual(shown(), [['late', 'Files missing', false]]);
 });
 
 test('a settled zero-result server search stops the pending state', async () => {
@@ -2568,6 +2565,36 @@ test('loadProblematicAlbumDetail recovers from malformed success on explicit use
   assert.deepEqual(calls.toasts, [['Unable to load the selected problematic album.', 'error', 3200]]);
 });
 
+test('a listed entry the library no longer has is marked gone, with no error toast and no second request', async () => {
+  let requestCount = 0;
+  const { context, calls } = loadHelper({
+    state: {
+      utility: {
+        activeTab: 'problematic-files',
+        problematicFiles: [{ key: 'loose-1', name: 'Loose Tracks', detail_loaded: false,
+          loose_track_folder_path: 'Fixture Root/Fixture Folder', problem_reasons: ['Broken Files'] }],
+        loaded: true, loading: false, loadPromise: null, detailLoadPromises: {}, selectedProblematicKey: 'loose-1',
+        problematicDiagnostics: { summaryLoad: null, detailLoads: {}, lastDetailLoad: null },
+      },
+    },
+    async fetch() {
+      requestCount += 1;
+      return { ok: false, status: 404, async json() { return { ok: false, error: 'Problematic album not found.' }; } };
+    },
+  });
+
+  assert.equal(await context.loadProblematicAlbumDetail('loose-1'), null);
+
+  const [item] = context.state.utility.problematicFiles;
+  assert.equal(item.detail_gone, true);
+  assert.equal(item.detail_load_failed, true, 'a gone entry is a failed load whose cause is known');
+  assert.deepEqual(item.problem_reasons, ['Broken Files']);
+  assert.deepEqual(calls.toasts, []);
+  assert.equal(calls.consoleErrors.length, 0);
+  assert.equal(await context.loadProblematicAlbumDetail('loose-1'), null);
+  assert.equal(requestCount, 1);
+});
+
 test('loadProblematicAlbumDetail rejects successful responses that violate the detail contract', async () => {
   const completeDetail = {
     key: 'album-1',
@@ -3398,6 +3425,45 @@ test('outside-page track opens its server-resolved album and remains pinned acro
   assert.equal(h.context.state.utility.pinnedProblematicKey, 'omega');
 });
 
+// The first page carries Artist rows from the whole alphabet beside its albums. An album opened by a song
+// was measured against the page's last row, an Artist row after it, taken for gone and dropped.
+test('a track-opened album past the first page stays open when that page ends in Artist rows', async () => {
+  const h = createTargetNavigationHarness({ previewKeys: ['alpha'], fullKeys: ['alpha', 'omega'], directKeys: ['omega'] });
+  const artistRow = { key: 'musicbrainz-artist:1', name: 'zulu', entity_kind: 'artist', detail_loaded: false };
+  const navigation = h.context.openUtilityModalForTrack(h.trackPath('omega'));
+  try {
+    await navigation;
+    h.preview.resolve(h.response({ complete: false, has_more: true, items: [h.summary('alpha'), artistRow] }));
+    await settleTargetNavigation();
+    assert.deepEqual(h.context.state.utility.problematicFiles.map((item) => item.key),
+      ['alpha', 'musicbrainz-artist:1', 'omega'], 'the page keeps the opened album');
+    assert.equal(h.context.state.utility.selectedProblematicKey, 'omega');
+    assert.equal(h.context.state.utility.pinnedProblematicKey, 'omega');
+    const shown = h.context.state.utility.problematicFiles.find((item) => item.key === 'omega');
+    assert.equal(shown.detail_loaded, true, 'its detail is the one opened');
+  } finally {
+    h.finishPreview();
+    h.finishFull();
+    await h.context.state.utility.completeLoadPromise;
+  }
+});
+
+test('an album opened by a song that sorts inside the first page and is absent from it is gone', async () => {
+  const h = createTargetNavigationHarness({ previewKeys: ['alpha', 'zeta'], fullKeys: ['alpha', 'zeta'], directKeys: ['omega'] });
+  const navigation = h.context.openUtilityModalForTrack(h.trackPath('omega'));
+  try {
+    await navigation;
+    h.preview.resolve(h.response({ complete: false, has_more: true, items: [h.summary('alpha'), h.summary('zeta')] }));
+    await settleTargetNavigation();
+    assert.deepEqual(h.context.state.utility.problematicFiles.map((item) => item.key), ['alpha', 'zeta']);
+    assert.equal(h.context.state.utility.pinnedProblematicKey, '');
+  } finally {
+    h.finishPreview();
+    h.finishFull();
+    await h.context.state.utility.completeLoadPromise;
+  }
+});
+
 test('outside-page track without a direct server match never guesses an identity', async () => {
   const h = createTargetNavigationHarness({ previewKeys: ['alpha'], fullKeys: ['alpha', 'omega'] });
   const navigation = h.context.openUtilityModalForTrack(h.trackPath('omega'));
@@ -3937,6 +4003,37 @@ test('a background refresh keeps the open detail whose album row did not change,
   assert.equal(detailReads(), afterFirst + 1, "the album's own changed row reads its detail again");
 });
 
+test('an assigned artist leaves the list although a background refresh was reading it (FTC-MBID-003)', async () => {
+  const answers = [];
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    fetch() { return new Promise((resolve) => { answers.push(resolve); }); },
+  });
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const album = { key: 'other', name: 'Other', problem_reasons: ['Missing year'], detail_loaded: false };
+  const artist = { key: 'musicbrainz-artist:6', name: 'Invented Artist', problem_reasons: ['MBID: Not found'], detail_loaded: false };
+  const answer = async (items) => {
+    answers.shift()({ ok: true, status: 200, async json() { return { complete: true, has_more: false, items }; } });
+    await settle();
+  };
+  const listed = () => [...context.state.utility.problematicFiles, ...context.state.utility.problematicArtistItems]
+    .map((item) => item.key).join();
+  Object.assign(context.state.utility, { loaded: true, problematicFiles: [album], problematicArtistItems: [artist],
+    problematicArtistHasMore: false });
+
+  const background = context.loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+  await settle();
+  const asked = context.loadProblematicFiles(true); // the assignment is saved; its own refresh
+  await settle();
+  assert.equal(answers.length, 1, 'one list is read at a time');
+  await answer([{ ...album }, { ...artist }]);
+  await background;
+  assert.equal(answers.length, 1, 'the list is read again after the assignment');
+  await answer([{ ...album }]);
+  await asked;
+  assert.equal(listed(), album.key);
+});
+
 test('a reload keeps a settled save over its album\'s pending index row until a read shows the album evaluated (FTC-UTIL-PROBLEMS-017)', async () => {
   const pages = [];
   const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
@@ -3989,11 +4086,11 @@ test('a save whose album left the list stays gone while the index still serves i
   assert.equal(context.state.utility.problematicSettledSaves.length, 0);
 });
 
-// FTC-UTIL-PROBLEMS-010 (run 51153258270): three albums answered as "Album not found" never showed under that
+// FTC-UTIL-PROBLEMS-010 (run 51153258270): three albums answered as "Files missing" never showed under that
 // filter. Every order of a live refresh (the summary load) and the filter's server query must end with the
 // rows listed and drawn, and with no query left pending while nothing is in flight to answer it.
 const OWNED_MISSING = ['missing-a', 'missing-b', 'missing-c'].map((key) => ({
-  key, name: `PF Missing Album ${key}`, album_artist: 'PF Missing Artist', problem_reasons: ['Album not found'],
+  key, name: `PF Missing Album ${key}`, album_artist: 'PF Missing Artist', problem_reasons: ['Files missing'],
   detail_loaded: false,
 }));
 const SHOWN_PAGE = Array.from({ length: 100 }, (_value, index) => ({
@@ -4067,7 +4164,7 @@ function loadOrderHelper() {
     refreshAnswer: answerSummary,
     // The filter menu's click (bootstrap-utility-event-handlers.js).
     filter: async () => {
-      context.state.utility.selectedProblemFilters = ['Album not found'];
+      context.state.utility.selectedProblemFilters = ['Files missing'];
       context.scheduleProblematicServerSearch();
       context.renderUtilityModalContent();
     },

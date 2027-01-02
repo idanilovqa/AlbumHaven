@@ -65,8 +65,9 @@ test('FTC-SETTINGS-TABS-001 every Settings tab opens at once and reads only its 
         const ownReads = requests.filter((url) => TAB_DATA[tab].some((pattern) => pattern.test(url)));
         requests = null;
         timings[`${pass} ${tab}`] = readyMs;
-        expect(ownReads, `${pass} ${tab} reads its own data ${pass === 'first' ? 'once' : 'not again'}`)
-          .toHaveLength(pass === 'first' ? TAB_DATA[tab].length : 0);
+        // Log History opened again shows what it has at once and reads its list anew: an entry recorded meanwhile is in it.
+        const expectedReads = pass === 'first' ? TAB_DATA[tab].length : Number(tab === 'log-history');
+        expect(ownReads, `${pass} ${tab} reads its own data ${expectedReads ? 'once' : 'not again'}`).toHaveLength(expectedReads);
         expect(readyMs, `${pass} ${tab} is ready within ${READY_CEILING_MS} ms; requests: ${served.splice(0).join('; ')}`)
           .toBeLessThanOrEqual(READY_CEILING_MS);
       });

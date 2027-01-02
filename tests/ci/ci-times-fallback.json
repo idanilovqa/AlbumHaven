@@ -2324,6 +2324,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-091 an album titled by its own name joins the album titled as their release as its second disc, headed by that name, at PC width and at 390 px": [
       127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBID-088 a matched album renamed to a name of its own is listed as named apart from its release; one renamed onto another album says so first, and that album lists a mixed track list with the songs marked": [
+      50
     ]
   },
   "setups": {

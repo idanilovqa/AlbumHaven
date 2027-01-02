@@ -146,7 +146,8 @@ function handleTagEditorMusicBrainzHintClick(event) {
 const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?', save: 'Yes, apply tags' };
 const TAG_EDIT_CONFIRM_MUSICBRAINZ = { title: 'This edit no longer matches MusicBrainz',
   text: 'Are you sure to apply these tag edits?', continue: 'Save, keep match', unlink: 'Save & unlink', save: 'Save',
-  leaves: (songs) => `${songs === 1 ? 'This song leaves' : 'These songs leave'} the album. The album keeps its MusicBrainz match.` };
+  leaves: (songs) => `${songs === 1 ? 'This song leaves' : 'These songs leave'} the album. The album keeps its MusicBrainz match.`,
+  joins: (name, artist, songs) => `“${name}” is already an album of ${artist}. ${songs === 1 ? 'This song' : 'These songs'} will join it.` };
 
 function tagEditMusicBrainzDifferences(updates) {
   const release = tagEditorMusicBrainzValues();
@@ -195,8 +196,12 @@ function syncTagEditConfirmMusicBrainz(updates) {
   modal.querySelector('#tag-edit-confirm-text').textContent = copy.text;
   const body = modal.querySelector('#tag-edit-musicbrainz-differs');
   body.hidden = !asking;
+  // The typed album name is another album of the artist (the new-album check's answer at this Apply).
+  const joins = state.tagEditor?.joinsAlbum;
+  const joined = Boolean(joins) && differences.some((line) => line.field === 'album' && line.value === joins.title);
   body.innerHTML = asking ? `${tagEditMusicBrainzDifferencesHtml(differences)}${differences.some((line) => line.leaves)
-    ? `<p class="confirm-modal-text" data-musicbrainz-leaves>${escapeHtml(copy.leaves(Object.keys(updates).length))}</p>` : ''}` : '';
+    ? `<p class="confirm-modal-text" data-musicbrainz-leaves>${escapeHtml(copy.leaves(Object.keys(updates).length))}</p>` : ''}${joined
+    ? `<p class="confirm-modal-text" data-musicbrainz-joins>${escapeHtml(copy.joins(joins.title, joins.artist, Object.keys(updates).length))}</p>` : ''}` : '';
   const save = modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])');
   save.textContent = copy.save;
   save.hidden = answered;
@@ -241,6 +246,7 @@ async function askBeforeNewAlbum() {
   const edited = Object.entries(updates);
   const titles = new Set(edited.map(([, changes]) => changes?.album));
   const [title] = titles;
+  state.tagEditor.joinsAlbum = null;
   if (!albumKey || !edited.length || titles.size !== 1 || title === undefined
     || (edited.length === 1 && (state.tagEditor.tracks || []).length > 1)) return true;
   let answer;
@@ -253,6 +259,7 @@ async function askBeforeNewAlbum() {
   } catch (_error) {
     return true;
   }
+  if (answer?.joins_album === true) state.tagEditor.joinsAlbum = { title: String(title), artist: String(answer.artist_name || '') };
   if (answer?.new_album !== true) return true;
   const suggestions = Array.isArray(answer.suggestions) ? answer.suggestions : [];
   const rows = suggestions.map((item, index) => window.NavigationTree.renderItem({

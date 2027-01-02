@@ -55,3 +55,17 @@ test('an album without foreign songs says nothing about a mixed track list', () 
   assert.equal(context.buildMixedTrackListHtml(undefined), '');
   assert.equal(context.buildMixedTrackListHtml({ albums: [] }), '');
 });
+
+test('an album named apart from its matched release shows both names under its label', () => {
+  const context = loadContext();
+  const html = context.buildMusicBrainzAlbumProblemDetail({
+    key: 'musicbrainz-album:harbor lanterns::low tide demos', entity_kind: 'musicbrainz_album',
+    musicbrainz_album_key: 'harbor lanterns::low tide demos', name: 'Low Tide Demos',
+    album_artist: 'Harbor Lanterns', detail_loaded: false, problem_reasons: ['MBID: Album name differs'],
+    musicbrainz_album_name: { local: 'Low Tide Demos', release: 'Low Tide' },
+  });
+  assert.match(html, /data-alert-label="warning"[^>]*>MBID: Album name differs</, 'kept by choice: a suggestion');
+  assert.match(text(html), /Named “Low Tide Demos”; its MusicBrainz release is “Low Tide”\./);
+  assert.equal(context.buildMusicBrainzAlbumNameHtml(undefined), '');
+  assert.equal(context.buildMusicBrainzAlbumNameHtml({ local: 'Low Tide', release: '' }), '');
+});

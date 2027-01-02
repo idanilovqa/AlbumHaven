@@ -9557,6 +9557,27 @@ test('problem filters never hide an open entry\'s problems', () => {
     ['Album name mismatch', 'Duplicate files', 'Missing year']);
 });
 
+test('a mixed track list names each foreign song in its own row of the per-track table', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  const [own, foreign, clean] = ['Band/Hits/01.flac', 'Band/Hits/02.flac', 'Band/Hits/03.flac'];
+  const album = {
+    key: 'hits', tracks: [{ path: own }, { path: foreign }, { path: clean }],
+    problem_reasons: ['Missing year', 'Mixed track list'], album_problem_rows: [],
+    track_problem_rows: [{ path: foreign, reasons: ['Missing year'], ignorable_reasons: [] }],
+    mixed_track_list: { albums: [{ album_key: 'band::best of', title: 'Best Of' }],
+                        songs: [{ path: foreign, album_key: 'band::best of' }, { path: clean, album_key: 'band::best of' }] },
+  };
+  context.state.utility.selectedProblemFilters = [];
+  const html = context.buildDetectedProblemsHtml(album);
+  // Once as the entry's label, once in each foreign song's row.
+  assert.equal(html.split('>Mixed track list<').length - 1, 3);
+  assert.ok(html.includes(`data-problematic-track-path="${clean}"`), 'a foreign song with no other problem gets a row');
+  assert.ok(html.includes('03.flac'), 'named by its file');
+  assert.ok(!html.includes(`data-problematic-track-path="${own}"`), "the album's own song gets none");
+  assert.deepEqual(album.track_problem_rows, [{ path: foreign, reasons: ['Missing year'], ignorable_reasons: [] }],
+    'the entry itself is not changed');
+});
+
 test('a merge completed from a hydrated destination declares every merged track as its membership (FTC-TAGS-020)', () => {
   // Restore 5: the optimistic destination carried only the moved track's path; merged with the hydrated
   // source it listed 13 tracks but kept that one path, so Album Details trimmed it to one row.

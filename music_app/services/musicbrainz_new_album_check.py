@@ -45,7 +45,10 @@ def new_album_check(facts: Mapping[str, object], title: object, browse: Browse) 
     """``facts``: the album's own read (album_title, artist_name, artist_mbid, matched, local_titles, known)."""
     wanted = str(title or "").strip()
     answer: dict[str, object] = {"new_album": False, "artist_name": facts.get("artist_name") or "", "title": wanted,
-                                 "suggestions": [], "checked": "none"}
+                                 "suggestions": [], "checked": "none",
+                                 # The typed title is another album the band has in the library: the songs join it.
+                                 "joins_album": bool(wanted) and _key(wanted) != _key(facts.get("album_title"))
+                                 and any(_key(wanted) == _key(local) for local in facts.get("local_titles") or ())}
     # Only a rename of a matched album to a title the band has nowhere in the library makes an album.
     if (not wanted or not facts.get("matched") or _key(wanted) == _key(facts.get("album_title"))
             or any(_key(wanted) == _key(local) for local in facts.get("local_titles") or ())):

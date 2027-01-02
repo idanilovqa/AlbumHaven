@@ -66,18 +66,26 @@ _CHOICE_SQL = """
     where choice.intent_id = %(intent_id)s::uuid
 """
 
+# A kept album name is a Problematic Files label ("MBID: Album name differs"): storing it marks the album for the
+# index here, in the save's own transaction.
 _CONFIRM_SQL = """
-    insert into library.local_album_tag_exceptions (
-      library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
-      created_by_account_id, created_at)
-    select %(library_id)s, %(album_key)s, %(field)s, null, %(user_value)s, %(musicbrainz_value)s,
-           decision.release_mbid, 'confirmed_edit', %(account_id)s, %(now)s
-    from library.local_album_musicbrainz_releases decision
-    where decision.library_id = %(library_id)s and decision.album_key = %(album_key)s
-    on conflict (library_id, album_key, field, coalesce(local_track_id, 0)) do update
-    set user_value = excluded.user_value, musicbrainz_value = excluded.musicbrainz_value,
-        release_mbid = excluded.release_mbid, origin = excluded.origin,
-        created_by_account_id = excluded.created_by_account_id, created_at = excluded.created_at
+    with stored as (
+      insert into library.local_album_tag_exceptions (
+        library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
+        created_by_account_id, created_at)
+      select %(library_id)s, %(album_key)s, %(field)s, null, %(user_value)s, %(musicbrainz_value)s,
+             decision.release_mbid, 'confirmed_edit', %(account_id)s, %(now)s
+      from library.local_album_musicbrainz_releases decision
+      where decision.library_id = %(library_id)s and decision.album_key = %(album_key)s
+      on conflict (library_id, album_key, field, coalesce(local_track_id, 0)) do update
+      set user_value = excluded.user_value, musicbrainz_value = excluded.musicbrainz_value,
+          release_mbid = excluded.release_mbid, origin = excluded.origin,
+          created_by_account_id = excluded.created_by_account_id, created_at = excluded.created_at
+      returning library_id, album_key, field)
+    select library.mark_problematic_album_dirty(albums.library_id, albums.id)
+    from stored
+    join library.local_albums albums on albums.library_id = stored.library_id and albums.album_key = stored.album_key
+    where stored.field = 'album'
 """
 
 

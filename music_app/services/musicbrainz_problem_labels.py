@@ -63,6 +63,9 @@ EDITION_PART_SIGNAL = "release_part_elsewhere"
 # proportion (another playback speed) or all longer or all shorter by seconds (the matcher's signals on the decision).
 LENGTHS_DIFFER_LABEL = "MBID: Lengths differ slightly"
 LENGTHS_DIFFER_SIGNALS = ("speed_shifted", "length_offset")
+# The album was given a name that is not its matched release's, and its match was kept (the Edit Tags answer
+# "Save, keep match", stored as a confirmed exception for the album field).
+ALBUM_NAME_DIFFERS_LABEL = "MBID: Album name differs"
 # An album whose files are all gone, with no label of ``LABELS`` beside it. Anyone may see it.
 FILES_MISSING_REASON = "Files missing"
 # Earlier names and the labels that replaced them: an item stored under one is read under the new name until its album
@@ -75,7 +78,8 @@ LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
-                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, mixed_track_list.MIXED_TRACK_LIST_LABEL})
+                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, mixed_track_list.MIXED_TRACK_LIST_LABEL,
+                    ALBUM_NAME_DIFFERS_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -83,7 +87,7 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
                  "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "musicbrainz_release_candidates",
-                 "mixed_track_list")
+                 "mixed_track_list", "musicbrainz_album_name")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
@@ -408,6 +412,17 @@ _BONUS_DISC_OF_SQL = """
       order by main.album_key limit 1
 """
 
+# The matched release's title an album was knowingly named apart from, while its name still differs: the one
+# confirmed exception of its album field, by the table's key.
+_NAME_DIFFERS_SQL = """
+      select kept.musicbrainz_value as release_title
+      from library.local_album_tag_exceptions kept
+      where kept.library_id = albums.library_id and kept.album_key = albums.album_key and kept.field = 'album'
+        and kept.local_track_id is null and kept.origin = 'confirmed_edit'
+        and lower(btrim(kept.musicbrainz_value)) <> lower(btrim(albums.title))
+      offset 0
+"""
+
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
 # The album's decided release or its Discogs release (a found lookup, a kept fallback) is a rare edition, with the
 # releases the matcher suggests for the album in rank order (0427's primary key). Primary-key and per-album lookups
@@ -557,6 +572,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(lengths_differ)s::text, 2 where exists ({_LENGTHS_DIFFER_SQL})
                union
+               select %(name_differs)s::text, 2 where name_differs.release_title is not null
+               union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
                -- An album without another label, for which a release its songs support is proposed.
@@ -581,7 +598,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
            edition_missing.discogs_release_id as edition_missing_discogs_release_id,
            edition_parts.disc_number as edition_part_disc, edition_parts.total_discs as edition_part_total_discs,
            edition_parts.others as edition_part_others, rare.suggestions as rare_suggestions,
-           foreign_songs.songs as foreign_songs,
+           foreign_songs.songs as foreign_songs, name_differs.release_title as name_differs_release_title,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -618,6 +635,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_EDITION_MISSING_SQL}) edition_missing on true
     left join lateral ({_EDITION_PARTS_SQL}) edition_parts on true
     left join lateral (select {mixed_track_list.foreign_songs_sql("albums")} as songs) foreign_songs on true
+    left join lateral ({_NAME_DIFFERS_SQL}) name_differs on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -648,7 +666,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_EDITION_MISSING_SQL})
       or exists ({_EDITION_PARTS_SQL})
       or exists ({_LENGTHS_DIFFER_SQL})
-      or {mixed_track_list.foreign_songs_sql("albums")} is not null)
+      or {mixed_track_list.foreign_songs_sql("albums")} is not null
+      or exists ({_NAME_DIFFERS_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -668,7 +687,7 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
                     "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL,
                     "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL,
-                    "mixed": mixed_track_list.MIXED_TRACK_LIST_LABEL}
+                    "mixed": mixed_track_list.MIXED_TRACK_LIST_LABEL, "name_differs": ALBUM_NAME_DIFFERS_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -712,6 +731,7 @@ def label_item(item: dict[str, object], album: Mapping[str, object]) -> dict[str
         labelled["musicbrainz_unlinked"] = unlinked(str(album["album_key"]), album)
     labelled.update(edition_details(album))
     labelled.update(mixed_track_list.details(album.get("foreign_songs")))
+    labelled.update(album_name(album))
     return labelled
 
 
@@ -754,7 +774,15 @@ def album_item(album: Mapping[str, object]) -> dict[str, object]:
            else {}),
         **edition_details(album),
         **mixed_track_list.details(album.get("foreign_songs")),
+        **album_name(album),
     }
+
+
+def album_name(album: Mapping[str, object]) -> dict[str, object]:
+    """The album's own name beside its matched release's, for an album knowingly named apart from it."""
+    release = str(album.get("name_differs_release_title") or "").strip()
+    return {"musicbrainz_album_name": {"local": str(album.get("album_title") or "").strip(), "release": release}} \
+        if release else {}
 
 
 def artist_undecided(album_key: str, album: Mapping[str, object]) -> dict[str, object]:

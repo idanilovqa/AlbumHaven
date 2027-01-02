@@ -94,7 +94,8 @@ font-weight: 600;
 }
 :root .ui-button.ui-button--record:is(:hover, :active):not(:disabled):not([aria-disabled='true']) { border-color: transparent; background: transparent; }
 .ui-button.ui-button--record:not(.action-button) > .ui-button__content:has(> .ui-icon) { flex-direction: column; gap: 10px; }
-.ui-button--record .ui-icon--record { width: 64px; height: 64px; }
+/* The arrow's tip leaves the picture's corner while it turns. */
+.ui-button--record .ui-icon--record { overflow: visible; width: 64px; height: 64px; }
 .ui-icon--record .ui-icon__disc { fill: #08090a; stroke: #4a525b; stroke-width: 0.8; }
 .ui-icon--record .ui-icon__grooves { stroke: #2f353c; stroke-width: 0.7; }
 .ui-icon--record .ui-icon__shine { fill: #fff; opacity: 0.22; }

@@ -180,7 +180,10 @@ for (const width of [390, 1280]) {
   test(`a load that failed stands centred on black, in a light palette too, at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     await loadProgress(page, 50);
-    await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+    // The app-wide press and hover rules for buttons live in the second file.
+    for (const file of ['button-component.css', 'appearance-backgrounds.css']) {
+      await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
+    }
     await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
     const overlay = page.locator('[data-startup-progress]');
     const logo = overlay.locator('.startup-progress-logo');
@@ -205,10 +208,18 @@ for (const width of [390, 1280]) {
       expect(box.x, `part ${index} is on the screen`).toBeGreaterThanOrEqual(0);
       if (index) expect(box.y, `part ${index} stands below the one before`).toBeGreaterThanOrEqual(boxes[index - 1].y + boxes[index - 1].height);
     });
+    const arrow = retry.locator('.ui-icon__again');
+    const showsOnlyTheArrow = async turn => {
+      // The arrow's turn takes as long as a fill or a border would need to appear.
+      await expect(arrow).toHaveCSS('transform', turn);
+      for (const property of ['background-color', 'border-top-color', 'outline-color']) {
+        await expect(retry, property).toHaveCSS(property, 'rgba(0, 0, 0, 0)');
+      }
+    };
     await retry.hover();
-    // The arrow's turn takes as long as a fill would need to appear.
-    await expect(retry.locator('.ui-icon__again')).toHaveCSS('transform', 'matrix(0.951057, 0.309017, -0.309017, 0.951057, 0, 0)');
-    await expect(retry, 'no default hover fill').toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await showsOnlyTheArrow('matrix(0.951057, 0.309017, -0.309017, 0.951057, 0, 0)');
+    await page.mouse.down();
+    await showsOnlyTheArrow('matrix(0.642788, 0.766044, -0.766044, 0.642788, 0, 0)');
     await page.screenshot({ path: testInfo.outputPath(`startup-failure-${width}.png`) });
   });
 }
